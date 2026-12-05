@@ -18,6 +18,7 @@
 #include <WiFi.h>
 #include <WiFiManager.h>
 #include <driver/i2s_std.h>
+#include <driver/gpio.h>
 #include <freertos/stream_buffer.h>
 #include <esp_timer.h>
 #include <esp_task_wdt.h>
@@ -28,7 +29,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.8"
+#define FW_VERSION "1.8.9"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -533,6 +534,31 @@ static void playTask(void *) {
   }
 }
 
+// Reads the speaker pins from the outside (the pad itself), to tell "the chip isn't sending" from "the wires or the
+// DAC aren't passing it on". BCK and LCK should always be switching; DIN switches only while sound plays.
+// About 2 ms per pin.
+static void speakerPinCheck(const char *when) {
+  const int pins[3] = {AMP_BCLK_PIN, AMP_LRC_PIN, AMP_DIN_PIN};
+  const char *names[3] = {"BCK", "LCK", "DIN"};
+  char line[160];
+  int at = snprintf(line, sizeof(line), "[spk] pins %s:", when);
+  for (int p = 0; p < 3; p++) {
+    gpio_input_enable((gpio_num_t)pins[p]);  // lets us read the pad; the sound still goes out
+    int highs = 0, flips = 0, last = gpio_get_level((gpio_num_t)pins[p]);
+    for (int i = 0; i < 1000; i++) {
+      int v = gpio_get_level((gpio_num_t)pins[p]);
+      highs += v;
+      flips += v != last;
+      last = v;
+      esp_rom_delay_us(1);
+    }
+    at += snprintf(line + at, sizeof(line) - at, " %s(%d) %s", names[p], pins[p],
+                   flips ? "switching" : (highs ? "stuck high" : "stuck low"));
+  }
+  logOut.println(line);
+}
+static volatile bool replyPinsChecked = false;
+
 static void setupI2S() {
   // Microphone on I2S0: 32-bit stereo frames, we pick whichever slot the mic is on.
   i2s_chan_config_t rxCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
@@ -873,6 +899,7 @@ static void handleJson(uint8_t *payload, size_t len) {
     replySamples = 0;
     replyPeak = 0;
     replyMicLoud = 0;
+    replyPinsChecked = false;
     replyDropped = droppedSpk;
     logOut.printf("[spk] reply %d starting: %lu Hz, volume %u/10\n", acceptSeq, (unsigned long)wantRate, volumeLevel);
   } else if (!strcmp(type, "audio_end")) {
@@ -1818,6 +1845,7 @@ void setup() {
   logOut.printf("[audio] speaker buffer %u KB, free heap %u KB\n",
                 (unsigned)(xStreamBufferSpacesAvailable(spkStream) / 1024), (unsigned)(ESP.getFreeHeap() / 1024));
   setupI2S();
+  speakerPinCheck("at start-up");
   xTaskCreatePinnedToCore(micTask, "mic", MEM_STACK_MIC, nullptr, 6, &taskMic, 0);
   xTaskCreatePinnedToCore(playTask, "play", MEM_STACK_PLAY, nullptr, 6, &taskPlay, 1);
   xTaskCreatePinnedToCore(aecTask, "aec", MEM_STACK_AEC, nullptr, 1, &taskAec, 0);
@@ -1901,6 +1929,10 @@ void loop() {
   readUsb();
   ws.loop();
   pumpMic();
+  if (!replyPinsChecked && replySamples > 8000) {  // half a second into a reply: is it reaching the pins?
+    replyPinsChecked = true;
+    speakerPinCheck("while playing");
+  }
   if (playbackDone) {
     playbackDone = false;
     // What actually went out to the amplifier: silence here means the Mac sent nothing; sound here but nothing
