@@ -274,3 +274,17 @@ def test_audio_is_never_half_written_to_a_stream():
     mic = _body("static void micTask")
     for stream in ("recStream", "micStream"):
         assert f"xStreamBufferSpacesAvailable({stream}) >= bytes" in mic, f"{stream}: write a whole block or none"
+
+
+# Dec 2026: USB setup had saved the Mac's address (192.168.4.102). The Mac then got a new one (.45), and the board
+# kept trying the old address for days (slow red flash), never looking the Mac up by name.
+def test_saved_address_falls_back_to_finding_the_mac_by_name():
+    start = SRC.index("static bool resolveServer()")
+    body = SRC[start:SRC.index("\n}\n", start)]
+    assert "lookUpNext" in body and "MDNS.queryService" in body
+    fixed_return = body.index("resolvedHost = cfgHost")
+    assert body.index("lookUpNext = true") < fixed_return, "a saved address must hand over to a name lookup next"
+    start = SRC.index("static void maintainConnection()")
+    body = SRC[start:SRC.index("\n}\n", start)]
+    stale = re.search(r"bool stale = (.+);", body).group(1)
+    assert "autoFind" not in stale, "retrying must not depend on 'auto' mode, or a saved address never moves on"
