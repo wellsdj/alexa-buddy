@@ -33,6 +33,13 @@ def sheet_url(day: str) -> str:
     return f"{CLUB}/Booking/BookByDate#?date={day}"
 
 
+USER_BOX = ('input[type="email"], input[autocomplete="username"], input[name*="user" i], input[id*="user" i], '
+            'input[name*="email" i], input[id*="email" i], input[name*="login" i], input[placeholder*="user" i], '
+            'input[placeholder*="email" i], input[aria-label*="user" i], input[aria-label*="email" i]')
+SUBMIT_BUTTON = ('button:text-is("Log in"), button:text-is("Login"), button:text-is("Sign in"), button:text-is("Continue"), '
+                 'button:text-is("Next"), button[type="submit"], input[type="submit"]')
+
+
 def on_sign_in(url: str) -> bool:
     u = (url or "").lower()
     return "clubspark.lta.org.uk" not in u.split("?")[0] or "/account/signin" in u
@@ -299,19 +306,22 @@ class ClubSpark:
                 return None
             await self._no_cookies()
             pw = await self._visible('input[type="password"]')
-            user = await self._visible('input[type="email"], input[autocomplete="username"], input[name*="user" i], '
-                                       'input[id*="user" i], input[name*="email" i], input[id*="email" i], '
-                                       'input[name*="login" i]')
+            # The real LTA page (mylta.my.site.com, Dec 2026) labels its username box only by placeholder: no name,
+            # no id, type="text". So placeholders and labels count too, then any plain text box as a last resort.
+            user = await self._visible(USER_BOX) or await self._visible('input[type="text"], input:not([type])')
             before = page.url
             if user is not None and not (await user.input_value()):
                 await user.fill(login.get("username", ""))
             if pw is not None:
                 await pw.fill(login.get("password", ""))
-                await pw.press("Enter")
-            elif user is not None:
-                await user.press("Enter")  # a two-step sign-in: the password is on the next page
-            else:
+            if pw is None and user is None:
                 break
+            # Its "Log in" is a type="button" run by script: Enter does nothing there, so click the button.
+            button = await self._visible(SUBMIT_BUTTON)
+            if button is not None:
+                await button.click(timeout=8000)
+            else:
+                await (pw or user).press("Enter")  # a two-step sign-in may only have the username on this page
             await self._wait_moved(before)
             if on_sign_in(page.url):
                 body = await page.inner_text("body")

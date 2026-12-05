@@ -61,12 +61,15 @@ def test_an_account_called_lta_is_the_tennis_login(tmp_path):
     store.save_account("lta", "test-player", "pw")
     assert store.find("https://auth.clubspark.uk/account/signin")[1]["password"] == "pw"
     assert store.find(tennis.SITE)[1]["username"] == "test-player"
+    # The LTA sign-in page itself: the step-by-step helper must find the same login there (it asked out loud before).
+    assert store.find("https://mylta.my.site.com/s/login/")[1]["username"] == "test-player"
 
 
 def test_sign_in_pages_are_spotted():
     assert tennis.on_sign_in("https://auth.clubspark.uk/account/signin?ReturnUrl=x")
     assert tennis.on_sign_in("https://clubspark.lta.org.uk/PensfordTennisClub/Account/SignIn?returnUrl=x")
     assert tennis.on_sign_in("https://login.lta.org.uk/s/login")
+    assert tennis.on_sign_in("https://mylta.my.site.com/s/login/")
     assert not tennis.on_sign_in(tennis.sheet_url("2026-12-05"))
 
 
@@ -78,10 +81,15 @@ SIGNIN = """<html><title>Sign in</title><body><h1>Sign in to book or manage your
 <form method="get" action="/issue/hrd/select"><button type="submit" name="idp" value="LTA2">Login</button></form>
 <a href="#">Login with another method</a></body></html>"""
 
-LTA = """<html><title>LTA</title><body><h1>Log in to LTA</h1>
+# Like the real LTA page (mylta.my.site.com, Dec 2026): the username box has only a placeholder, and "Log in" is a
+# plain button run by script (Enter does nothing). The old code missed both and gave up on the sign-in.
+LTA = """<html><title>Login</title><body><h1>Log in to your LTA account</h1>
 <p id="err">{err}</p>
-<form method="get" action="/done"><label>Username <input name="username" type="text"></label>
-<label>Password <input name="password" type="password"></label><button>Log in</button></form></body></html>"""
+<input class="slds-input" type="text" placeholder="Username">
+<input class="slds-input" type="password" placeholder="Password"><button type="button">Show</button>
+<button type="button" onclick="location.href='/done?username='+encodeURIComponent(document.querySelector('[placeholder=Username]').value)
+  +'&password='+encodeURIComponent(document.querySelector('[type=password]').value)">Log in</button>
+<button type="button">Create an account</button></body></html>"""
 
 # The grid draws itself 1.5 s after the page loads, like the real one (that's what fooled Buddy before).
 GRID = """<html><title>Book by date</title><body><h1>Pensford Tennis Club</h1><div id="sheet">Loading...</div>
@@ -122,12 +130,15 @@ def fake_clubspark(free: dict, password: str = "secret"):
         if u.hostname == "auth.clubspark.uk" and u.path.startswith("/account/signin"):
             return await html(SIGNIN)
         if u.hostname == "auth.clubspark.uk" and u.path == "/issue/hrd/select":
-            return await go("https://login.lta.org.uk/s/login")
-        if u.hostname == "login.lta.org.uk" and u.path == "/s/login":
+            return await go("https://mylta.my.site.com/s/login/")
+        if u.hostname == "mylta.my.site.com" and u.path == "/s/login/":
             return await html(LTA.replace("{err}", ""))
-        if u.hostname == "login.lta.org.uk" and u.path == "/done":
+        if u.hostname == "mylta.my.site.com" and u.path == "/done":
             q = dict(x.split("=", 1) for x in u.query.split("&") if "=" in x)
             state["logins"] += 1
+            from urllib.parse import unquote
+            q = {k: unquote(v) for k, v in q.items()}
+            state["user"] = q.get("username")
             if q.get("password") != password:
                 return await html(LTA.replace("{err}", "Incorrect username or password. Try again."))
             state["signed_in"] = True
@@ -175,6 +186,7 @@ def test_checks_courts_signing_in_by_itself_with_no_claude(tmp_path):
     want = tennis.Want(day="2026-12-05", start="14:00", end="15:00")
     job, said, state, _ = run_tennis(tmp_path, want, {2: [14], 5: [14, 15], 6: [16]})
     assert state["logins"] == 1 and job.status == "done"
+    assert state["user"] == "test-player"  # the username box (placeholder only) was filled in
     assert said == ["Court 5 is free today from 2 till 3. Court 2 is free too."]
 
 
