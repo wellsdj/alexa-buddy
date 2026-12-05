@@ -92,6 +92,7 @@ class Job:
     kind: str = ""  # e.g. school_homework: the result is also remembered
     quiet: bool = False  # Buddy's own early-morning job: no light, no speaking, nothing asked
     allowed_final: int = 0  # final clicks you've said yes to
+    tennis: object = None  # tennis.Want: a Pensford court job, done by Buddy's own steps first (tennis.py)
     answer: asyncio.Future | None = None
     task_handle: asyncio.Task | None = None
 
@@ -385,14 +386,14 @@ class OnlineAgent:
         return self.job is not None and self.job.status == "waiting"
 
     def start(self, task: str, who: str = "", today: str = "", home: str = "", kind: str = "",
-              quiet: bool = False) -> str:
+              quiet: bool = False, tennis=None) -> str:
         if not self.settings.get("online_on", True):
             return "Going online to do things is switched off in Settings (online_on)."
         if self.busy and self.job.quiet:
             self.stop()  # your request comes first; the early-morning job runs again later
         if self.busy:
             return f"Already busy with: {self.job.task}. Say stop first if you want something else."
-        self.job = Job(task=task, who=who, kind=kind, quiet=quiet)
+        self.job = Job(task=task, who=who, kind=kind, quiet=quiet, tennis=tennis)
         self.browser = self.browsers["school" if kind.startswith("school") else "home"]
         self.job.task_handle = asyncio.create_task(self._run(self.job, today, home))
         if self.on_busy and not quiet:
@@ -519,7 +520,12 @@ class OnlineAgent:
         system = book.format(today=today or time.strftime("%A %d %B %Y"), home=home or "unknown",
                              who=job.who or "the user", accounts=known)
         start = f"The job: {job.task}"
-        shortcut = self.shortcuts().get(job.kind) if job.kind else None
+        if job.kind == "tennis" and job.tennis is not None:
+            note = await self._tennis(job)
+            if note is None:
+                return  # answered (or failed) without needing Claude to drive the browser
+            start += f"\n\n{note}\n\nThe page now:\n{await self.browser.look()}"
+        shortcut = None if job.tennis is not None else (self.shortcuts().get(job.kind) if job.kind else None)
         if shortcut:
             start += (f"\n\nLast time a job like this ended up at {shortcut}: open that first (you're probably "
                       "still signed in), and only go the long way round if it doesn't work.")
@@ -552,6 +558,59 @@ class OnlineAgent:
             self._trim(messages)
         job.status, job.result = "failed", "too many steps"
         await self._speak(f"I couldn't finish {job.task}: it needed too many steps. Nothing was booked or paid.")
+
+    async def _tennis(self, job: Job) -> str | None:
+        """Pensford tennis, by Buddy's own fixed steps (tennis.py): sign in, read the grid, pick the court. None if
+        that answered the job; otherwise a note for the step-by-step helper, which carries on from there."""
+        from datetime import date as _date
+
+        from . import tennis
+        want = job.tennis
+        cs = tennis.ClubSpark(self.browser, self.logins, self.settings)
+        job.steps.append(f"opened the Pensford booking sheet for {want.day}")
+        try:
+            grid = await cs.open_day(want.day)
+        except RuntimeError as e:
+            job.steps.append(f"tennis: {e}")
+            if re.search(r"login|password", str(e)):
+                await self._end(job, f"Sorry, I couldn't check the tennis courts: {e}", ok=False)
+                return None
+            return f"Buddy's own ClubSpark steps stopped here: {e}. Carry on from this page."
+        if not grid["seen"]:
+            job.steps.append("tennis: couldn't make out the grid")
+            log.warning("tennis: no booking grid found on %s: %s", self.browser.page.url, grid.get("text", "")[:200])
+            return ("Buddy is signed in, but its own reader couldn't make out the court grid (ClubSpark may have "
+                    "changed the page). Read the booking sheet yourself: look, wait a moment and look again if it's "
+                    "still loading, and scroll to see every court.")
+        courts = tennis.group(grid["slots"])
+        favs = tennis.favourites(str(self.settings.get("tennis_courts", "") or ""))
+        said, best = tennis.summarise(courts, want, favs, _date.today())
+        job.steps.append(f"read {len(grid['slots'])} free slots on {len(courts)} courts")
+        if not want.book or best is None or not want.start:
+            await self._end(job, said, ok=True)
+            return None
+        pick = await cs.open_slot(best, want.start)
+        if pick is None:
+            return f"{said} Book that: click its slot on the sheet."
+        end = want.end or tennis.hhmm(tennis.to_min(want.start) + 60)
+        when = tennis.day_words(want.day, _date.today())
+        span = tennis.say_span(want.start, end)
+        job.steps.append(f"opened {best.name} at {want.start}")
+        return (f"Buddy has already signed in and clicked the free slot: {best.name}, {when} ({want.day}) at "
+                f"{want.start}. Finish booking {best.name} from {want.start} to {end}: set the end time or length to "
+                f"match (drop-downs on the page), continue, and on the last page use ask_user with final=true saying "
+                f"\"{best.name}, {when}, {span}, and the price: shall I book it?\". Only after a yes, press the "
+                f"confirm button. Then finish with what was booked and any reference. Don't pick a different court or "
+                f"time without asking. If the slot can't be that long, ask_user what they'd like instead.")
+
+    async def _end(self, job: Job, summary: str, ok: bool, topic: str = "the tennis courts") -> None:
+        job.result, job.topic = summary, topic
+        job.status = "done" if ok else "failed"
+        job.steps.append("finished")
+        if self.report:
+            await self.report(job)
+        else:
+            await self._speak(summary)
 
     def shortcuts(self) -> dict:
         try:

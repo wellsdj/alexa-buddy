@@ -22,7 +22,7 @@ def site_of(text: str) -> str:
 
 # Sites that share one login: the same account works on all of them, saved once under the group's name.
 GROUPS = {
-    "tennis": re.compile(r"lta\.org\.uk|clubspark|pensford|tennis", re.I),
+    "tennis": re.compile(r"lta\.org\.uk|\blta\b|club ?spark|pensford|tennis", re.I),
 }
 
 

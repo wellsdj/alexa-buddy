@@ -245,8 +245,16 @@ TOOLS = [
         "and comparing things across pages. Use when it needs clicking through a site, not just a quick fact "
         "(that's web_search). Put everything they said into task (what, where, when, who for, limits on price). "
         "They can name a site loosely (\"ClubSpark\", \"the tennis place\") or not at all: it finds it. "
-        "It asks them before anything final and reports back when done.",
-        "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}},
+        "It asks them before anything final and reports back when done. For tennis courts (Pensford, ClubSpark) "
+        "also fill date, and from/until if they gave times, and book=true only if they asked to book (not just check).",
+        "parameters": {"type": "object", "properties": {
+            "task": {"type": "string"},
+            "date": {"type": "string", "description": "tennis: YYYY-MM-DD, or today / tomorrow / a weekday"},
+            "from": {"type": "string", "description": "tennis: start time, 24h HH:MM"},
+            "until": {"type": "string", "description": "tennis: end time, 24h HH:MM"},
+            "court": {"type": "integer", "description": "tennis: only if they asked for one court number"},
+            "book": {"type": "boolean", "description": "tennis: true to book, false to only check what's free"}},
+            "required": ["task"]}}},
     {"type": "function", "function": {
         "name": "save_account", "description": "Save one of the user's accounts for signing in to websites, when they "
         "tell you about it: label (e.g. \"school email\", \"home email\"), the email or username, and the password "
@@ -417,8 +425,9 @@ PLACES = {
         "TW9 4HR; heard as 'Penceford', 'Pentsford' or similar). NOT the Pensford Tennis Club in Somerset/Bristol.\n"
         "1. open_url https://clubspark.lta.org.uk/PensfordTennisClub/Booking/BookByDate#?date=YYYY-MM-DD with the "
         "date they asked about (today if they didn't say).\n"
-        "2. Read the booking sheet: which courts are free, and when. If it shows a 'Sign in' prompt instead, sign in "
-        "with their tennis login (LTA / ClubSpark are one login: fill_login finds it), then open the same address again.\n"
+        "2. Read the booking sheet: which courts are free, and when (the grid takes a few seconds to appear: look "
+        "again if it's empty). Signing in: on ClubSpark's 'Sign in to book' page press the 'Login' button (LTA), then "
+        "fill_login on the LTA page (it finds their tennis login), then open the same address again.\n"
         "3. To see another day, change the date in the address and open it again.\n"
         "4. Only to book: pick the slot, and ask_user with final=true before confirming.\n"
         "Don't search the web, don't use ClubSpark's 'Find your local tennis event' search, don't visit other sites."),
@@ -1412,8 +1421,12 @@ class Brain:
                     if re.search(word, task, re.I):
                         task, kind = f"{task}\n\n{how}", k
                         break
+                want = None
+                if kind == "tennis":
+                    from .tennis import parse_want
+                    want = parse_want(a, self.now().date())  # None: not enough to go on, the helper works it out
                 r = self.online.start(task, who=ctx.get("speaker", ""), today=self.now().strftime("%A %d %B %Y"),
-                                      home=self.settings["location_name"] or "", kind=kind)
+                                      home=self.settings["location_name"] or "", kind=kind, tennis=want)
                 if r == "started":
                     line = random.choice(["On it.", "Doing that now.", "Okay, I'm on it."])
                     return "started in the background; say only the confirmation", line, []
