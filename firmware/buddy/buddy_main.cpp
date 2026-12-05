@@ -28,7 +28,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.6"
+#define FW_VERSION "1.8.7"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -62,6 +62,9 @@ static volatile int micShift = MIC_SHIFT_DEFAULT;
 static volatile bool micMuted = false;
 static volatile float speakLevel = 0.0f;
 static volatile uint32_t droppedSpk = 0, droppedMic = 0;
+// Per reply, for the "[spk]" log line: how much was played and how loud it went out (0-32767).
+static volatile uint32_t replySamples = 0, replyDropped = 0;
+static volatile int replyPeak = 0;
 
 struct Note { uint16_t freq; uint16_t ms; };
 static portMUX_TYPE toneMux = portMUX_INITIALIZER_UNLOCKED;
@@ -495,6 +498,7 @@ static void playTask(void *) {
         gain = 1.0f;
       } else {
         playing = true;
+        replySamples += n;
       }
     }
     int peak = 0;
@@ -504,6 +508,7 @@ static void playTask(void *) {
       stereo[2 * i] = stereo[2 * i + 1] = (int16_t)s;
       peak = max(peak, abs((int)s));
     }
+    if (!tone && playing && peak > replyPeak) replyPeak = peak;
     speakLevel = speakLevel * 0.7f + (peak / 32768.0f) * 0.3f;
     if (aecOn && spkRate == SAMPLE_RATE) {
       static int16_t played[256];
@@ -852,6 +857,10 @@ static void handleJson(uint8_t *payload, size_t len) {
     acceptSeq = doc["seq"] | -1;
     seqBytes = 0;
     streamEnded = false;
+    replySamples = 0;
+    replyPeak = 0;
+    replyDropped = droppedSpk;
+    logOut.printf("[spk] reply %d starting: %lu Hz, volume %u/10\n", acceptSeq, (unsigned long)wantRate, volumeLevel);
   } else if (!strcmp(type, "audio_end")) {
     if ((doc["seq"] | -2) == acceptSeq) {
       if (seqBytes == 0) {  // nothing arrived (e.g. no voice available): done right away
@@ -1880,6 +1889,11 @@ void loop() {
   pumpMic();
   if (playbackDone) {
     playbackDone = false;
+    // What actually went out to the amplifier: silence here means the Mac sent nothing; sound here but nothing
+    // heard means the amplifier, its wiring or the speaker.
+    logOut.printf("[spk] reply %d played %lu ms, loudest %d of 32767 (%d%%), %lu pieces dropped\n", acceptSeq,
+                  (unsigned long)(replySamples * 1000ull / spkRate), replyPeak, replyPeak * 100 / 32767,
+                  (unsigned long)(droppedSpk - replyDropped));
     JsonDocument doc;
     doc["type"] = "playback_done";
     doc["seq"] = acceptSeq;
