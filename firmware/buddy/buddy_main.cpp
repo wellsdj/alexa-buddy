@@ -28,7 +28,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.4"
+#define FW_VERSION "1.8.5"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -1589,16 +1589,27 @@ static void uploadTask(void *) {
 }
 
 // ------------------------------------------------------------------ connecting
+// A saved address (from USB setup) is tried first. If it doesn't answer, the next try looks the Mac up by name
+// instead: the Mac's address on the Wi-Fi can change (it did: .102 -> .45, and the light flashed red for days).
 static bool resolveServer() {
-  if (cfgHost.length() && cfgHost != "auto") {
+  static bool lookUpNext = false;
+  bool fixed = cfgHost.length() && cfgHost != "auto";
+  if (fixed && !lookUpNext) {
+    lookUpNext = true;  // if this doesn't connect, look the Mac up next time
     resolvedHost = cfgHost;
     resolvedPort = cfgPort;
     return true;
   }
+  lookUpNext = false;
   logOut.println("[mdns] looking for the Buddy server...");
   int n = MDNS.queryService("buddy", "tcp");
   if (n <= 0) {
     logOut.println("[mdns] not found (is the server running on the same Wi-Fi?)");
+    if (fixed) {  // nothing found by name: back to the saved address
+      resolvedHost = cfgHost;
+      resolvedPort = cfgPort;
+      return true;
+    }
     return false;
   }
   resolvedHost = MDNS.address(0).toString();
@@ -1641,10 +1652,10 @@ static void maintainConnection() {
     return;
   }
   wifiLostAt = 0;
-  // Nothing found yet, or no connection for 30 s (the laptop may have a new IP): look again.
-  bool autoFind = !cfgHost.length() || cfgHost == "auto";
+  // Nothing found yet, or no connection for 30 s (the laptop may have a new IP): look again. This applies to a
+  // saved address too, or a Mac that changed address is never found.
   bool noTarget = resolvedHost.length() == 0;
-  bool stale = autoFind && !wsConnected && millis() - lastConnected > 30000;
+  bool stale = !wsConnected && millis() - lastConnected > 30000;
   if ((noTarget || stale) && millis() - lastConnectAttempt > (noTarget ? 10000 : 30000)) startWebSocket();
 }
 
