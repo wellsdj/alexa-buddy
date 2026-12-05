@@ -1,0 +1,128 @@
+"""Dec 2026: Buddy kept "turning on and off with that annoying noise", answered stray words and sentences meant for
+someone else, answered a sentence that was only *about* "hey buddy", and asked "shall I save that?" instead of saving.
+
+Now: the wake noise only when it's sure; unsure = listen quietly and let the words decide; no noise when it listens
+for a reply after speaking; what's said then is checked, and talk that isn't for Buddy is ignored."""
+import asyncio
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from buddy.listening import ContextJudge
+from buddy.wakeword import WakeEvent
+from tests.test_quiet_wake import setup
+
+
+class FakeLLM:
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.asked = []
+
+    def ready(self):
+        return True
+
+    async def chat(self, msgs, **kw):
+        self.asked.append(msgs[-1]["content"])
+        return SimpleNamespace(content=self.answers.pop(0))
+
+
+def noises(s):
+    """Records the wake noise (the sound clip Buddy plays when it's sure it heard "hey buddy")."""
+    played = []
+
+    async def wake_sound():
+        played.append("wake")
+    s.wake_sound = wake_sound
+    return played
+
+
+def wake(hub, s, score, quiet=True):
+    s.hands_free = True
+    s._quiet_before = lambda: quiet
+
+    async def run():
+        await s._on_audio(np.zeros(1920, np.int16), WakeEvent(score, True), [0.1])
+        await asyncio.sleep(0.05)
+    asyncio.run(run())
+
+
+def test_a_sure_hey_buddy_plays_the_noise(settings):
+    hub, s, ws, spoken = setup(settings, "")
+    played = noises(s)
+    wake(hub, s, 0.95)
+    assert s.state == "listening" and not s.silent and played == ["wake"]
+
+
+def test_an_unsure_hey_buddy_listens_quietly(settings):
+    hub, s, ws, spoken = setup(settings, "")
+    played = noises(s)
+    wake(hub, s, 0.6)
+    assert s.state == "listening" and s.silent == "wake"
+    assert not played and "listening" not in [m.get("state") for m in ws.sent]  # no noise, no light
+
+
+def test_unsure_and_not_for_buddy_stays_quiet(settings):
+    hub, s, ws, spoken = setup(settings, "I was just saying to my mum about tea")
+    played = noises(s)
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 2.0, silent="wake"))
+    assert s.state == "idle" and not spoken and not played
+    assert any(e["event"] == "wake_rejected" for e in hub.log)
+
+
+def test_unsure_but_it_was_a_question_answers_without_a_noise(settings):
+    hub, s, ws, spoken = setup(settings, "Hey buddy, what time is it?")
+    played = noises(s)
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5, silent="wake"))
+    assert spoken and not played  # straight to the answer
+
+
+def test_no_noise_when_it_listens_for_a_reply_after_speaking(settings):
+    src = (__import__("pathlib").Path(__file__).parents[1] / "buddy" / "hub.py").read_text()
+    assert "start_listening(earcon=True, no_speech_s=8.0, ignore_s=0.35)" not in src
+    assert "start_listening(earcon=True, no_speech_s=5.0)" not in src
+
+
+@pytest.mark.real_for_buddy_check
+def test_talking_to_someone_else_after_buddy_spoke_is_ignored(settings):
+    hub, s, ws, spoken = setup(settings, "Mum, have you seen my charger?")
+    hub.judge.llm = FakeLLM(['{"for_buddy": false}'])
+    hub.conv.last_reply = "Yes, G30 and H30 are connected."
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5, follow_up="after"))
+    assert not spoken and s.state == "idle"
+    assert "Yes, G30 and H30" in hub.judge.llm.asked[0]  # it judged with what Buddy had just said
+
+
+@pytest.mark.real_for_buddy_check
+def test_a_real_follow_up_is_answered(settings):
+    hub, s, ws, spoken = setup(settings, "And what time is it?")
+    hub.judge.llm = FakeLLM(['{"for_buddy": true}'])
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5, follow_up="after"))
+    assert spoken
+
+
+@pytest.mark.real_for_buddy_check
+def test_a_short_yes_to_its_question_needs_no_check(settings):
+    j = ContextJudge(settings, FakeLLM([]))
+    assert asyncio.run(j.is_reply("Yeah, please", "Want me to set an alarm?"))
+
+
+@pytest.mark.real_for_buddy_check
+def test_talking_about_hey_buddy_mid_sentence_is_not_for_buddy(settings):
+    # What actually happened: this got "It sounds like you're describing how I should wake up".
+    said = ("Make it so it only plays that noise if it's really sure I said hey buddy. If it isn't, then it just "
+            "stays quiet and sees if I'm talking to it.")
+    j = ContextJudge(settings, FakeLLM(['{"for_buddy": false}']))
+    assert not asyncio.run(j.is_for_buddy(said, mentioned=True))
+    assert j.last_how == "checked: hey buddy mid-sentence"
+
+
+def test_hey_buddy_near_the_start_still_counts_without_a_check(settings):
+    j = ContextJudge(settings)
+    assert asyncio.run(j.is_for_buddy("Right, hey buddy, what's the weather?", mentioned=True))
+
+
+def test_preferences_are_saved_without_asking():
+    from buddy import brain
+    src = (__import__("pathlib").Path(brain.__file__)).read_text()
+    assert 'never ask "shall I save that?"' in src

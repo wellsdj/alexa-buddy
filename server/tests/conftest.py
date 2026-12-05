@@ -31,3 +31,20 @@ def apis():
 @pytest.fixture
 def claude():
     return FakeClaude()
+
+
+@pytest.fixture(autouse=True)
+def no_real_for_buddy_check(monkeypatch, request):
+    """The "was that said to Buddy?" check asks Claude. Tests mustn't reach the internet, so it answers "can't tell"
+    (the rules decide) unless a test is marked real_for_buddy_check and gives the judge a fake Claude."""
+    if request.node.get_closest_marker("real_for_buddy_check"):
+        return
+
+    async def cant_tell(self, *a, **kw):
+        return None
+    from buddy import listening
+    monkeypatch.setattr(listening.ContextJudge, "addressed", cant_tell)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_for_buddy_check: use ContextJudge.addressed with a fake Claude")

@@ -405,6 +405,7 @@ async function loadSettings() {
   renderVoices();
   $("thr-out").textContent = Number(S.settings.wake_threshold).toFixed(2);
   $("vthr-out").textContent = Number(S.settings.wake_verify_threshold).toFixed(2);
+  $("sthr-out").textContent = Number(S.settings.wake_sure_threshold).toFixed(2);
   $("speed-out").textContent = Number(S.settings.voice_speed).toFixed(2) + "×";
   $("wake-thr").style.left = S.settings.wake_threshold * 100 + "%";
   $("place-current").textContent = `Currently: ${S.settings.location_name} (${S.settings.latitude}, ${S.settings.longitude}, ${S.settings.timezone})`;

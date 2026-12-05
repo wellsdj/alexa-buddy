@@ -4,9 +4,15 @@ While Buddy is on it transcribes everything said near the desk unit (transcribed
 uses simple phrase rules to decide whether each sentence is meant for Buddy. So "let me ask you a
 question" works without a wake word, while "my buddy Dave said..." or a chat between other people
 is ignored.
+
+The unclear cases go to a quick Claude check (addressed()): "hey buddy" said in the middle of a sentence (talking
+*about* Buddy, Dec 2026: "make it only answer when I really say hey buddy" got answered), and what's said while
+Buddy waits for a reply after speaking (stray words or talking to someone else got answered).
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import re
 import time
@@ -25,9 +31,19 @@ DIRECT = re.compile(
     r"\bcan i ask you\b|\bare you (there|listening|awake)\b", re.I)
 
 
+ADDRESSED_PROMPT = """You decide whether a sentence heard by a voice assistant called {name} was said TO it.
+{name} sits in {user}'s bedroom and hears everything said nearby, including {user} talking to other people, on the
+phone, to another computer, or about {name}.
+For {name}: a question or request for it, a reply to what it just said, or "stop"/"thanks"/"off" to it.
+Not for {name}: talking to someone else, talking ABOUT {name} or how it works (e.g. "make it only answer when I say
+hey buddy"), reading or dictating something out, or anything unrelated to the conversation with no request in it.
+Reply with JSON only: {{"for_buddy": true}} or {{"for_buddy": false}}."""
+
+
 class ContextJudge:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, llm=None):
         self.settings = settings
+        self.llm = llm  # for the unclear cases; None = phrase rules only
         self.heard: deque = deque(maxlen=8)  # (time, text) said near Buddy, oldest first
         self.last_how = ""
 
@@ -43,18 +59,72 @@ class ContextJudge:
         t = text.strip()
         if not t:
             return False
-        if intents.has_wake(t) or (mentioned and intents.wake_heard(t)):
-            # "Hey buddy" heard (even with the radio or someone talking just before): it's for Buddy.
+        if intents.has_wake(t) or (mentioned and intents.wake_heard(t) and _wake_near_start(t)):
+            # "Hey buddy" starting the sentence (even with the radio or someone talking just before): it's for Buddy.
             return self._verdict(True, "hey buddy")
+        if mentioned and intents.wake_heard(t):
+            # "Hey buddy" in the middle of a sentence: often it's being talked about, not to.
+            verdict = await self.addressed(t, last_reply, since_reply_s)
+            if verdict is not None:
+                return self._verdict(verdict, "checked: hey buddy mid-sentence")
+            return self._verdict(len(t.split()) <= 12, "hey buddy mid-sentence (short)")
         if since_reply_s < 60 and intents.is_off(intents.strip_wake(t)):
             return self._verdict(True, "told Buddy to go off soon after it spoke")
         if since_reply_s < 8 and intents.match(intents.strip_wake(t), _now(self.settings)) is not None:
             return self._verdict(True, "a quick command right after Buddy spoke")
         return self._verdict(bool(DIRECT.search(t)), "phrase rules")
 
+    async def is_reply(self, text: str, last_reply: str) -> bool:
+        """Said while Buddy waits after speaking (no "hey buddy"): an answer for it, or talk it should ignore?"""
+        t = text.strip()
+        if not t:
+            return False
+        if intents.has_wake(t) or intents.is_off(intents.strip_wake(t)):
+            return self._verdict(True, "hey buddy or off")
+        if last_reply.rstrip().endswith("?") and len(t.split()) <= 4 and _YES_NO.search(t):
+            return self._verdict(True, "a short answer to its question")
+        verdict = await self.addressed(t, last_reply, 0)
+        if verdict is None:  # no check possible: answer, as before
+            return self._verdict(True, "follow-up (not checked)")
+        return self._verdict(verdict, "checked: follow-up")
+
+    async def addressed(self, text: str, last_reply: str = "", since_reply_s: float = 1e9) -> bool | None:
+        """Ask Claude whether it was said to Buddy. None if it can't tell in time (no key, slow, error)."""
+        if not self.llm or not getattr(self.llm, "ready", lambda: True)():
+            return None
+        name = self.settings["assistant_name"] or "Buddy"
+        user = self.settings["user_name"] or "the user"
+        before = self.recent(time.time())[-4:-1]
+        lines = []
+        if last_reply and since_reply_s < 120:
+            lines.append(f'{name} just said: "{last_reply[:300]}"')
+        if before:
+            lines.append("Said nearby just before: " + " / ".join(f'"{b[:120]}"' for b in before))
+        lines.append(f'The sentence: "{text[:500]}"')
+        msgs = [{"role": "system", "content": ADDRESSED_PROMPT.format(name=name, user=user)},
+                {"role": "user", "content": "\n".join(lines)}]
+        try:
+            res = await asyncio.wait_for(self.llm.chat(msgs, tier="fast", json_mode=True, max_tokens=30), timeout=3.0)
+            m = re.search(r"\{.*\}", res.content or "", re.S)
+            value = json.loads(m.group(0)).get("for_buddy") if m else None
+        except Exception as e:  # noqa: BLE001 - never lose a turn over this check
+            log.info("for-Buddy check skipped: %s", e)
+            return None
+        return value if isinstance(value, bool) else None
+
     def _verdict(self, value: bool, how: str) -> bool:
         self.last_how = how
         return value
+
+
+_YES_NO = re.compile(r"^\W*(yes|yeah|yep|yup|no|nope|nah|sure|ok(ay)?|please|go on|go ahead|do it|thanks|"
+                     r"thank you|cheers|definitely|of course|not now|maybe)\b", re.I)
+
+
+def _wake_near_start(text: str) -> bool:
+    """"Hey buddy" within the first few words (after an "um" or "right," say), not mid-sentence."""
+    m = intents.WAKE_ANYWHERE.search(text)
+    return bool(m) and len(text[:m.start()].split()) <= 2
 
 
 def _now(settings: Settings) -> datetime:

@@ -49,6 +49,9 @@ DEFAULTS: dict[str, Any] = {
     "piper_voice": "",  # path to a Piper .onnx voice; empty = first one found in data/voices
     "wake_threshold": 0.5,
     "wake_verify_threshold": 0.15,
+    # Above this, Buddy is sure it heard "hey buddy": the wake noise and the light. Between wake_threshold and this,
+    # it listens quietly and only answers if the words show it was for Buddy (no noise either way).
+    "wake_sure_threshold": 0.8,
     "follow_up": "always",  # off | questions | always: a conversation, you just answer back without "hey buddy"
     "end_of_speech_ms": 600,  # quiet this long = you've finished (was 800; lower is faster but may cut you off)
     "early_transcribe": True,  # start writing down your words at the first pause, before the end is decided

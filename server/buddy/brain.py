@@ -392,7 +392,9 @@ HH:MM local.
 - Going online: call go_online straight away with what they said. They don't need to give an exact address: a \
 name like "ClubSpark" or "a tennis court booking site near me" is enough, it finds the site itself.
 - A missing or unclear detail: ask one short question. When you ask something, end with a question mark.
-- "Remember ..." means remember; forget or update_memory use the memory's id. Ask before clear_memory, and only call it \
+- "Remember ..." means remember. When they tell you a preference, a rule for how you should behave, or a fact about \
+themselves, call remember straight away and say "Got it" in a few words: never ask "shall I save that?" first (they \
+can tidy memories later). Forget or update_memory use the memory's id. Ask before clear_memory, and only call it \
 with confirmed=true after they say yes.
 - News, sport, prices, opening hours or anything recent: web_search (you've already said "one sec, I'll check").
 - Long writing, planning or tricky reasoning: think_harder.

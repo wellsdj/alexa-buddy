@@ -393,7 +393,8 @@ class Session:
         if self.state == "listening":
             self.capture.append(pcm)
             self.captured += len(pcm)
-            if self.silent and wake and wake.confident:
+            if self.silent and wake and wake.confident and wake.score >= float(
+                    self.hub.settings.get("wake_sure_threshold", 0.8)):
                 # Measured in audio, not clock time: audio can arrive in bursts over Wi-Fi.
                 if self.silent == "room" and self.captured / SR > 1.8:
                     self.mentioned = True  # "buddy" mid-sentence: let the context check decide
@@ -419,6 +420,15 @@ class Session:
         if wake is not None:
             quiet = self._quiet_before()
             # While Buddy talks its own voice fills the room, so a clear "hey buddy" interrupts anyway.
+            sure = wake.score >= float(self.hub.settings.get("wake_sure_threshold", 0.8))
+            if (wake.confident and not sure and self.state == "idle" and not self.ringing
+                    and self._verify_allowed(now)):
+                # Probably "hey buddy", but not sure: no noise, no light. Listen quietly; the words decide.
+                self.verify_times.append(now)
+                await self.start_listening(preroll_s=2.2 if quiet else 3.0, silent="wake" if quiet else "context",
+                                           earcon=False)
+                self.mentioned = not quiet
+                return
             if wake.confident and (quiet or self.state == "speaking") and (
                     self.state in ("idle", "speaking") or self.ringing):
                 was_off = self.state == "idle" and not self.ringing
@@ -600,6 +610,7 @@ class Session:
         audio = np.concatenate(self.capture) if self.capture else np.zeros(0, dtype=np.int16)
         silent, self.silent, self.ptt = self.silent, None, False
         mentioned, self.mentioned = self.mentioned, False
+        follow_up, self.follow_up = self.follow_up, ""
         speech_s = self.endpointer.speech_seconds if self.endpointer else 0.0
         # When you actually stopped talking: the end-of-speech wait is the trailing quiet it just waited for.
         now = time.monotonic()
@@ -633,8 +644,10 @@ class Session:
             self.state = "thinking"  # still silent until the transcript shows it's for Buddy
         else:
             await self.set_state("thinking")
-            await self.earcon("end")
-        asyncio.create_task(self.hub.process_audio(self, audio, speech_s, silent, mentioned, timer=timer, early=early))
+            if self.woken:  # the "got it" noise only after a clear "hey buddy", not every follow-up
+                await self.earcon("end")
+        asyncio.create_task(self.hub.process_audio(self, audio, speech_s, silent, mentioned, timer=timer, early=early,
+                                                   follow_up=follow_up))
 
     # ---------- warm connections ----------
     def warm_up(self) -> None:
@@ -847,7 +860,8 @@ class Session:
             # No look-back here: the moment before is Buddy's own voice, which made it think you'd
             # already spoken and answer itself. Give them a bit longer to start instead.
             self.asked_text, self.asked_at = text_of(), time.time()
-            await self.start_listening(earcon=True, no_speech_s=8.0, ignore_s=0.35)
+            # No wake noise here: the light shows it's listening. A noise after every answer was the annoying part.
+            await self.start_listening(earcon=False, no_speech_s=8.0, ignore_s=0.35)
             self.follow_up = "question" if text_of().rstrip().endswith("?") else "after"
         else:
             await self.set_state(after)  # "thinking" after a "one sec" line: the answer is on its way
@@ -951,7 +965,7 @@ class Hub:
         self.settings = settings
         d = settings.data_dir
         self.llm = ClaudeLLM(settings, claude_http)  # Buddy's brain
-        self.judge = ContextJudge(settings)  # phrase rules: is room talk meant for Buddy?
+        self.judge = ContextJudge(settings, self.llm)  # is room talk meant for Buddy? (rules, then a quick check)
         self.stt = stt or LocalSTT(settings)
         self.voiceid = VoiceID(settings.data_dir)  # knows who is speaking
         self.asked_who: dict | None = None  # asked a new voice "who's this?": their held answer and voice
@@ -1340,7 +1354,7 @@ class Hub:
 
     async def process_audio(self, s: Session, audio: np.ndarray, speech_s: float, silent: str | None = None,
                             mentioned: bool = False, timer: "timing.TurnTimer | None" = None,
-                            early: "asyncio.Task | None" = None) -> None:
+                            early: "asyncio.Task | None" = None, follow_up: str = "") -> None:
         if timer:
             timing.current.set(timer)  # every stage of this turn marks its time on it
         t0 = time.monotonic()
@@ -1396,13 +1410,18 @@ class Hub:
             # A soft "hey buddy" out of nowhere. If the words are clearly something else, ignore it;
             # if they're unclear, wake up anyway to be sure.
             words = text.lower().split()
-            starts_buddy = intents.wake_heard(text) or any(w.startswith(("budd", "bod", "bud")) for w in words[:5])
-            # Only ignore it when the words are clearly something else; unclear or short: wake to be sure.
-            if len(words) > 3 and not starts_buddy:
-                self.record("wake_rejected", session=s.id, heard=text)
-                await self.note(s, f'Heard "{text}", but it didn\'t sound like "hey buddy".')
-                await s.set_state("idle")
-                return
+            starts_buddy = intents.has_wake(text) or any(w.startswith(("budd", "bod", "bud")) for w in words[:3])
+            if not starts_buddy:
+                # Not clearly "hey buddy": stay quiet unless the words were plainly said to Buddy.
+                self.judge.hear(text)
+                for_buddy = bool(words) and await self.judge.is_for_buddy(
+                    text, True, self.conv.last_reply,
+                    time.time() - self.last_spoke_at if self.last_spoke_at else 1e9)
+                if not for_buddy:
+                    self.record("wake_rejected", session=s.id, heard=text, how=self.judge.last_how)
+                    await self.note(s, f'Heard "{text}", but it didn\'t sound like it was for me.')
+                    await s.set_state("idle")
+                    return
             self.record("wake_verified", session=s.id, heard=text)
             await self._accept(s, text, stt_ms)
             return
@@ -1444,6 +1463,15 @@ class Hub:
         if not intents.strip_wake(text):  # just "hey buddy" and a pause: wait for the question
             await s.start_listening(earcon=False, no_speech_s=6.0)
             return
+        if follow_up:
+            # Said while Buddy waited after speaking, with no "hey buddy": an answer for it, or someone talking to
+            # somebody else / about something unrelated? Then stay quiet instead of answering it.
+            self.judge.hear(text)
+            if not await self.judge.is_reply(text, self.conv.last_reply):
+                self.record("heard", session=s.id, heard=text, for_buddy=False, how=self.judge.last_how, stt_ms=stt_ms)
+                await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
+                await s.set_state("idle")
+                return
         await self.respond(s, text, stt_ms=stt_ms)
 
     async def _second_listen(self, audio: np.ndarray, speech_s: float) -> str:
@@ -1473,12 +1501,13 @@ class Hub:
     async def _accept(self, s: Session, text: str, stt_ms: int = 0) -> None:
         """Something heard silently turned out to be for Buddy: light up and answer it."""
         self.set_awake(True)
-        await s.wake_sound()
-        await s.earcon("wake")
         await s.set_state("thinking")
-        if not intents.strip_wake(text):  # just "hey buddy": now listen for the question
-            await s.start_listening(earcon=False, no_speech_s=6.0)
+        if not intents.strip_wake(text):  # just "hey buddy": now it's sure, so the noise says "go on"
+            await s.wake_sound()
+            await s.start_listening(earcon=True, no_speech_s=6.0)
+            s.woken = True
             return
+        # A question that turned out to be for Buddy: just answer it, no noise first.
         await self.respond(s, text, stt_ms=stt_ms)
 
     async def process_text(self, s: Session, text: str) -> None:
@@ -2001,7 +2030,8 @@ class Hub:
                                          "role": "assistant", "text": fix.text, "intent": "correction"})
                 await s.speak(fix.text, then_listen=False)
             elif follow and s.hands_free and s.state == "idle":
-                await s.start_listening(earcon=True, no_speech_s=5.0)
+                await s.start_listening(earcon=False, no_speech_s=5.0)
+                s.follow_up = "after"
 
     def _greet(self, reply: Reply, speaker: dict, audio: np.ndarray | None) -> None:
         """Start of a conversation. Someone it knows: "Hey Wells!" (at most once an hour each). A voice it

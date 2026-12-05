@@ -18,6 +18,8 @@ SETTABLE: dict[str, tuple[str, Any, str]] = {
     "device_mic_shift": ("int", (10, 18), "desk unit mic loudness (lower is louder; each step doubles it)"),
     "wake_threshold": ("float", (0.2, 0.9), "how sure you must be you heard 'hey buddy' (lower wakes more easily, "
                                             "but more by mistake)"),
+    "wake_sure_threshold": ("float", (0.5, 0.98), "how sure you must be of 'hey buddy' to play the wake noise straight "
+                                                   "away (below it: listen quietly and only answer if it was for you)"),
     "max_listen_s": ("int", (5, 60), "longest you'll listen to one sentence, in seconds"),
     "follow_up": ("choice", ("off", "questions", "always"), "keep listening after you speak: never, only after a "
                                                            "question, or always"),
