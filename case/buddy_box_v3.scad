@@ -344,7 +344,7 @@ module parts() {
 
 if (part == "base") base();
 else if (part == "lid") lid_for_printing();
-else if (part == "both") { base(); translate([0, D + 14, 0]) lid_for_printing(); }
+else if (part == "both") { base(); translate([0, -(D + kr + 19), 0]) lid_for_printing(); }   // side by side, 15 mm apart, both flat on the bed
 else if (part == "parts") parts();
 else if (part == "assembly") {
   color("#2b2b2b", 0.35) base();
