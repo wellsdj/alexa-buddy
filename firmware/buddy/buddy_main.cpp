@@ -28,7 +28,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.7"
+#define FW_VERSION "1.8.8"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -65,6 +65,9 @@ static volatile uint32_t droppedSpk = 0, droppedMic = 0;
 // Per reply, for the "[spk]" log line: how much was played and how loud it went out (0-32767).
 static volatile uint32_t replySamples = 0, replyDropped = 0;
 static volatile int replyPeak = 0;
+// What the mic heard (before echo cancelling), as block loudness: while this reply played, and when Buddy was quiet.
+// If the speaker is near the mic, "while playing" is far above "quiet"; equal means no sound is coming out.
+static volatile float replyMicLoud = 0, quietMicLoud = 0;
 
 struct Note { uint16_t freq; uint16_t ms; };
 static portMUX_TYPE toneMux = portMUX_INITIALIZER_UNLOCKED;
@@ -379,6 +382,16 @@ static void micTask(void *) {
       hpX = x;
       hpY = y;
       out[i] = (int16_t)constrain((int32_t)y, -32768, 32767);
+    }
+    {
+      float e = 0;
+      for (int i = 0; i < frames; i++) e += (float)out[i] * out[i];
+      float rms = sqrtf(e / max(frames, 1));
+      if (speakLevel > 0.05f) {
+        if (rms > replyMicLoud) replyMicLoud = rms;
+      } else {
+        quietMicLoud = quietMicLoud * 0.98f + rms * 0.02f;  // the room's usual level
+      }
     }
     if (aecOn && aec.ready() && !recording && spkRate == SAMPLE_RATE) {
       if ((int32_t)(millis() - aecSkipUntil) >= 0) aec.processMic(out, frames);
@@ -859,6 +872,7 @@ static void handleJson(uint8_t *payload, size_t len) {
     streamEnded = false;
     replySamples = 0;
     replyPeak = 0;
+    replyMicLoud = 0;
     replyDropped = droppedSpk;
     logOut.printf("[spk] reply %d starting: %lu Hz, volume %u/10\n", acceptSeq, (unsigned long)wantRate, volumeLevel);
   } else if (!strcmp(type, "audio_end")) {
@@ -1894,6 +1908,8 @@ void loop() {
     logOut.printf("[spk] reply %d played %lu ms, loudest %d of 32767 (%d%%), %lu pieces dropped\n", acceptSeq,
                   (unsigned long)(replySamples * 1000ull / spkRate), replyPeak, replyPeak * 100 / 32767,
                   (unsigned long)(droppedSpk - replyDropped));
+    // Only a hint: someone talking during the reply also counts as "while playing".
+    logOut.printf("[spk] mic heard: loudest %d while playing, %d usually\n", (int)replyMicLoud, (int)quietMicLoud);
     JsonDocument doc;
     doc["type"] = "playback_done";
     doc["seq"] = acceptSeq;
