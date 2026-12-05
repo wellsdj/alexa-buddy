@@ -265,7 +265,15 @@ module wire(a, b, col, h, lane) {
 }
 module path(pts, col) color(col) for (i = [0 : len(pts) - 2]) hull() { translate(pts[i]) sphere(d = 1.6, $fn = 8); translate(pts[i + 1]) sphere(d = 1.6, $fn = 8); }
 
+// For the build video: step = how far along (parts appear in order), drop = how far the newest one has dropped in.
+step = 99; drop = 1;
+module at(k, from = [0, 0, 45]) {
+  if (step > k) children();
+  else if (step == k) translate((1 - drop) * from) children();
+}
+
 module parts() {
+  at(1) {
   // ESP32-S3
   board(esp_p, esp, "#1a1a1a");
   color("silver") translate([esp_p[0], esp_p[1] + (esp[1] - ant_w)/2, Z0 + esp[2]]) cube([18, ant_w, 3.2]);   // the metal module
@@ -273,43 +281,57 @@ module parts() {
   color("silver") for (dy = [-6, 6]) translate([esp_p[0] + esp[0] - 7, usb_y + dy - 4.5, Z0 + esp[2]]) cube([7.5, 9, 3.2]);
   headers([for (i = [0 : 21]) [esp_p[0] + 4.8 + i*pitch, esp_p[1] + 1.5, Z0 + esp[2] + 10]]);
   headers([for (i = [0 : 21]) [esp_p[0] + 4.8 + i*pitch, esp_p[1] + esp[1] - 1.5, Z0 + esp[2] + 10]]);
+  }
+  at(3) {
   // DAC with its socket
   board(dac_p, dac, "#5b2a86");
   color("#111") translate([dac_p[0] - 0.5, jack_y - 3, Z0 + dac[2]]) cube([12.5, 6, 6]);
   headers([for (n = DACP) dac_pin(n)]);
+  }
+  at(4) {
   // microSD
   board(sd_p, sdb, "#111");
   color("silver") translate([sd_p[0] + sdb[0] - 14, card_y - 6, Z0 + sdb[2]]) cube([14, 12, 1.8]);
   headers([for (n = SDP) sd_pin(n)]);
+  }
+  at(2) {
   // hub (perfboard) with its three rails of pins
   board(hub_p, hub, "#6a3aa0");
   for (r = ["3V", "5V", "GND"]) color(r == "GND" ? "#333" : "red") translate([hub_p[0] + 2, hub_pin(r, 0)[1] - 0.6, Z0 + hub[2]]) cube([hub[0] - 4, 1.2, 0.6]);
+  }
   // button, mic, light strip
-  color("#222") translate([wall + btn_boss_t, btn_y, floor_t + btn_z]) rotate([0, 90, 0]) cylinder(d = 12, h = 22);
-  color("#1d4ed8") translate([mic_p[0], mic_p[1], H - 5.6]) cylinder(d = mic_d, h = 1.6);
-  color("white") translate([wall + 6, wall + led_gap + led_plate, floor_t + slit_z]) cube([W - 2*wall - 12, 2, 10]);
+  at(5, [12, 0, 0]) color("#222") translate([wall + btn_boss_t, btn_y, floor_t + btn_z]) rotate([0, 90, 0]) cylinder(d = 12, h = 22);
+  at(10, [0, 0, 30]) color("#1d4ed8") translate([mic_p[0], mic_p[1], H - 5.6]) cylinder(d = mic_d, h = 1.6);
+  at(5) color("white") translate([wall + 6, wall + led_gap + led_plate, floor_t + slit_z]) cube([W - 2*wall - 12, 2, 10]);
 
   // Wires. Signal wires go straight from the ESP to their part; power goes to the hub, and the hub shares it out.
   // Each group runs in its own lane, side by side like a ribbon, at its own height.
   hT = Z0 + 26;
-  for (k = [["LCK", "16", "yellow"], ["DIN", "7", "green"], ["BCK", "15", "orange"]]) let (i = search([k[0]], DACP)[0])
+  at(9, [0,0,0]) for (k = [["LCK", "16", "yellow"], ["DIN", "7", "green"], ["BCK", "15", "orange"]]) let (i = search([k[0]], DACP)[0])
     wire(esp_pin(k[1]), dac_pin(k[0]), k[2], hT, lane_y - i*2);
-  for (k = [["CLK", "12", "orange"], ["SO", "13", "brown"], ["SI", "11", "white"], ["CS", "10", "purple"]]) let (i = search([k[0]], SDP)[0])
+  at(8, [0,0,0]) for (k = [["CLK", "12", "orange"], ["SO", "13", "brown"], ["SI", "11", "white"], ["CS", "10", "purple"]]) let (i = search([k[0]], SDP)[0])
     wire(esp_pin(k[1]), sd_pin(k[0]), k[2], hT + 3, lane_y - 2 - i*2);
   // power into the hub, and out to the parts (lower, so it stays under the signal wires)
+  at(6, [0,0,0]) {
   wire(esp_pin("3V3"), hub_pin("3V", 0), "red", hT - 6, lane_y + 2);
   wire(esp_pin("5V"), hub_pin("5V", 16), "#f97316", hT - 6, lane_y + 4);
   wire(esp_pin("GND"), hub_pin("GND", 16), "black", hT - 7, lane_y + 6);
+  }
+  at(7, [0,0,0]) {
   wire(hub_pin("3V", 2), dac_pin("VIN"), "red", hT - 12, hub_pin("3V", 2)[1]);
   wire(hub_pin("GND", 2), dac_pin("GND"), "black", hT - 13, hub_pin("GND", 2)[1]);
   wire(hub_pin("GND", 3), dac_pin("SCK"), "black", hT - 14, hub_pin("GND", 3)[1] - 2);
   wire(hub_pin("3V", 15), sd_pin("3V"), "red", hT - 12, hub_pin("3V", 15)[1]);
   wire(hub_pin("GND", 15), sd_pin("GND"), "black", hT - 13, hub_pin("GND", 15)[1]);
+  }
+  at(10, [0,0,0]) {
   // microphone: straight up from pins 4, 5, 6 to the lid (shown as if the lid were closed)
   for (k = [["4", 0, "blue"], ["5", 1, "#0ea5e9"], ["6", 2, "#14b8a6"]]) wire(esp_pin(k[0]), mic_pin(k[1]), k[2], H - 7, mic_pin(k[1])[1]);
   wire(hub_pin("3V", 6), mic_pin(4), "red", H - 8, mic_pin(4)[1]);
   wire(hub_pin("GND", 6), mic_pin(5), "black", H - 9, mic_pin(5)[1]);
   wire(hub_pin("GND", 7), mic_pin(3), "black", H - 10, mic_pin(3)[1]);   // mic L/R to GND
+  }
+  at(11, [0,0,0]) {
   // button (pin 0 and GND), along the back wall through the comb there
   bt = [wall + btn_boss_t + 22, btn_y, floor_t + btn_z];
   path([esp_pin("0", true), [esp_pin("0", true)[0], D - wall - 3, H - 9], [bt[0], D - wall - 3, H - 9], [bt[0], bt[1] + 2, bt[2]]], "yellow");
@@ -317,6 +339,7 @@ module parts() {
   // light strip (pin 2, 5V, GND): along the left wall, through the comb there, down to the strip behind the slits
   lx = wall + 4;
   path([esp_pin("2", true), [esp_pin("2", true)[0], D - wall - 6, H - 11], [lx, D - wall - 6, H - 11], [lx, fy + 1, H - 11], [lx + 4, fy - 0.5, floor_t + slit_z + 5]], "#22c55e");
+  }
 }
 
 if (part == "base") base();
@@ -326,5 +349,7 @@ else if (part == "parts") parts();
 else if (part == "assembly") {
   color("#2b2b2b", 0.35) base();
   if (show_lid) color("#2b2b2b", 0.2) lid();
+  if (step >= 12 && step < 99) color("#3a3a3a")   // the lid swinging shut
+    translate([0, ay, az]) rotate([-(1 - (step > 12 ? 1 : drop)) * 105, 0, 0]) translate([0, -ay, -az]) lid();
   parts();
 }
