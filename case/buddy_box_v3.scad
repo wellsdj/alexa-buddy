@@ -30,7 +30,10 @@ kr = 3.8; pin_d = 3.1; k_gap = 0.4; hinge_len = 60;   // 60 mm: a toothpick (65 
 btn_d = 12.4; btn_boss_d = 19; btn_boss_t = 3; btn_z = 26; btn_y = 74;
 
 // ---- The parts (measured roughly from the photos: check with a ruler and change if needed) ----
-esp  = [70, 28.5, 1.6];   // ESP32-S3 DevKitC board (USB-C sockets at one end, antenna at the other)
+esp  = [63, 28.5, 1.6];   // ESP32-S3 DevKitC board itself (USB-C sockets at the right end)
+ant_over = 9;             // the black antenna tab on the silver module sticks out past the board's left end by this much
+ant_w = 18;               // and is this wide
+wiggle = 1.0;             // spare room round every board, in case a size is a bit out
 dac  = [32, 19, 1.6];     // PCM5102 board (purple), headphone socket at one end
 sdb  = [26, 21, 1.6];     // Adafruit microSD board, card slot along one long edge
 hub  = [46, 30, 1.6];     // purple perfboard (the hub)
@@ -50,7 +53,7 @@ fy = wall + led_gap + led_plate;        // first usable y, behind the light plat
 Z0 = floor_t + stand;                   // underside of every board
 
 // Where each part sits (front-left corner of its board, inside the box)
-esp_p = [W - wall - 1 - esp[0], D - wall - 3 - esp[1], Z0];  // along the back, USB end touching the right wall
+esp_p = [W - wall - 4 - esp[0], D - wall - 3 - esp[1], Z0];  // along the back, USB end near the right wall
 dac_p = [wall + 0.5, fy + 6, Z0];                            // front left, socket at the left wall
 sd_p  = [W - wall - 0.5 - sdb[0], fy + 6, Z0];               // front right, card slot at the right wall
 hub_p = [W/2 - hub[0]/2 + 2, fy + 3, Z0];                    // front middle
@@ -76,17 +79,37 @@ module stadium_x(y, z, w, h, x = -1) {   // a rounded slot through a left/right 
 
 // A cradle: four corner posts the board sits on, with low walls round it so it drops in and stays put.
 module cradle(p, s, open_side = "") {
-  c = 0.4; t = 1.6; up = stand + s[2] + 1.2;   // the walls come 1.2 mm above the board
+  c = wiggle; t = 1.6; up = stand + s[2] + 1.2;   // the walls come 1.2 mm above the board
   translate([p[0], p[1], floor_t - 0.01]) {
     for (x = [1.5, s[0] - 5.5], y = [1.5, s[1] - 5.5]) translate([x, y, 0]) cube([4, 4, stand]);
     difference() {
       translate([-c - t, -c - t, 0]) cube([s[0] + 2*(c + t), s[1] + 2*(c + t), up]);
       translate([-c, -c, -1]) cube([s[0] + 2*c, s[1] + 2*c, up + 2]);
       // gaps in the walls: the middle of each side (wires) and the side facing a wall hole
-      translate([s[0]/2 - s[0]/4, -5, stand - 1]) cube([s[0]/2, s[1] + 10, up]);
-      translate([-5, s[1]/2 - s[1]/4, stand - 1]) cube([s[0] + 10, s[1]/2, up]);
+      translate([6, -5, stand - 1]) cube([s[0] - 12, s[1] + 10, up]);
+      translate([-5, 6, stand - 1]) cube([s[0] + 10, s[1] - 12, up]);
       if (open_side == "right") translate([s[0] - 1, -5, stand - 0.5]) cube([10, s[1] + 10, up]);
       if (open_side == "left")  translate([-9, -5, stand - 0.5]) cube([10, s[1] + 10, up]);
+    }
+  }
+}
+
+// The ESP's holder: posts underneath, no side walls (so every wire comes off its pins freely), and four
+// snap clips at the corners that hook over the board's ends. Push the board straight down: the clips spring
+// out and click over it. To take it out, ease two clips back with a fingernail.
+module esp_holder() {
+  s = esp; t = 1.2; lip = wiggle + 1.0; top = stand + s[2];
+  translate([esp_p[0], esp_p[1], floor_t - 0.01]) {
+    for (x = [1, s[0] - 6], y = [1, s[1] - 6]) translate([x, y, 0]) cube([5, 5, stand]);
+    for (end = [0, 1], y = [0.5, s[1] - 3.5]) {
+      x0 = end == 0 ? -wiggle - t : s[0] + wiggle;
+      translate([x0, y, 0]) {
+        cube([t, 3, top + 1.4]);                                 // the springy arm
+        hull() {                                                 // the hook: flat underneath, sloped on top
+          translate([end == 0 ? 0 : t - 0.01, 0, top + 0.2]) cube([0.01, 3, 1.2]);
+          translate([end == 0 ? t + lip - 0.01 : -lip, 0, top + 0.2]) cube([0.01, 3, 0.4]);
+        }
+      }
     }
   }
 }
@@ -120,7 +143,7 @@ module base() {
     union() {
       shell();
       translate([wall - 0.01, btn_y, floor_t + btn_z]) rotate([0, 90, 0]) cylinder(d = btn_boss_d, h = btn_boss_t);
-      cradle(esp_p, esp, "right");
+      esp_holder();
       cradle(dac_p, dac, "left");
       cradle(sd_p, sdb, "right");
       cradle(hub_p, hub);
@@ -131,9 +154,9 @@ module base() {
       for (t = [[W/2 - 20, D/2 + 2, 0], [W/2 + 20, D/2 + 2, 0], [48, D/2 + 16, 90]]) tie_loop(t[0], t[1], t[2]);
     }
     translate([-1, btn_y, floor_t + btn_z]) rotate([0, 90, 0]) cylinder(d = btn_d, h = wall + btn_boss_t + 2);
-    stadium_x(usb_y, usb_z, 26, 10, W - wall - 1);     // USB-C: plug straight into the board
-    xhole(jack_y, jack_z, 8.5);                          // headphone socket (left): plug the speaker straight in
-    translate([W - wall - 1, card_y - 7.5, card_z - 1.8]) cube([wall + 2, 15, 3.6]);   // microSD (right): swap the card from outside
+    stadium_x(usb_y, usb_z, 30, 12, W - wall - 1);     // USB-C: plug straight into the board (roomy, in case)
+    xhole(jack_y, jack_z, 10);                           // headphone socket (left): plug the speaker straight in
+    translate([W - wall - 1, card_y - 8.5, card_z - 2.5]) cube([wall + 2, 17, 5]);   // microSD (right): swap the card from outside
     floor_label(esp_p[0] + esp[0]/2, esp_p[1] - 6, "ESP32");
     floor_label(dac_p[0] + dac[0]/2, dac_p[1] + dac[1] + 5, "SPEAKER");
     floor_label(sd_p[0] + sdb[0]/2, sd_p[1] + sdb[1] + 5, "SD");
@@ -223,7 +246,7 @@ pitch = 2.54;
 J1 = ["3V3", "3V3", "RST", "4", "5", "6", "7", "15", "16", "17", "18", "8", "3", "46", "9", "10", "11", "12", "13", "14", "5V", "GND"];
 J3 = ["GND", "TX", "RX", "1", "2", "42", "41", "40", "39", "38", "37", "36", "35", "0", "45", "48", "47", "21", "20", "19", "GND", "GND"];
 function esp_pin(name, back = false) = let (row = back ? J3 : J1, i = search([name], row)[0])
-  [esp_p[0] + 7 + i*pitch, esp_p[1] + (back ? esp[1] - 1.5 : 1.5), Z0 + esp[2] + 10];
+  [esp_p[0] + 4.8 + i*pitch, esp_p[1] + (back ? esp[1] - 1.5 : 1.5), Z0 + esp[2] + 10];
 // DAC pins along its left end (away from the socket); SD pins along its back edge; hub rows
 DACP = ["VIN", "GND", "LCK", "DIN", "BCK", "SCK"];
 function dac_pin(n) = [dac_p[0] + dac[0] - 1.5, dac_p[1] + 3 + search([n], DACP)[0]*pitch, Z0 + dac[2] + 10];
@@ -245,10 +268,11 @@ module path(pts, col) color(col) for (i = [0 : len(pts) - 2]) hull() { translate
 module parts() {
   // ESP32-S3
   board(esp_p, esp, "#1a1a1a");
-  color("silver") translate([esp_p[0] + 2, esp_p[1] + 5, Z0 + esp[2]]) cube([18, 18, 3.2]);   // the metal module
+  color("silver") translate([esp_p[0], esp_p[1] + (esp[1] - ant_w)/2, Z0 + esp[2]]) cube([18, ant_w, 3.2]);   // the metal module
+  color("#111") translate([esp_p[0] - ant_over, esp_p[1] + (esp[1] - ant_w)/2, Z0 + esp[2]]) cube([ant_over + 0.5, ant_w, 0.8]);  // its black antenna tab
   color("silver") for (dy = [-6, 6]) translate([esp_p[0] + esp[0] - 7, usb_y + dy - 4.5, Z0 + esp[2]]) cube([7.5, 9, 3.2]);
-  headers([for (i = [0 : 21]) [esp_p[0] + 7 + i*pitch, esp_p[1] + 1.5, Z0 + esp[2] + 10]]);
-  headers([for (i = [0 : 21]) [esp_p[0] + 7 + i*pitch, esp_p[1] + esp[1] - 1.5, Z0 + esp[2] + 10]]);
+  headers([for (i = [0 : 21]) [esp_p[0] + 4.8 + i*pitch, esp_p[1] + 1.5, Z0 + esp[2] + 10]]);
+  headers([for (i = [0 : 21]) [esp_p[0] + 4.8 + i*pitch, esp_p[1] + esp[1] - 1.5, Z0 + esp[2] + 10]]);
   // DAC with its socket
   board(dac_p, dac, "#5b2a86");
   color("#111") translate([dac_p[0] - 0.5, jack_y - 3, Z0 + dac[2]]) cube([12.5, 6, 6]);

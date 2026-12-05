@@ -17,8 +17,12 @@ Needs a bed at least 15 cm across, one part at a time. Print settings as below (
 | microphone | pushes into the ring under the lid, under the holes | |
 | light strip | stuck on the plate behind the front slits | |
 
-Each board drops into a **cradle**: four little posts lift it 5 mm off the floor (room for solder joints) and a low
-wall stops it sliding. Labels in the floor say what goes where. **Wire combs** on the back, left and right walls hold
+Every board has **1 mm of spare room on each side**, in case a size is a bit out, and the wall holes are roomy too.
+The **ESP** sits on four posts with **no side walls**, so every wire comes straight off its pins. **Four snap clips**
+at its corners hold it in: push the board straight down and they click over its ends; ease two back with a fingernail
+to take it out. Its **black antenna tab** (on the end of the silver module, sticking out past the board) has a
+clear space at the left end, away from anything metal. The other boards drop into a **cradle**: posts lift them 5 mm
+off the floor (room for solder joints) and low corners stop them sliding, open in the middle of each side for wires. Labels in the floor say what goes where. **Wire combs** on the back, left and right walls hold
 wires in their slots (press a wire in, it clicks), and **zip-tie loops** on the floor hold the bundles.
 **Hinge pin: a toothpick** (the hole is 3.1 mm, 1 mm bigger than before). Snip it flush.
 
