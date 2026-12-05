@@ -38,7 +38,7 @@ from fastapi import WebSocket
 from . import board_limits, intents, timing
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import Leveller, peak_db, rms_dbfs
-from .brain import Brain, Conversation, Reply
+from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
 from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
 from .listening import ContextJudge
@@ -1024,7 +1024,9 @@ class Hub:
         self.trouble: collections.deque = collections.deque(maxlen=50)  # (when, "not_heard" | "repeat")
         self.offered: dict[str, float] = {}  # kind of help -> when Buddy last offered it
         self.brain.sounds = self.sounds
-        self.conv = Conversation()
+        # The conversation so far, kept on disk: a restart (Update Buddy) mid-conversation doesn't make it forget.
+        self.conv = Conversation.load(settings.data_dir / "conversation.json")
+        self.judge.conversation = lambda: self.conv.recent_lines(6)
         self.sessions: dict[str, Session] = {}
         self.fired_cache: dict[str, Alarm] = {}
         self.ui_fired: set[tuple[str, int]] = set()
@@ -1463,9 +1465,10 @@ class Hub:
         if not intents.strip_wake(text):  # just "hey buddy" and a pause: wait for the question
             await s.start_listening(earcon=False, no_speech_s=6.0)
             return
-        if follow_up:
+        if follow_up and not self.conv.pending:
             # Said while Buddy waited after speaking, with no "hey buddy": an answer for it, or someone talking to
-            # somebody else / about something unrelated? Then stay quiet instead of answering it.
+            # somebody else / about something unrelated? Then stay quiet instead of answering it. (Not when Buddy or
+            # a job is waiting on an answer: that's always for it. Dec 2026: the LTA username was thrown away.)
             self.judge.hear(text)
             if not await self.judge.is_reply(text, self.conv.last_reply):
                 self.record("heard", session=s.id, heard=text, for_buddy=False, how=self.judge.last_how, stt_ms=stt_ms)
@@ -1509,6 +1512,16 @@ class Hub:
             return
         # A question that turned out to be for Buddy: just answer it, no noise first.
         await self.respond(s, text, stt_ms=stt_ms)
+
+    def _same_speaker(self) -> str:
+        """A short word ("Okay.") is too little to know a voice by. Mid-conversation it's almost always the person
+        Buddy was already talking to, so carry their name on (Dec 2026: "Okay." got "unknown voice, staying quiet")."""
+        if not self.conv.history or time.time() - self.conv.last_active > 180:
+            return ""
+        for m in reversed(self.conv.history[-6:]):
+            if m["role"] == "user" and m.get("speaker") and m["speaker"] != "unknown voice":
+                return m["speaker"]
+        return ""
 
     async def process_text(self, s: Session, text: str) -> None:
         await s.set_state("thinking")
@@ -1772,12 +1785,13 @@ class Hub:
             return
         if await self._voice_correction(s, text, audio):
             return
-        starting = not self.conv.history or time.time() - self.conv.last_active > 600
+        starting = not self.conv.history or time.time() - self.conv.last_active > CONVERSATION_IDLE_S
         hint_kind, hint = self._trouble_hint()
         ctx = {"ringing": s.ringing or next((d.ringing for d in self.devices() if d.ringing), None),
                "say": s.interim, "present": self.present(), "hint": hint,
                # Who's talking: their name, or "unknown voice" when it heard someone it doesn't know yet.
-               "speaker": speaker.get("name") or ("unknown voice" if speaker.get("score", 0) > 0 else "")}
+               "speaker": speaker.get("name") or self._same_speaker() or (
+                   "unknown voice" if speaker.get("score", 0) > 0 else "")}
         speech, speaking = None, None
         if self._can_stream(s, starting, speaker):
             # Speak Claude's answer while it's being written (speech.py).
@@ -2401,9 +2415,10 @@ class Hub:
                     transcript, self.conv.transcript = self.conv.transcript, []
                     result = await self.memory_mgr.learn_from(transcript)
                     self.record("memory_learning", result=result, status=self.memory_mgr.last_status)
-                if self.conv.history and idle > 600:
-                    self.conv.history = []
-                    self.conv.pending = None
+                if self.conv.pending and idle > 600:
+                    self.conv.pending = None  # a question Buddy asked long ago isn't waiting any more
+                if (self.conv.history or self.conv.summary) and idle > CONVERSATION_IDLE_S:
+                    await self.brain.end_conversation(self.conv)  # summarised for later today, then a fresh start
                 if now - last_push > 3600:
                     last_push = now
                     await self.push_schedule()

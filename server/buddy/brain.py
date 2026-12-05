@@ -103,9 +103,27 @@ class Reply:
     streamed: bool = False  # this text was already spoken as Claude wrote it
 
 
+# The conversation, like a chat app: everything said goes to Claude every turn. The newest SEND_MESSAGES lines word
+# for word; older lines are folded into a running summary (never just dropped). A conversation ends after
+# CONVERSATION_IDLE_S of quiet: it's then summarised into `earlier`, kept for EARLIER_KEEP_S, so "the tennis thing
+# from this afternoon" still makes sense. Saved to disk, so a restart (Update Buddy) doesn't wipe it.
+# Before Dec 2026 it kept 8 lines, sent 6, and wiped everything after 10 quiet minutes or a restart: Buddy asked
+# "which day?" right after being told.
+SEND_MESSAGES = 40
+COMPACT_AT = 60        # this many lines: fold the oldest COMPACT_CHUNK into the summary
+COMPACT_CHUNK = 20
+CONVERSATION_IDLE_S = 30 * 60
+EARLIER_KEEP_S = 12 * 3600
+SUMMARY_PROMPT = """You keep notes for {name}, {user}'s voice assistant, about a conversation between them, so {name} can
+carry on without forgetting anything. Write a compact summary in the third person ("{user} asked...", "{name} said...").
+Keep every concrete detail: what was asked for and why, answers given, decisions, names, places, dates, days, times,
+numbers, preferences stated, things {name} started or promised to do and how they went, and any question still open.
+Merge it with the earlier notes if there are any, newest last. No preamble. At most {words} words."""
+
+
 @dataclass
 class Conversation:
-    history: list[dict] = field(default_factory=list)  # user/assistant only, for context
+    history: list[dict] = field(default_factory=list)  # user/assistant only, for context (each has "t", a timestamp)
     transcript: list[dict] = field(default_factory=list)  # whole session, for memory learning
     last_active: float = field(default_factory=time.time)
     last_reply: str = ""
@@ -117,17 +135,75 @@ class Conversation:
     last_intent: str = ""  # what the last reply was (e.g. timetable, so "say that slowly" repeats it)
     strays: list[float] = field(default_factory=list)  # when stray words were heard (for "I'll leave you to it")
     interrupted: str = ""  # the rest of an answer that got cut off, for "carry on"  # topics the user asked Buddy to leave alone
+    summary: str = ""  # the older part of this conversation, summarised (the newest lines are kept word for word)
+    earlier: list[dict] = field(default_factory=list)  # finished conversations: {"t": when it ended, "summary": ...}
+    path: object = None  # where it's saved (data/conversation.json), set by the hub
+    compacting: bool = False
 
     def add(self, role: str, content: str, note: str = "", speaker: str = "") -> None:
         """note: private background for later turns (e.g. "I searched the web for ..."), never spoken.
         speaker: who said it, when Buddy knew their voice (several people can talk to Buddy)."""
         if not content:
             return
-        self.history.append({"role": role, "content": content, **({"note": note} if note else {}),
+        self.history.append({"role": role, "content": content, "t": time.time(), **({"note": note} if note else {}),
                              **({"speaker": speaker} if speaker else {})})
-        self.history = self.history[-8:]
+        self.history = self.history[-200:]  # a safety cap: the summary normally keeps it well under this
         self.transcript.append({"role": role, "content": f"[{speaker}] {content}" if speaker else content})
         self.last_active = time.time()
+        if role == "assistant":
+            self.last_reply = content  # also lines said by a job or an announcement, so "that" means the right thing
+        self.save()
+
+    def recent_lines(self, n: int = 6) -> list[str]:
+        """The last few lines, as "Wells: ..." / "Buddy: ...", for quick checks that need the context."""
+        return [f'{"Buddy" if m["role"] == "assistant" else (m.get("speaker") or "User")}: {m["content"][:200]}'
+                for m in self.history[-n:]]
+
+    def earlier_text(self, now: float | None = None) -> str:
+        now = now or time.time()
+        keep = [e for e in self.earlier if now - e["t"] < EARLIER_KEEP_S]
+        return "\n".join(f'[ended {datetime.fromtimestamp(e["t"]).strftime("%H:%M")}] {e["summary"]}' for e in keep)
+
+    def end(self, summary: str) -> None:
+        """The conversation's over (a long quiet): keep its summary for later, start afresh."""
+        if summary:
+            self.earlier.append({"t": time.time(), "summary": summary})
+        self.earlier = [e for e in self.earlier if time.time() - e["t"] < EARLIER_KEEP_S][-6:]
+        self.history, self.summary, self.pending = [], "", None
+        self.save()
+
+    # ---------- kept on disk, so a restart doesn't make Buddy forget mid-conversation ----------
+    def save(self) -> None:
+        if not self.path:
+            return
+        try:
+            from pathlib import Path
+            p = Path(self.path)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"history": self.history, "summary": self.summary, "earlier": self.earlier,
+                                       "last_active": self.last_active, "last_reply": self.last_reply,
+                                       "dropped": self.dropped}))
+            tmp.replace(p)
+        except Exception as e:  # noqa: BLE001 - never lose a turn over saving
+            log.warning("couldn't save the conversation: %s", e)
+
+    @classmethod
+    def load(cls, path) -> "Conversation":
+        conv = cls(path=path)
+        try:
+            from pathlib import Path
+            d = json.loads(Path(path).read_text())
+        except Exception:  # noqa: BLE001 - no file yet, or unreadable: start afresh
+            return conv
+        now = time.time()
+        conv.earlier = [e for e in d.get("earlier", []) if now - e.get("t", 0) < EARLIER_KEEP_S]
+        conv.dropped = list(d.get("dropped", []))
+        if now - float(d.get("last_active", 0)) < CONVERSATION_IDLE_S:
+            conv.history = list(d.get("history", []))
+            conv.summary = d.get("summary", "")
+            conv.last_active = float(d["last_active"])
+            conv.last_reply = d.get("last_reply", "")
+        return conv
 
 
 TOOLS = [
@@ -391,11 +467,13 @@ Tools:
 HH:MM local.
 - Going online: call go_online straight away with what they said. They don't need to give an exact address: a \
 name like "ClubSpark" or "a tennis court booking site near me" is enough, it finds the site itself.
-- A missing or unclear detail: ask one short question. When you ask something, end with a question mark.
-- "Remember ..." means remember. When they tell you a preference, a rule for how you should behave, or a fact about \
-themselves, call remember straight away and say "Got it" in a few words: never ask "shall I save that?" first (they \
-can tidy memories later). Forget or update_memory use the memory's id. Ask before clear_memory, and only call it \
-with confirmed=true after they say yes.
+- Use the whole conversation (older parts summarised in the notes): never ask for what they already said; carry \
+over details (day, time, names); a short reply answers your last question. Speech recognition mishears: if a word \
+looks odd, go with what fits ("just a day" after "which day?" = "just today").
+- A missing detail that's nowhere in the conversation: ask one short question, ending with a question mark.
+- "Remember ..." means remember. A preference, a rule for you or a fact about them: call remember straight away, \
+say "Got it"; never ask "shall I save that?". Forget/update_memory use the memory's id. Ask before clear_memory; \
+call it with confirmed=true only after a yes.
 - News, sport, prices, opening hours or anything recent: web_search (you've already said "one sec, I'll check").
 - Long writing, planning or tricky reasoning: think_harder.
 - Questions about yourself (how fast you are, your settings, your voice credits): get_settings. Change a setting \
@@ -440,6 +518,9 @@ CANCEL_JOB = re.compile(r"\b(cancel|stop|forget|never ?mind|abort|scrap|leave)\b
 TIMETABLE_Q = re.compile(r"\b(what('?s| is| do i have| have i got| lessons?)\b.*\b(today|tomorrow|monday|tuesday|"
                          r"wednesday|thursday|friday|on)\b|what'?s my day|my timetable|timetable|what lessons|"
                          r"which lessons|what have i got (today|tomorrow|next)|^(this|it'?s) week [ab]\b)")
+DO_SOMETHING = re.compile(r"\b(remind|reminder|alarm|timer|set (a|an|me|up)|schedule|book|cancel|email|message|text|"
+                          r"tell me (if|when|whether)|check (if|whether|for|my)|let me know|every (day|week|monday|"
+                          r"tuesday|wednesday|thursday|friday|saturday|sunday|weekday))\b")
 # Words on their own that are almost never a request: heard by accident.
 STRAY_WORDS = {"um", "umm", "uh", "uhh", "er", "erm", "hmm", "hm", "mm", "mmm", "ah", "oh", "ooh", "okay", "ok",
                "yeah", "yep", "right", "so", "well", "nice", "cool", "alright", "anyway", "huh", "the",
@@ -545,7 +626,11 @@ class Brain:
             if reply.text:
                 conv.last_reply = reply.text
             return reply
+        if reply.text and re.fullmatch(r"\s*\[[^\]]*\]\s*", reply.text):
+            reply.text = ""  # a note to itself in brackets ("[No reply: ...]") is never said out loud
         conv.add("user", text, speaker=ctx.get("speaker", ""))
+        if len(conv.history) > COMPACT_AT and not conv.compacting:
+            asyncio.get_running_loop().create_task(self.compact(conv))
         if reply.text:
             notes = [f'I searched the web for "{q}" and found: {r[:350]}' for q, r in ctx.get("searched", [])]
             if reply.intent == "timetable" or "timetable" in ctx.get("tools", []):
@@ -554,6 +639,8 @@ class Brain:
                 notes.append("This came from my own check of their school portal.")
             if ctx.get("thought"):
                 notes.append("I thought this one through carefully.")
+            if ctx.get("tool_log"):
+                notes.append("What I did for this: " + "; ".join(ctx["tool_log"][-6:]))
             if ctx.get("checked") == "correct":
                 notes.append("My fact-checker confirmed this answer is correct, so I stand by it.")
             elif ctx.get("checked") == "gave_up":
@@ -581,6 +668,14 @@ class Brain:
 
     def _timetable_quick(self, text: str, conv: Conversation | None = None) -> Reply | None:
         t0 = text.lower()
+        # Not a timetable question if it asks Buddy to *do* something (Dec 2026: "set a reminder on Friday to check my
+        # Food Tech ingredients" got "No, no Food Tech on Friday"), or corrects itself mid-sentence ("today, or
+        # tomorrow, sorry"): those go to Claude, with the whole conversation.
+        if DO_SOMETHING.search(t0):
+            return None
+        days = re.findall(r"\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", t0)
+        if len(set(days)) > 1 and re.search(r"\b(or|sorry|i mean|actually|no wait)\b", t0):
+            return None
         if (conv and conv.last_intent == "timetable" and
                 re.search(r"\b(slow(er|ly)?|again|repeat|one more time|what was that)\b", t0)):
             return Reply(conv.last_reply, intent="timetable")  # already slow and clear: say it again
@@ -1049,6 +1144,49 @@ class Brain:
         return Reply("Actually, I've double-checked that. " + fixed, checked.actions, model=checked.model,
                      intent="correction")
 
+    # ---------- the conversation: summaries so it never just forgets ----------
+    async def summarize(self, lines: list[dict], before: str = "", words: int = 180) -> str:
+        """A summary of some conversation lines (merged with an earlier summary). Falls back to a plain trimmed
+        transcript if Claude can't be reached, so nothing is ever simply lost."""
+        name, user = self.settings["assistant_name"] or "Buddy", self.settings["user_name"] or "the user"
+        text = "\n".join(f'{name if m["role"] == "assistant" else (m.get("speaker") or user)}: {m["content"]}'
+                         + (f' [{m["note"]}]' if m.get("note") else "") for m in lines)
+        if not text.strip():
+            return before
+        msgs = [{"role": "system", "content": SUMMARY_PROMPT.format(name=name, user=user, words=words)},
+                {"role": "user", "content": (f"Earlier notes:\n{before}\n\n" if before else "") + f"Conversation:\n{text}"}]
+        try:
+            res = await asyncio.wait_for(self.llm.chat(msgs, tier="fast", max_tokens=600), timeout=20.0)
+            out = (res.content or "").strip()
+            if out:
+                return out
+        except Exception as e:  # noqa: BLE001
+            log.info("conversation summary failed, keeping the words instead: %s", e)
+        return ((before + "\n") if before else "") + text[-1500:]
+
+    async def compact(self, conv: Conversation) -> None:
+        """Fold the oldest lines into the running summary once the conversation gets long."""
+        if conv.compacting or len(conv.history) <= COMPACT_AT:
+            return
+        conv.compacting = True
+        try:
+            chunk = conv.history[:COMPACT_CHUNK]
+            summary = await self.summarize(chunk, conv.summary)
+            if conv.history[:COMPACT_CHUNK] == chunk:  # still the same lines (it wasn't ended meanwhile)
+                conv.history = conv.history[COMPACT_CHUNK:]
+                conv.summary = summary
+                conv.save()
+        finally:
+            conv.compacting = False
+
+    async def end_conversation(self, conv: Conversation) -> None:
+        """After a long quiet: keep a summary of the whole conversation for later today, then start afresh."""
+        if not conv.history and not conv.summary:
+            return
+        lines = list(conv.history)
+        summary = await self.summarize(lines, conv.summary, words=120) if lines else conv.summary
+        conv.end(summary)
+
     async def _reword(self, said_by_user: str, reply: str) -> str | None:
         """Say a quick, ready-made reply in Buddy's own words so it doesn't sound the same every time.
         Facts stay exact. Falls back to the original if Claude is slow or unavailable. None: the reply
@@ -1216,22 +1354,36 @@ class Brain:
             ctx["hint_used"] = True
         if ctx.get("speaker") or ctx.get("present"):
             system += ("\nSeveral people can talk to you; you know them by voice. Their lines start with their name "
-                       "in brackets, or [unknown voice]. Keep track of who said what, answer the person talking now, "
-                       "and use what each person told you for them, not for someone else.")
+                       "in brackets, or [unknown voice]. Keep track of who said what, answer the person talking now "
+                       "(an unknown voice too: always reply normally), and use what each person told you for them, "
+                       "not for someone else. Never write notes in brackets: everything you write is said aloud.")
             if ctx.get("present"):
                 system += f"\nHeard in the last 15 minutes: {', '.join(ctx['present'])}."
         if conv.dropped:
             system += ("\nTopics the user asked you to drop (don't bring them up again unless they do): "
                        + "; ".join(conv.dropped[-6:]) + ".")
+        earlier = conv.earlier_text()
+        if earlier:
+            system += ("\nEarlier conversations today (summaries; use them if they refer back, otherwise don't bring "
+                       f"them up):\n{earlier}")
+        if conv.summary:
+            system += f"\nThe start of this conversation, summarised (the rest follows word for word):\n{conv.summary}"
         messages = ([{"role": "system", "content": static, "cache": True}] if static else []) + \
             [{"role": "system", "content": system}]
-        for m in conv.history[-6:]:
+        prev_t = None
+        for m in conv.history[-SEND_MESSAGES:]:
             content = m["content"]
             if m.get("speaker"):
                 content = f"[{m['speaker']}] {content}"
             if m.get("note"):
                 content = f"(Background note, not spoken: {m['note']})\n{content}"
+            t = m.get("t")
+            if t and prev_t and t - prev_t > 300:
+                content = f"({round((t - prev_t) / 60)} minutes later) {content}"
+            prev_t = t or prev_t
             messages.append({"role": m["role"], "content": content})
+        if prev_t and time.time() - prev_t > 300:
+            text = f"({round((time.time() - prev_t) / 60)} minutes later) {text}"
         messages.append({"role": "user", "content": f"[{ctx['speaker']}] {text}" if ctx.get("speaker") else text})
         tools = TOOLS if allow_think else [t for t in TOOLS if t["function"]["name"] != "think_harder"]
         try:
@@ -1305,6 +1457,10 @@ class Brain:
                 if name not in ACTION_TOOLS and not (name == "wifi" and confirm):
                     info_needed = True  # (a Wi-Fi join or password question is said as it is)
                 messages.append({"role": "tool", "tool_call_id": call.get("id", name), "content": result})
+                if name not in ("wifi",):  # (a Wi-Fi password never goes in the history)
+                    shown = {k: v for k, v in args.items() if v not in ("", None, [], {})}
+                    ctx.setdefault("tool_log", []).append(
+                        f"{name}({json.dumps(shown, ensure_ascii=False)[:160]}) -> {str(result)[:160]}")
             if not info_needed and confirmations:
                 # Every call was an action with its own confirmation: skip a second model round trip.
                 return Reply(" ".join(confirmations), actions, model=model, intent="llm_tools")

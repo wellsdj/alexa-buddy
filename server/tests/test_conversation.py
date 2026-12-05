@@ -1,0 +1,145 @@
+"""Buddy's memory of the conversation, like a chat app (Dec 2026).
+
+Before: it kept 8 lines, sent Claude 6, forgot everything after 10 quiet minutes or a restart, and didn't keep what
+its tools did. So it asked "which day?" right after being told, forgot what a reminder was for by "yes, do that", and
+didn't know it had already set one. Plus: the timetable shortcut grabbed "set a reminder on Friday...", the
+follow-up check threw away "Yes." to its own question, and "Okay." got "[No reply: unknown voice]"."""
+import asyncio
+import json
+import time
+
+from buddy import brain as brain_mod
+from buddy.brain import COMPACT_AT, CONVERSATION_IDLE_S, SEND_MESSAGES, Conversation
+from buddy.listening import ContextJudge
+from tests.fakes import claude_message, claude_text, claude_tool
+from tests.test_llm_brain import make_brain, run
+
+
+def chat(conv, n):
+    for i in range(n):
+        conv.add("user", f"question {i}")
+        conv.add("assistant", f"answer {i}")
+
+
+def sent_text(claude, i=-1):
+    req = claude.requests[i]
+    return json.dumps(req["messages"]) + json.dumps(req["system"])
+
+
+def test_claude_sees_the_whole_recent_conversation(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    conv = Conversation()
+    conv.add("user", "Can you check the tennis courts at Pensford?")
+    conv.add("assistant", "Which day?")
+    chat(conv, 12)  # 24 more lines: the old code had long forgotten the tennis by now
+    run(brain.handle("what was I asking about at the start?", conv))
+    assert "Pensford" in sent_text(claude)
+    assert len(claude.requests[0]["messages"]) == 27  # all 26 earlier lines (up to SEND_MESSAGES) and the new one
+    assert SEND_MESSAGES >= 40
+
+
+def test_a_long_conversation_is_summarised_not_dropped(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    conv = Conversation()
+    conv.add("user", "My Food Tech ingredients this week are flour and eggs")
+    chat(conv, COMPACT_AT // 2)
+    claude.script = [claude_message(claude_text("Wells said his Food Tech ingredients are flour and eggs."))]
+    run(brain.compact(conv))
+    assert "flour and eggs" in conv.summary and len(conv.history) <= COMPACT_AT
+    claude.script = []
+    run(brain.handle("what were my ingredients?", conv))
+    assert "flour and eggs" in sent_text(claude)
+
+
+def test_a_restart_doesnt_wipe_the_conversation(settings, tmp_path):
+    path = tmp_path / "conversation.json"
+    conv = Conversation(path=path)
+    conv.add("user", "Set a reminder every Friday to check my Food Tech ingredients")
+    conv.add("assistant", "What time on Fridays?")
+    again = Conversation.load(path)  # what the hub does at start-up
+    assert [m["content"] for m in again.history][-1] == "What time on Fridays?"
+    assert again.last_reply == "What time on Fridays?"
+
+
+def test_an_old_conversation_comes_back_only_as_a_summary(tmp_path):
+    path = tmp_path / "conversation.json"
+    conv = Conversation(path=path)
+    conv.add("user", "hello")
+    conv.end("Wells checked the tennis courts for today.")
+    data = json.loads(path.read_text())
+    data["last_active"] = time.time() - CONVERSATION_IDLE_S - 10
+    path.write_text(json.dumps(data))
+    again = Conversation.load(path)
+    assert not again.history and "tennis" in again.earlier_text()
+
+
+def test_earlier_conversations_reach_claude(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    conv = Conversation()
+    conv.end("Wells asked about Pensford tennis courts for today; Buddy was signing in to check.")
+    run(brain.handle("did you find the courts from earlier?", conv))
+    assert "Pensford tennis courts" in sent_text(claude)
+
+
+def test_what_its_tools_did_is_remembered(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    conv = Conversation()
+    claude.script = [claude_message(claude_tool("set_reminder", {"text": "check Food Tech ingredients",
+                                                                 "time": "05:00", "repeat": "fri"}))]
+    run(brain.handle("I keep forgetting my food tech stuff, can you nudge me fridays at 5", conv))
+    assert claude.requests  # it went to Claude, which used the tool
+    note = conv.history[-1].get("note", "")
+    assert "set_reminder" in note and "Food Tech" in note  # next turn knows it's already set (and when)
+
+
+def test_time_gaps_are_shown(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    conv = Conversation()
+    conv.add("user", "Check the courts")
+    conv.history[-1]["t"] = time.time() - 20 * 60
+    conv.add("assistant", "Done")
+    conv.history[-1]["t"] = time.time() - 20 * 60
+    run(brain.handle("any news?", conv))
+    assert "minutes later" in sent_text(claude)
+
+
+def test_a_reminder_request_isnt_taken_for_a_timetable_question(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    said = "Um can you set a reminder for every weekday on Friday um to say check if you have food tech ingredients?"
+    assert brain._timetable_quick(said, Conversation()) is None
+    assert brain._timetable_quick("what do I have for school today, or tomorrow, sorry", Conversation()) is None
+    assert brain._timetable_quick("what have I got on monday", Conversation()) is not None  # still quick
+
+
+def test_a_note_in_brackets_is_never_said(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    claude.script = [claude_message(claude_text("[No reply: the last line came from an unknown voice.]"))]
+    r = run(brain.handle("Okay.", Conversation(last_reply="Want to hear it?")))
+    assert r.text == ""
+
+
+def test_any_answer_to_its_own_question_counts(settings):
+    j = ContextJudge(settings)
+    assert asyncio.run(j.is_reply("Yes.", "By the way, I've got Food Tech homework. Want to hear it?"))
+    assert asyncio.run(j.is_reply("Die tomorrow.", "Which day?"))  # misheard, but still the answer
+
+
+def test_a_short_word_keeps_the_speaker(settings):
+    from buddy.hub import Hub
+    hub = Hub(settings)
+    hub.conv.add("user", "Set it for eight", speaker="wells")
+    hub.conv.add("assistant", "8 AM or 8 PM?")
+    assert hub._same_speaker() == "wells"
+
+
+def test_job_questions_count_as_buddys_last_words():
+    conv = Conversation()
+    conv.add("assistant", "What's your LTA username?", "(said while doing a job online)")
+    assert conv.last_reply == "What's your LTA username?"
+
+
+def test_the_hub_keeps_the_conversation_on_disk(settings):
+    from buddy.hub import Hub
+    hub = Hub(settings)
+    hub.conv.add("user", "hello there")
+    assert Hub(settings).conv.history[-1]["content"] == "hello there"

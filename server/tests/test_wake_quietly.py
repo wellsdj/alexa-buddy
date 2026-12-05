@@ -125,4 +125,4 @@ def test_hey_buddy_near_the_start_still_counts_without_a_check(settings):
 def test_preferences_are_saved_without_asking():
     from buddy import brain
     src = (__import__("pathlib").Path(brain.__file__)).read_text()
-    assert 'never ask "shall I save that?"' in src
+    assert "never ask \"shall I save that?\"" in src

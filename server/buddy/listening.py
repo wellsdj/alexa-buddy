@@ -34,9 +34,12 @@ DIRECT = re.compile(
 ADDRESSED_PROMPT = """You decide whether a sentence heard by a voice assistant called {name} was said TO it.
 {name} sits in {user}'s bedroom and hears everything said nearby, including {user} talking to other people, on the
 phone, to another computer, or about {name}.
-For {name}: a question or request for it, a reply to what it just said, or "stop"/"thanks"/"off" to it.
+For {name}: a question or request for it, a reply to what it just said or asked (even a short or odd-sounding
+one: speech recognition mishears), or "stop"/"thanks"/"off" to it.
 Not for {name}: talking to someone else, talking ABOUT {name} or how it works (e.g. "make it only answer when I say
 hey buddy"), reading or dictating something out, or anything unrelated to the conversation with no request in it.
+If it could reasonably be an answer to {name}'s last question or carry on the conversation, it's for {name}. Only say
+false when it's clearly meant for someone else or clearly unrelated chatter.
 Reply with JSON only: {{"for_buddy": true}} or {{"for_buddy": false}}."""
 
 
@@ -44,6 +47,7 @@ class ContextJudge:
     def __init__(self, settings: Settings, llm=None):
         self.settings = settings
         self.llm = llm  # for the unclear cases; None = phrase rules only
+        self.conversation = lambda: []  # the hub sets this: the last few lines of the conversation with Buddy
         self.heard: deque = deque(maxlen=8)  # (time, text) said near Buddy, oldest first
         self.last_how = ""
 
@@ -81,8 +85,10 @@ class ContextJudge:
             return False
         if intents.has_wake(t) or intents.is_off(intents.strip_wake(t)):
             return self._verdict(True, "hey buddy or off")
-        if last_reply.rstrip().endswith("?") and len(t.split()) <= 4 and _YES_NO.search(t):
-            return self._verdict(True, "a short answer to its question")
+        if last_reply.rstrip().endswith("?"):
+            # Buddy asked something: whatever comes next is the answer, however odd it sounds (Dec 2026: "Yes." to
+            # "Want to hear it?" was thrown away).
+            return self._verdict(True, "an answer to its question")
         verdict = await self.addressed(t, last_reply, 0)
         if verdict is None:  # no check possible: answer, as before
             return self._verdict(True, "follow-up (not checked)")
@@ -96,7 +102,10 @@ class ContextJudge:
         user = self.settings["user_name"] or "the user"
         before = self.recent(time.time())[-4:-1]
         lines = []
-        if last_reply and since_reply_s < 120:
+        convo = self.conversation() if since_reply_s < 600 else []
+        if convo:
+            lines.append("The conversation with " + name + " so far:\n" + "\n".join(convo))
+        elif last_reply and since_reply_s < 120:
             lines.append(f'{name} just said: "{last_reply[:300]}"')
         if before:
             lines.append("Said nearby just before: " + " / ".join(f'"{b[:120]}"' for b in before))
