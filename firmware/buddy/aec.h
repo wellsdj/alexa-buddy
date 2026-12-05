@@ -55,25 +55,35 @@ class EchoCanceller {
   }
 };
 
+// Lets other work run during the long delay check. The board sets it to a 1-tick sleep: without it the check
+// held the first core for seconds, the idle task never ran, and the watchdog restarted the board (Dec 2026).
+#ifndef AEC_YIELD
+#define AEC_YIELD()
+#endif
+#define AEC_YIELD_EVERY 32  // lags between breaks (about 3 ms of work each on the board)
+
 // Cross-correlation: the lag (0..maxLag) at which the mic best matches the reference.
 // mic[0..n-1]; ref is indexed so ref[j] is the reference sample that was sent j samples before
 // mic[0]'s matching "now" (ref must hold n + maxLag samples). Returns -1 if there's no clear match.
+// The sums are float, not double: the ESP32-S3 does float in hardware but double in software (tens of
+// times slower), and float is plenty for a 4096-sample sum.
 static inline int aecFindDelay(const float *mic, const float *ref, int n, int maxLag, float *strength) {
   // Normalised so a loud passage doesn't win just by being loud.
-  double micE = 0;
-  for (int i = 0; i < n; i++) micE += (double)mic[i] * mic[i];
+  float micE = 0;
+  for (int i = 0; i < n; i++) micE += mic[i] * mic[i];
   int best = -1;
-  double bestScore = 0, sum = 0;
+  float bestScore = 0, sum = 0;
   int count = 0;
   for (int lag = 0; lag <= maxLag; lag++) {
-    double c = 0, refE = 0;
+    if (lag && lag % AEC_YIELD_EVERY == 0) AEC_YIELD();
+    float c = 0, refE = 0;
+    const float *r = ref + lag;
     for (int i = 0; i < n; i++) {
-      float r = ref[i + lag];
-      c += (double)mic[i] * r;
-      refE += (double)r * r;
+      c += mic[i] * r[i];
+      refE += r[i] * r[i];
     }
     if (refE <= 0 || micE <= 0) continue;
-    double score = fabs(c) / sqrt(refE * micE);
+    float score = fabsf(c) / sqrtf(refE * micE);
     sum += score;
     count++;
     if (score > bestScore) {
@@ -81,10 +91,10 @@ static inline int aecFindDelay(const float *mic, const float *ref, int n, int ma
       best = lag;
     }
   }
-  double mean = count ? sum / count : 0;
-  if (strength) *strength = (float)bestScore;
+  float mean = count ? sum / count : 0;
+  if (strength) *strength = bestScore;
   // A real echo stands out well above the typical lag.
-  if (bestScore < 0.15 || bestScore < 3 * mean) return -1;
+  if (bestScore < 0.15f || bestScore < 3 * mean) return -1;
   return best;
 }
 

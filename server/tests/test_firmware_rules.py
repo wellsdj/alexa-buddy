@@ -288,3 +288,38 @@ def test_saved_address_falls_back_to_finding_the_mac_by_name():
     body = SRC[start:SRC.index("\n}\n", start)]
     stale = re.search(r"bool stale = (.+);", body).group(1)
     assert "autoFind" not in stale, "retrying must not depend on 'auto' mode, or a saved address never moves on"
+
+
+def test_echo_delay_check_lets_the_idle_task_run():
+    """1.8.5: the echo delay check (3,200 lags x 4,096 samples) ran in software doubles with no break, holding the
+    first core for seconds. The idle task never ran, the watchdog restarted the board, the startup sound played
+    again, and so on: a flashing light and no answers."""
+    aec = (FW / "buddy" / "aec.h").read_text()
+    start = aec.index("static inline int aecFindDelay")
+    body = aec[start:aec.index("\n}\n", start)]
+    assert "double" not in body, "the ESP32-S3 does double in software: far too slow for this loop"
+    assert "AEC_YIELD()" in body, "the lag loop must take breaks so the idle task can run"
+    assert re.search(r"#define AEC_YIELD\(\) vTaskDelay\(\d+\)", SRC), "the board must make AEC_YIELD a real sleep"
+    assert SRC.index("#define AEC_YIELD()") < SRC.index('#include "aec.h"'), "define AEC_YIELD before aec.h"
+
+
+def test_mdns_answer_of_0_0_0_0_is_not_used():
+    start = SRC.index("static bool resolveServer()")
+    body = SRC[start:SRC.index("\n}\n", start)]
+    assert "IPAddress(0, 0, 0, 0)" in body and "MDNS.address(0)" not in body
+
+
+def test_echo_canceller_host_simulation(tmp_path):
+    import shutil
+    import subprocess
+    gxx = shutil.which("g++") or shutil.which("clang++")
+    if not gxx:
+        import pytest
+        pytest.skip("no C++ compiler here")
+    exe = tmp_path / "aec"
+    subprocess.run([gxx, "-O2", "-std=c++17", f"-I{FW / 'buddy'}", str(FW / "tests" / "aec_test.cpp"), "-o", str(exe)],
+                   check=True, timeout=120)
+    out = subprocess.run([str(exe), "1100"], capture_output=True, text=True, timeout=60, check=True).stdout
+    removed = [float(x) for x in re.findall(r"echo removed [\d.-]+ s: ([\d.-]+) dB", out)]
+    assert removed and min(removed) > 3, out
+    assert "untouched: yes" in out, out

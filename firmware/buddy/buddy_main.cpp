@@ -28,7 +28,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.5"
+#define FW_VERSION "1.8.6"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -161,6 +161,7 @@ static float speechGain() {
 // ------------------------------------------------------------------ echo cancelling
 // Takes Buddy's own voice out of the mic, so it doesn't hear itself (and you can cut in).
 #define AEC_MALLOC(bytes) memTemp(bytes)  // the echo delay check's scratch space: PSRAM
+#define AEC_YIELD() vTaskDelay(1)          // let the idle task run during the long delay check
 #include "aec.h"
 #include "memory_plan.h"
 #include "HWCDC.h"
@@ -1603,7 +1604,12 @@ static bool resolveServer() {
   lookUpNext = false;
   logOut.println("[mdns] looking for the Buddy server...");
   int n = MDNS.queryService("buddy", "tcp");
-  if (n <= 0) {
+  // A half-finished answer can carry 0.0.0.0 (seen Dec 2026): skip those and use the first real address.
+  int pick = -1;
+  for (int i = 0; i < n && pick < 0; i++)
+    if (MDNS.address(i) != IPAddress(0, 0, 0, 0)) pick = i;
+  if (n > 0 && pick < 0) logOut.println("[mdns] the answer had no usable address");
+  if (pick < 0) {
     logOut.println("[mdns] not found (is the server running on the same Wi-Fi?)");
     if (fixed) {  // nothing found by name: back to the saved address
       resolvedHost = cfgHost;
@@ -1612,8 +1618,8 @@ static bool resolveServer() {
     }
     return false;
   }
-  resolvedHost = MDNS.address(0).toString();
-  resolvedPort = MDNS.port(0);
+  resolvedHost = MDNS.address(pick).toString();
+  resolvedPort = MDNS.port(pick);
   logOut.printf("[mdns] found server at %s:%u\n", resolvedHost.c_str(), resolvedPort);
   return true;
 }
