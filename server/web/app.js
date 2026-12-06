@@ -380,12 +380,12 @@ async function loadContacts(data) {
   if (!data.contacts.length) list.append(el("li", {}, el("span", { class: "note" }, "No one yet. Add someone above. Buddy also adds numbers and emails it finds in its memory.")));
   for (const c of data.contacts) {
     const what = c.group ? `group chat${c.members.length ? ": " + c.members.join(", ") : ""}`
-      : [c.phone, c.email].filter(Boolean).join(" · ") || "no number or email yet";
+      : [c.phone && c.phone + (c.sms ? " (normal texts)" : ""), c.email].filter(Boolean).join(" · ") || "no number or email yet";
     list.append(el("li", {},
       el("div", { class: "main" }, el("span", { class: "text" }, c.name + (c.relation ? ` (${c.relation})` : "")), el("div", { class: "sub" }, what)),
       el("button", { class: "icon-btn", title: "Edit", onclick: () => {
         $("contact-id").value = c.id; $("contact-name").value = c.name; $("contact-relation").value = c.relation;
-        $("contact-phone").value = c.phone; $("contact-email").value = c.email; $("contact-group").checked = c.group;
+        $("contact-phone").value = c.phone; $("contact-email").value = c.email; $("contact-group").checked = c.group; $("contact-sms").checked = c.sms;
         $("contact-members").value = c.members.join(", "); $("contact-members").hidden = !c.group;
         $("contact-save").textContent = "Save";
       } }, "Edit"),
@@ -1102,7 +1102,7 @@ function init() {
     try {
       const r = await api("/api/contacts", { method: "POST", body: {
         ...(id ? { id: Number(id) } : {}), name: $("contact-name").value, relation: $("contact-relation").value,
-        phone: $("contact-phone").value, email: $("contact-email").value, group: $("contact-group").checked,
+        phone: $("contact-phone").value, email: $("contact-email").value, group: $("contact-group").checked, sms: $("contact-sms").checked,
         members: $("contact-members").value.split(",").map((x) => x.trim()).filter(Boolean) } });
       $("contact-form").reset(); $("contact-id").value = ""; $("contact-members").hidden = true;
       $("contact-save").textContent = "Add";

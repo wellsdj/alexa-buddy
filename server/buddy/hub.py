@@ -68,6 +68,20 @@ YOU_WERE_SAYING = ["Oh sorry, you were saying?", "Sorry about that! What were yo
 QUIET_INTENTS = ("off", "stop", "empty", "snooze", "error", "llm_error", "repeat", "carry_on", "more_memory")
 STILL_WORKING_AFTER_S = 1.0
 STILL_WORKING = ["One sec.", "Hmm, one sec.", "Just a sec."]
+_ASKING = re.compile(r"\?\s*$|^\W*(who|what|when|where|which|why|how|is|are|was|were|does|do|did)\b", re.I)
+_TELLING = re.compile(r"^\W*(can you|could you|will you|would you|please|set|play|turn|put|make|add|remind|tell|"
+                      r"text|email|call|message|check|find|book|show|start|stop|change)\b", re.I)
+
+
+def heard_you(text: str) -> str:
+    """A little word so they know Buddy heard, when the answer's taking over a second: "Hmm." to a question,
+    "Okay." to something to do, "One sec." otherwise."""
+    t = intents.strip_wake(text).strip()
+    if _TELLING.search(t):
+        return random.choice(["Okay.", "Okay, one sec.", "Sure."])
+    if _ASKING.search(t):
+        return random.choice(["Hmm.", "Hmm, one sec.", "Let me think."])
+    return random.choice(STILL_WORKING)
 # The day's warm-up (yellow fading light on the desk unit): at least this long so it's seen, at most this long.
 WARM_UP_MIN_S = 3.0
 WARM_UP_MAX_S = 45.0
@@ -424,6 +438,8 @@ class Session:
             quiet = self._quiet_before()
             # While Buddy talks its own voice fills the room, so a clear "hey buddy" interrupts anyway.
             sure = wake.score >= float(self.hub.settings.get("wake_sure_threshold", 0.8))
+            log.info("hey buddy heard: score %.2f, %s, room %s", wake.score, "sure" if sure else "not sure",
+                     "quiet" if quiet else "not quiet")
             if (wake.confident and not sure and self.state == "idle" and not self.ringing
                     and self._verify_allowed(now)):
                 # Probably "hey buddy", but not sure: no noise, no light. Listen quietly; the words decide.
@@ -453,6 +469,10 @@ class Session:
                 if quiet:  # a soft or unclear "hey buddy" out of nowhere: check what was said
                     await self.start_listening(preroll_s=2.2, silent="wake", earcon=False)
                 else:  # said mid-sentence: hear the whole sentence, then judge it in context
+                    if wake.confident and sure:
+                        # A clear "hey buddy" in a room that isn't quiet (the TV, people talking: most evenings).
+                        # Dec 2026: it answered but never made its noise then, so it seemed to be in a quiet mood.
+                        self.hub._soon(self.wake_sound())
                     await self.start_listening(preroll_s=3.0, silent="context", earcon=False)
                     self.mentioned = True
                 return
@@ -706,6 +726,12 @@ class Session:
             return
         await self.hub.broadcast_ui({"type": "event", "kind": "transcript", "session": self.id,
                                      "role": "assistant", "text": text, "intent": "one_sec"})
+        stream = getattr(self, "live_stream", None)
+        if stream is not None and not stream.ended:
+            # An answer is being spoken as it's written: the line joins that same run of speech, in order.
+            # Dec 2026: played on its own it overlapped the answer, so Buddy cut itself off and jumped about.
+            stream.add_text(text)
+            return
         self.interim_task = asyncio.create_task(self._speak(text, False, after="thinking"))
 
     async def speak(self, text: str, then_listen: bool = False) -> None:
@@ -739,6 +765,7 @@ class Session:
         if self.speak_task and not self.speak_task.done():
             self.speak_task.cancel()
         hold = max(0.05, int(self.hub.settings["play_hold_ms"]) / 1000)
+        self.live_stream = speech  # "one sec" lines join this from here on (see interim)
         self.speak_task = asyncio.create_task(self._play(
             speech.pcm(), lambda: speech.text, lambda: speech.then_listen, "idle", hold_s=hold,
             engine=lambda: speech.engine, gaps=speech))
@@ -746,6 +773,9 @@ class Session:
             await self.speak_task
         except asyncio.CancelledError:
             pass
+        finally:
+            if getattr(self, "live_stream", None) is speech:
+                self.live_stream = None
 
     async def _play(self, pcm_iter, text_of, then_listen_of, after: str, hold_s: float, engine, gaps=None) -> None:
         """Send sound to the speaker as it arrives. Nothing happens (no light, no "speaking") until the
@@ -1864,7 +1894,7 @@ class Hub:
             done, _ = await asyncio.wait({work}, timeout=STILL_WORKING_AFTER_S if judge is None else 3.0)
             if not done and not ctx.get("said_while") and not (speech and speech.started):
                 ctx["said_while"] = True
-                await s.interim(random.choice(STILL_WORKING))
+                await s.interim(heard_you(text))
             reply: Reply = await asyncio.wait_for(work, timeout=MAX_REQUEST_SECONDS)
         except asyncio.TimeoutError:
             log.warning("a request ran over an hour and was stopped: %s", text[:80])

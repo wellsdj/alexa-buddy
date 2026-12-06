@@ -63,6 +63,7 @@ class Contact:
     relation: str = ""        # how you know them: "my dad", "my sister", "friend from tennis"
     phone: str = ""
     email: str = ""
+    sms: bool = False         # not an iPhone: texts go as normal SMS (through your iPhone), not iMessage
     group: bool = False       # a group chat in Messages (its name there is `name`, or `chat` if given)
     chat: str = ""            # the group chat's name in Messages, if different from `name`
     members: list[str] = field(default_factory=list)  # who's in the group (names), for context
@@ -134,6 +135,8 @@ class ContactBook:
                         setattr(c, k, "")
             if "group" in data and not merge_only:
                 c.group = bool(data["group"])
+            if "sms" in data and not merge_only:
+                c.sms = bool(data["sms"])
             if isinstance(data.get("members"), list) and not merge_only:
                 c.members = [str(m).strip() for m in data["members"] if str(m).strip()]
             c.updated = time.time()

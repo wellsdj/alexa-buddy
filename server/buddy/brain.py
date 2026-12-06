@@ -102,6 +102,16 @@ OWN_RECORD_NOTE = re.compile(r"saved timetable|school portal|their homework|my r
 FOLLOW_ON = re.compile(r"\b(that|those|these|this|it|them|then|there|order|after|before|first|last|next|again)\b",
                        re.I)
 
+# Buddy saying it has rung or messaged someone. Only true if contact_someone ran (and they then said yes).
+SEND_CLAIM = re.compile(r"\b(calling|ringing|phoning|dialling|texting|messaging|emailing)\b.{0,40}\bnow\b|"
+                        r"\b(i'?ve|i have|i) (just )?(sent|called|rung|rang|texted|messaged|emailed|put the call|"
+                        r"sent the request)\b|\b(message|text|email|call) (is |has been |was )?(sent|on its way|"
+                        r"going through|put through)\b", re.I)
+# "call Nokia", "can you ring my dad?": no need to ask Claude, and nothing for it to get wrong.
+CALL_REQUEST = re.compile(r"^(?:(?:um+|uh+|er+|okay|ok|so|now|right|and|thanks?|thank you|hey buddy|buddy|please|"
+                          r"can you|could you|will you|would you)[,.!]?\s+)*(?:call|ring|phone)\s+(?:up\s+)?"
+                          r"(.{2,40}?)(?:\s+(?:for me|please|now|up))*[.?!]*$", re.I)
+
 OVERHEARD_KEEP_S = 10 * 60  # lines heard for someone else, kept so Buddy knows another person's there
 
 THINK_OFFER = "That's a meaty one. It'll take a few more seconds, but want me to have a proper think about it?"
@@ -679,7 +689,16 @@ class Brain:
                 await say_while(ctx, "retry")
                 reply = await self._llm(text, conv, ctx, note=reply.text)
         if reply is None:
+            reply = await self._call_quick(text, conv, ctx)
+        if reply is None:
             reply = await self._llm(text, conv, ctx)
+            if (reply.text and SEND_CLAIM.search(reply.text) and "contact_someone" not in ctx.get("tools", [])
+                    and getattr(self, "contacts", None) is not None and self.contacts.list()):
+                # Dec 2026: "Calling Nokia now." was said without the call ever being made (no tool used).
+                log.info("claimed to call/send without doing it: asking again")
+                reply = await self._llm(text, conv, ctx, allow_think=False, note=(
+                    f'You answered "{reply.text[:200]}" but nothing was called or sent: only the contact_someone '
+                    "tool does that. Use it now (or, if you can't, say plainly that nothing has gone yet and why)."))
         # Answers built on Buddy's own records (timetable, school, jobs online, settings) aren't fact-checked:
         # the checker can't see them, and second-guessing them out loud sounds unsure.
         own = {"timetable", "school", "go_online", "online_job", "save_account", "get_settings", "change_setting",
@@ -1190,6 +1209,16 @@ class Brain:
         conv.pending = {"intent": "send", "how": "text", "id": c.id, "message": message}
         return "ok: read back, waiting for yes", f'Here\'s the message to {c.name}: "{message}". Send it?', []
 
+    async def _call_quick(self, text: str, conv: Conversation, ctx: dict) -> Reply | None:
+        """ "Call Nokia" for a saved contact: asked and answered without Claude."""
+        m = CALL_REQUEST.match(text.strip())
+        book = getattr(self, "contacts", None)
+        if not m or book is None or len(book.match(m.group(1))) != 1:
+            return None
+        _, confirm, _ = await self._contact({"how": "call", "who": m.group(1)}, conv)
+        ctx.setdefault("tools", []).append("contact_someone")
+        return Reply(confirm, intent="send", follow_up=True) if confirm else None
+
     async def _send_pending(self, text: str, p: dict) -> Reply | None:
         from .messaging import SendError
         t = text.strip().lower()
@@ -1204,12 +1233,16 @@ class Brain:
             return Reply("Sorry, I can't find that contact any more.", intent="send")
         try:
             if p["how"] == "call":
-                await self.messenger.call(c.phone)
-                return Reply(f"Calling {c.name} on the Mac now.", intent="send")
+                if await self.messenger.call(c.phone):
+                    return Reply(f"Calling {c.name} on the Mac now.", intent="send")
+                return Reply(f"I've got the call to {c.name} ready on the Mac, but I couldn't press Call myself. "
+                             "Press Call on the Mac. To let me do it next time, allow Buddy under System Settings, "
+                             "Privacy and Security, Accessibility.", intent="send")
             if p["how"] == "email":
                 await self.messenger.email(c.email, p.get("subject", ""), p["message"])
                 return Reply(f"Sent the email to {c.name}.", intent="send")
-            await self.messenger.text(c.chat or c.name if c.group else c.phone, p["message"], group=c.group)
+            await self.messenger.text(c.chat or c.name if c.group else c.phone, p["message"], group=c.group,
+                                      sms=c.sms)
             return Reply(f"Sent to {c.name}.", intent="send")
         except SendError as e:
             return Reply(str(e), intent="send")

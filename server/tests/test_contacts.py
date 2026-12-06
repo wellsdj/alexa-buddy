@@ -19,7 +19,7 @@ class Ran:
 
     def __call__(self, args, **kw):
         self.calls.append(args)
-        return types.SimpleNamespace(returncode=self.code, stderr=self.err, stdout="")
+        return types.SimpleNamespace(returncode=self.code, stderr=self.err, stdout="pressed\n")
 
 
 def family(tmp_path):
@@ -73,7 +73,7 @@ def test_text_dad_is_read_back_and_sent_only_after_yes(settings, apis, claude, t
     r = run(brain.handle("yes", conv))
     assert r.text == "Sent to Dad."
     [args] = ran.calls
-    assert args[0] == "osascript" and args[-2:] == ["I'm on my way home", "07700900123"]  # passed, never pasted in
+    assert args[0] == "osascript" and args[-3:] == ["I'm on my way home", "07700900123", "imessage"]  # passed, never pasted in
 
 
 def test_no_or_a_change_means_nothing_is_sent(settings, apis, claude, tmp_path):
@@ -110,7 +110,46 @@ def test_calling_starts_facetime_after_a_yes(settings, apis, claude, tmp_path):
     claude.script = [claude_message(claude_tool("contact_someone", {"how": "call", "who": "dad"}))]
     assert run(brain.handle("call dad", conv)).text == "Call Dad now?"
     assert run(brain.handle("yes", conv)).text == "Calling Dad on the Mac now."
-    assert ran.calls == [["open", "tel:07700900123"]]
+    assert ran.calls[0] == ["open", "tel:07700900123"]
+    assert ran.calls[1][0] == "osascript" and 'whose name is "Call"' in ran.calls[1][2]  # presses Call, so it rings
+
+
+def test_call_nokia_needs_no_claude_and_says_if_it_could_not_press_call(settings, apis, claude, tmp_path):
+    """Dec 2026: "can you call Nokia?" got "Calling Nokia now." and nothing happened: Claude never used the tool."""
+    class Stuck(Ran):
+        def __call__(self, args, **kw):
+            self.calls.append(args)
+            return types.SimpleNamespace(returncode=0, stderr="", stdout="not pressed\n")
+    ran = Stuck()
+    brain = brain_with(settings, apis, claude, tmp_path, ran)
+    brain.contacts.upsert({"name": "Nokia", "relation": "my nokia phone for testing", "phone": "07900 900999",
+                           "sms": True})
+    conv = Conversation()
+    assert run(brain.handle("Thank you. Now, um can you call Nokia?", conv)).text == "Call Nokia now?"
+    assert claude.requests == []
+    r = run(brain.handle("Yes.", conv))
+    assert "Press Call on the Mac" in r.text and ran.calls[0] == ["open", "tel:07900900999"]
+
+
+def test_saying_it_called_without_calling_is_caught(settings, apis, claude, tmp_path):
+    brain = brain_with(settings, apis, claude, tmp_path)
+    claude.script = [claude_message(claude_text("I've sent the message to Dad.")),
+                     claude_message(claude_tool("contact_someone", {"how": "text", "who": "dad", "message": "hi"}))]
+    r = run(brain.handle("let dad know I said hi", Conversation()))
+    assert r.text.endswith("Send it?")
+    assert "nothing was called or sent" in str(claude.requests[1]["system"])
+
+
+def test_a_phone_that_is_not_an_iphone_gets_a_normal_text(settings, apis, claude, tmp_path):
+    """Dec 2026: a text to a Nokia went as an iMessage, which Messages took and never delivered."""
+    ran = Ran()
+    brain = brain_with(settings, apis, claude, tmp_path, ran)
+    brain.contacts.upsert({"name": "Nokia", "phone": "07900900999", "sms": True})
+    conv = Conversation()
+    claude.script = [claude_message(claude_tool("contact_someone", {"how": "text", "who": "nokia", "message": "hi"}))]
+    run(brain.handle("text nokia hi", conv))
+    run(brain.handle("yes", conv))
+    assert ran.calls[0][-3:] == ["hi", "07900900999", "sms"]
 
 
 def test_email_needs_setting_up_first_and_says_how(settings, apis, claude, tmp_path):

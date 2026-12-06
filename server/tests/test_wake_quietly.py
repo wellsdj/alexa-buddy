@@ -211,4 +211,49 @@ def test_one_sec_after_a_second_but_not_for_a_quick_answer(settings):
         hub.brain.handle = handle
         hub._can_stream = lambda *a, **k: False
         asyncio.run(hub.respond(s, "what's the capital of France"))
-        assert bool(said) == expect and (not said or "sec" in said[0].lower()), (delay, said)
+        assert bool(said) == expect and (not said or said[0].startswith(("Hmm", "Let me think"))), (delay, said)
+
+
+def test_a_clear_hey_buddy_in_a_noisy_room_still_makes_the_noise(settings):
+    """Dec 2026: in the evening (TV on, people talking) Buddy answered but never made its wake noise."""
+    hub, s, ws, spoken = setup(settings, "")
+    played = noises(s)
+    wake(hub, s, 0.95, quiet=False)
+    assert s.state == "listening" and played == ["wake"]
+    hub, s, ws, spoken = setup(settings, "")
+    played = noises(s)
+    wake(hub, s, 0.6, quiet=False)  # not sure: still no noise
+    assert not played
+
+
+def test_one_sec_joins_the_answer_being_spoken_instead_of_talking_over_it(settings):
+    """Dec 2026: "one sec" was played on its own while the streamed answer started, so the two overlapped and
+    Buddy cut itself off and jumped about. Now it goes into the same run of speech, in order."""
+    hub, s, ws, spoken = setup(settings, "")
+    added, own = [], []
+
+    class Stream:
+        ended = False
+
+        def add_text(self, text):
+            added.append(text)
+
+    async def _speak(text, then_listen, after="idle"):
+        own.append(text)
+    s._speak = _speak
+    s.live_stream = Stream()
+
+    async def go():
+        await s.interim("One sec.")
+        await asyncio.sleep(0.02)
+        s.live_stream = None
+        await s.interim("Hmm.")
+        await asyncio.sleep(0.02)
+    asyncio.run(go())
+    assert added == ["One sec."] and own == ["Hmm."]
+
+
+def test_the_little_word_fits_what_was_said():
+    from buddy.hub import heard_you
+    assert heard_you("Why is the sky blue?").startswith(("Hmm", "Let me think"))
+    assert heard_you("Hey buddy, can you check the tennis courts").startswith(("Okay", "Sure"))

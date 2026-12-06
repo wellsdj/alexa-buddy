@@ -21,16 +21,37 @@ log = logging.getLogger("buddy.messaging")
 TEXT_SCRIPT = """on run argv
   set theText to item 1 of argv
   set target to item 2 of argv
+  set kind to item 3 of argv
   tell application "Messages"
-    try
-      set svc to 1st account whose service type = iMessage
-      send theText to participant target of svc
-    on error
+    if kind is "sms" then
       set svc to 1st account whose service type = SMS
       send theText to participant target of svc
-    end try
+    else
+      try
+        set svc to 1st account whose service type = iMessage
+        send theText to participant target of svc
+      on error
+        set svc to 1st account whose service type = SMS
+        send theText to participant target of svc
+      end try
+    end if
   end tell
 end run"""
+
+# After "open tel:..." FaceTime shows a small "Call" button: press it, so the phone really rings.
+PRESS_CALL_SCRIPT = """tell application "System Events"
+  repeat 25 times
+    try
+      tell process "FaceTime"
+        click (first button of window 1 whose name is "Call")
+      end tell
+      return "pressed"
+    end try
+    delay 0.3
+  end repeat
+end tell
+return "not pressed"
+"""
 
 GROUP_SCRIPT = """on run argv
   set theText to item 1 of argv
@@ -84,12 +105,13 @@ class Messenger:
             raise SendError("The email didn't go: I couldn't reach Gmail. Check the internet and try again.")
 
     # ---------- texts ----------
-    async def text(self, target: str, body: str, group: bool = False) -> None:
-        """target: a phone number, or a group chat's name in Messages."""
-        script = GROUP_SCRIPT if group else TEXT_SCRIPT
+    async def text(self, target: str, body: str, group: bool = False, sms: bool = False) -> None:
+        """target: a phone number, or a group chat's name in Messages. sms: not an iPhone, so a normal text
+        (Dec 2026: a text to a Nokia went off as an iMessage, which Messages accepted and never delivered)."""
+        args = ["osascript", "-e", GROUP_SCRIPT, body, target] if group else [
+            "osascript", "-e", TEXT_SCRIPT, body, target, "sms" if sms else "imessage"]
         try:
-            r = await asyncio.to_thread(self._run, ["osascript", "-e", script, body, target],
-                                        capture_output=True, text=True, timeout=30)
+            r = await asyncio.to_thread(self._run, args, capture_output=True, text=True, timeout=30)
         except Exception as e:  # noqa: BLE001
             log.warning("text failed: %s", e)
             raise SendError("The message didn't go: I couldn't open Messages on the Mac.")
@@ -101,10 +123,15 @@ class Messenger:
                                 "and Security, Automation, and allow Messages for Buddy, then ask again.")
             if group:
                 raise SendError(f"I couldn't find a group chat called {target} in Messages. Check its name there.")
+            if sms or "SMS" in err:
+                raise SendError("The Mac can't send normal texts yet. On your iPhone, open Settings, Messages, Text "
+                                "Message Forwarding, and switch on this Mac. Then ask me again.")
             raise SendError("Messages wouldn't send that. Check Messages is signed in on the Mac.")
+        log.info("text handed to Messages (%s)", "group" if group else "sms" if sms else "imessage")
 
     # ---------- calls ----------
-    async def call(self, phone: str) -> None:
+    async def call(self, phone: str) -> bool:
+        """Start a call through the iPhone. True if it's ringing; False if the Mac is waiting for a click on Call."""
         try:
             r = await asyncio.to_thread(self._run, ["open", f"tel:{phone}"], capture_output=True, text=True,
                                         timeout=15)
@@ -113,3 +140,13 @@ class Messenger:
             raise SendError("I couldn't start the call on the Mac.")
         if r.returncode != 0:
             raise SendError("The Mac couldn't start the call. Check FaceTime is set up for calls from your iPhone.")
+        try:
+            p = await asyncio.to_thread(self._run, ["osascript", "-e", PRESS_CALL_SCRIPT], capture_output=True,
+                                        text=True, timeout=20)
+            pressed = p.returncode == 0 and (p.stdout or "").strip() == "pressed"
+            if not pressed:
+                log.info("couldn't press Call: %s %s", (p.stdout or "").strip(), (p.stderr or "").strip()[:200])
+            return pressed
+        except Exception as e:  # noqa: BLE001
+            log.info("couldn't press Call: %s", e)
+            return False
