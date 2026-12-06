@@ -124,6 +124,14 @@
         <button class="btn primary" type="submit">Save</button>
       </form>
       <p class="note" id="email-note"></p>
+      <header class="panel-head"><h2>Buddy's phone line</h2><p>Optional: a Twilio number of Buddy's own. Texts then come from that number, and Buddy can tell you if one was delivered or why it wasn't. Copy the Account SID and Auth Token from the Twilio console home page. They stay on this computer.</p></header>
+      <form class="add-memory" id="twilio-form">
+        <input id="twilio-sid" type="text" placeholder="Account SID (starts AC…)" aria-label="Twilio Account SID" autocomplete="off">
+        <input id="twilio-token" type="password" placeholder="Auth Token" aria-label="Twilio Auth Token" autocomplete="off">
+        <input id="twilio-number" type="tel" placeholder="Buddy's number, e.g. +447…" aria-label="Twilio phone number">
+        <button class="btn primary" type="submit">Save</button>
+      </form>
+      <p class="note" id="twilio-note"></p>
     </div>
 
     <div class="panel" id="panel-memory" role="tabpanel" hidden>

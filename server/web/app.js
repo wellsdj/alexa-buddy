@@ -377,6 +377,11 @@ async function loadContacts(data) {
     : "Email isn't set up yet: add your Gmail address and an app password.";
   $("inbox-note").textContent = data.messages_readable ? "Buddy can see texts coming in, and whether yours were delivered."
     : "Buddy can't yet tell you when a text arrives or fails. To allow it: System Settings → Privacy & Security → Full Disk Access → switch on Terminal (or whatever runs Buddy), then restart Buddy.";
+  $("twilio-sid").value = data.twilio_account_sid || "";
+  $("twilio-number").value = data.twilio_number || "";
+  $("twilio-note").textContent = data.twilio_ready ? "Buddy's phone line is set up: texts go through it."
+    : data.twilio_token_set ? "Auth Token saved. Add the Account SID and the number too."
+    : "Not set up: texts go through Messages on this Mac.";
   const list = $("contact-list");
   list.replaceChildren();
   if (!data.contacts.length) list.append(el("li", {}, el("span", { class: "note" }, "No one yet. Add someone above. Buddy also adds numbers and emails it finds in its memory.")));
@@ -1120,6 +1125,17 @@ function init() {
     $("email-password").value = "";
     loadContacts();
     toast("Email settings saved.");
+  };
+
+  $("twilio-form").onsubmit = async (e) => {
+    e.preventDefault();
+    await api("/api/settings", { method: "POST", body: {
+      twilio_account_sid: $("twilio-sid").value.trim(), twilio_number: $("twilio-number").value.trim() } });
+    const token = $("twilio-token").value.trim();
+    if (token) await api("/api/secrets", { method: "POST", body: { name: "TWILIO_AUTH_TOKEN", value: token } });
+    $("twilio-token").value = "";
+    loadContacts();
+    toast("Phone line saved.");
   };
 
   $("memory-form").onsubmit = async (e) => {

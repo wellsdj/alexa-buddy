@@ -324,3 +324,88 @@ def test_people_from_the_messages_sidebar_become_contacts(tmp_path):
     assert inbox.sync_people() == ["Mummy"]  # Daddy's number is already Dad's; the stranger has no name
     assert [c.name for c in book.match("mummy")] == ["Mummy"] and book.match("mummy")[0].phone == "+447111222333"
     assert inbox.sync_people() == []
+
+
+# ---------- Buddy's own phone line (Twilio), Dec 2026 ----------
+class FakeTwilio:
+    """Stands in for Twilio's web API: records what was asked, answers from a script."""
+    def __init__(self):
+        self.asked, self.status, self.inbox, self.refuse = [], {"status": "queued"}, [], None
+
+    async def __call__(self, method, path, data=None, params=None):
+        self.asked.append((method, path, data or params))
+        if method == "POST":
+            return self.refuse or {"sid": "SM1", "status": "queued"}
+        if path == "Messages.json":
+            return {"messages": self.inbox}
+        return self.status
+
+
+def line_for(settings, fake):
+    from buddy.twilio_line import TwilioLine
+    settings.update({"twilio_account_sid": "ACtest", "twilio_number": "+447000000001"})
+    settings.set_secret("TWILIO_AUTH_TOKEN", "test-token")
+    return TwilioLine(settings, request=fake)
+
+
+def test_with_a_phone_line_texts_go_through_it_and_not_messages(settings, apis, claude, tmp_path):
+    ran, fake = Ran(), FakeTwilio()
+    brain = brain_with(settings, apis, claude, tmp_path, ran)
+    brain.messenger = Messenger(settings, run=ran, line=line_for(settings, fake))
+    conv = Conversation()
+    run(brain.handle("text dad I'm on my way", conv))
+    r = run(brain.handle("yes", conv))
+    assert r.text == "Sent to Dad." and ran.calls == []  # the Mac's Messages wasn't touched
+    assert fake.asked == [("POST", "Messages.json", {"To": "+447700900123", "From": "+447000000001",
+                                                     "Body": "I'm on my way"})]
+    assert {"type": "sent_text", "name": "Dad", "phone": "07700900123", "sid": "SM1"} in r.actions
+
+
+def test_the_phone_line_says_why_a_text_failed(settings):
+    fake = FakeTwilio()
+    line = line_for(settings, fake)
+    assert run(line.result("SM1")) == (None, "")  # still on its way
+    fake.status = {"status": "undelivered", "error_code": 30003}
+    assert run(line.result("SM1")) == (False, "their phone is switched off or has no signal")
+    fake.status = {"status": "delivered"}
+    assert run(line.result("SM1")) == (True, "")
+
+
+def test_a_trial_line_refusing_an_unverified_number_is_explained(settings, apis, claude, tmp_path):
+    fake = FakeTwilio()
+    fake.refuse = {"code": 21608, "message": "unverified", "http_error": 400}
+    brain = brain_with(settings, apis, claude, tmp_path)
+    brain.messenger = Messenger(settings, run=Ran(), line=line_for(settings, fake))
+    conv = Conversation()
+    run(brain.handle("text dad hi there", conv))
+    r = run(brain.handle("yes", conv))
+    assert "free trial" in r.text and "verified" in r.text and r.actions == []
+
+
+def test_texts_to_buddys_number_are_picked_up_once(settings):
+    fake = FakeTwilio()
+    line = line_for(settings, fake)
+    fake.inbox = [{"sid": "SM0", "direction": "inbound", "from": "+447700900123", "body": "old"}]
+    assert run(line.incoming()) == []  # what was already there isn't news
+    fake.inbox = [{"sid": "SM9", "direction": "inbound", "from": "+447700900123", "body": "home at 6"},
+                  {"sid": "SM8", "direction": "outbound-api", "from": "+447000000001", "body": "mine"}] + fake.inbox
+    assert run(line.incoming()) == [{"from": "+447700900123", "text": "home at 6"}]
+    assert run(line.incoming()) == []
+
+
+def test_the_hub_says_when_a_text_did_not_get_through(settings):
+    import asyncio
+    from tests.test_quiet_wake import setup
+    hub, s, ws, spoken = setup(settings, "")
+    fake = FakeTwilio()
+    fake.status = {"status": "failed", "error_code": 30005}
+    hub.line = line_for(settings, fake)
+    hub.SENT_CHECKS = (0,)
+    asyncio.run(hub._check_sent(s, "Nokia", "07900900999", 0, "SM1"))
+    assert spoken == ["That message to Nokia didn't get through: that number doesn't exist any more."]
+
+
+def test_numbers_are_written_the_international_way():
+    from buddy.twilio_line import e164
+    assert e164("07700 900123") == "+447700900123" and e164("+44 7700 900123") == "+447700900123"
+    assert e164("0044 7700 900123") == "+447700900123"

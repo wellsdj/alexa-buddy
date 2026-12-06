@@ -632,7 +632,7 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
             raise HTTPException(400, "unknown key")
         value = (body.get("value") or "").strip()
         settings.set_secret(name, value)
-        if name in ("STUDY_SYNC_KEY", "GMAIL_APP_PASSWORD"):
+        if name in ("STUDY_SYNC_KEY", "GMAIL_APP_PASSWORD", "TWILIO_AUTH_TOKEN"):
             code, message = (200 if value else None), ("Saved." if value else "Removed.")
         elif name == "ANTHROPIC_API_KEY":
             code, message = (await hub.llm.check()) if value else (
@@ -734,7 +734,9 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         return {"contacts": [asdict(c) for c in hub.contacts.list()],
                 "email_address": settings["email_address"],
                 "gmail_password_set": bool(settings.secret("GMAIL_APP_PASSWORD")),
-                "messages_readable": hub.inbox.ok}
+                "messages_readable": hub.inbox.ok,
+                "twilio_account_sid": settings["twilio_account_sid"], "twilio_number": settings["twilio_number"],
+                "twilio_token_set": bool(settings.secret("TWILIO_AUTH_TOKEN")), "twilio_ready": hub.line.ready()}
 
     @app.post("/api/contacts")
     async def save_contact(body: dict):

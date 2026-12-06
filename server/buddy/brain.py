@@ -1281,11 +1281,11 @@ class Brain:
                 await self.messenger.email(c.email, p.get("subject", ""), p["message"])
                 return Reply(f"Sent the email to {c.name}.", [{"type": "sound", "name": "message_sent"}],
                              intent="send")
-            await self.messenger.text(c.chat or c.name if c.group else c.phone, p["message"], group=c.group,
-                                      sms=c.sms)
+            sid = await self.messenger.text(c.chat or c.name if c.group else c.phone, p["message"],
+                                            group=c.group, sms=c.sms)
             acts = [{"type": "sound", "name": "message_sent"}]
             if not c.group:
-                acts.append({"type": "sent_text", "name": c.name, "phone": c.phone})
+                acts.append({"type": "sent_text", "name": c.name, "phone": c.phone, **({"sid": sid} if sid else {})})
             return Reply(f"Sent to {c.name}.", acts, intent="send")
         except SendError as e:
             return Reply(str(e), intent="send")

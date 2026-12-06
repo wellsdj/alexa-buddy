@@ -68,8 +68,9 @@ class SendError(Exception):
 
 
 class Messenger:
-    def __init__(self, settings, run=subprocess.run, smtp=smtplib.SMTP_SSL):
+    def __init__(self, settings, run=subprocess.run, smtp=smtplib.SMTP_SSL, line=None):
         self.settings = settings
+        self.line = line     # Buddy's own phone line (Twilio), if set up: texts to one person go through it
         self._run = run      # swapped in tests: nothing is ever really sent there
         self._smtp = smtp
 
@@ -106,11 +107,17 @@ class Messenger:
             raise SendError("The email didn't go: I couldn't reach Gmail. Check the internet and try again.")
 
     # ---------- texts ----------
-    async def text(self, target: str, body: str, group: bool = False, sms: bool = False) -> None:
+    async def text(self, target: str, body: str, group: bool = False, sms: bool = False) -> str | None:
         """target: a phone number (or an iMessage email), or a group chat's name in Messages."""
         if group:
             await self._group_text(target, body)
-            return
+            return None
+        if self.line is not None and self.line.ready() and "@" not in target:
+            from .twilio_line import LineError
+            try:
+                return await self.line.text(target, body)  # its id: the hub asks Twilio how it went
+            except LineError as e:
+                raise SendError(str(e))
         from urllib.parse import quote
         try:
             r = await asyncio.to_thread(self._run, ["open", f"sms:{target}&body={quote(body, safe='')}"],

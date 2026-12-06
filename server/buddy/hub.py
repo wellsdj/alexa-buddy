@@ -45,6 +45,7 @@ from .contacts import ContactBook
 from .inbox import Inbox
 from .listening import ContextJudge, looks_like_answer
 from .messaging import Messenger
+from .twilio_line import TwilioLine
 from .memory import MemoryManager, MemoryStore
 from .alarm_sounds import AlarmSounds
 from .study import StudyStore, StudyWorker
@@ -1042,7 +1043,8 @@ class Hub:
         self.memory_mgr.contacts = self.contacts
         self.brain = Brain(settings, self.llm, self.alarms, self.memory, self.memory_mgr, self.weather)
         self.brain.contacts = self.contacts
-        self.brain.messenger = Messenger(settings)
+        self.line = TwilioLine(settings)
+        self.brain.messenger = Messenger(settings, line=self.line)
         self.inbox = Inbox(self.contacts)
         self.asked_for_me_at = 0.0
         self.spotify = Spotify(settings)
@@ -1850,10 +1852,20 @@ class Hub:
             await s.play_sound(pcm)
             await asyncio.sleep(len(pcm) / BYTES_PER_S)  # let it finish before Buddy speaks
 
-    async def _check_sent(self, s: Session, name: str, phone: str, since: float) -> None:
-        """A few seconds after a text: if Messages marked it failed, say so (Dec 2026)."""
-        for wait in (6, 10, 20):
+    SENT_CHECKS = (4, 6, 10, 20)  # seconds between looks at how a text got on
+
+    async def _check_sent(self, s: Session, name: str, phone: str, since: float, sid: str = "") -> None:
+        """A few seconds after a text: if it failed, say so, and why if Buddy's phone line knows (Dec 2026)."""
+        for wait in self.SENT_CHECKS:
             await asyncio.sleep(wait)
+            if sid:
+                ok, why = await self.line.result(sid)
+                if ok is False:
+                    await self.announce(s, f"That message to {name} didn't get through: {why}.")
+                    return
+                if ok:
+                    return
+                continue
             ok = await asyncio.to_thread(self.inbox.sent_ok, phone, since)
             if ok is False:
                 await self.announce(s, f"That message to {name} didn't go through. Messages couldn't deliver it.")
@@ -1873,6 +1885,13 @@ class Hub:
                 if not self.contacts.list():
                     continue
                 new = await asyncio.to_thread(self.inbox.new_messages)
+                if self.line.ready():  # texts sent to Buddy's own number
+                    for m in await self.line.incoming():
+                        c = self.inbox._who(m["from"])
+                        if c is not None:
+                            new.append({"contact": c, "text": m["text"]})
+                        else:
+                            log.info("text to Buddy's number from someone not in Contacts: ignored")
                 targets = self.devices() or list(self.sessions.values())
                 for m in new[-3:]:
                     c = m["contact"]
@@ -2342,7 +2361,8 @@ class Hub:
         elif kind == "sound":  # e.g. the "message sent" sound, played before Buddy says so
             await self.play_user_sound(s, act.get("name", ""))
         elif kind == "sent_text":  # check in a moment that Messages really sent it
-            self._soon(self._check_sent(s, act.get("name", ""), act.get("phone", ""), time.time()))
+            self._soon(self._check_sent(s, act.get("name", ""), act.get("phone", ""), time.time(),
+                                        act.get("sid", "")))
         elif kind == "stop":
             if s.state == "speaking":
                 await s.stop_speaking()
