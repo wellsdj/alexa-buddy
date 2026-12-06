@@ -896,6 +896,13 @@ class Brain:
             return Reply(random.choice(["Okay.", "Got it.", "Righto."]), intent="online")
         if p.get("intent") == "send":
             return await self._send_pending(text, p)
+        if p.get("intent") == "for_me":  # "Are you talking to me?"
+            if NO.search(text) and len(text.split()) <= 6:
+                return Reply(random.choice(["Okay, sorry.", "No problem, carry on."]), intent="for_me")
+            self.overheard = []  # it was for Buddy after all
+            if YES.search(text) and len(text.split()) <= 4:
+                return await self._llm(p["text"], conv, ctx)  # yes: answer what they said before
+            return None  # they just said it again, or something new: answer that
         if p.get("intent") == "think":
             if YES.search(text):
                 await say_while(ctx, "think")
@@ -1234,16 +1241,21 @@ class Brain:
         try:
             if p["how"] == "call":
                 if await self.messenger.call(c.phone):
-                    return Reply(f"Calling {c.name} on the Mac now.", intent="send")
+                    return Reply(f"Calling {c.name} on the Mac now.", [{"type": "sound", "name": "calling"}],
+                                 intent="send")
                 return Reply(f"I've got the call to {c.name} ready on the Mac, but I couldn't press Call myself. "
                              "Press Call on the Mac. To let me do it next time, allow Buddy under System Settings, "
                              "Privacy and Security, Accessibility.", intent="send")
             if p["how"] == "email":
                 await self.messenger.email(c.email, p.get("subject", ""), p["message"])
-                return Reply(f"Sent the email to {c.name}.", intent="send")
+                return Reply(f"Sent the email to {c.name}.", [{"type": "sound", "name": "message_sent"}],
+                             intent="send")
             await self.messenger.text(c.chat or c.name if c.group else c.phone, p["message"], group=c.group,
                                       sms=c.sms)
-            return Reply(f"Sent to {c.name}.", intent="send")
+            acts = [{"type": "sound", "name": "message_sent"}]
+            if not c.group:
+                acts.append({"type": "sent_text", "name": c.name, "phone": c.phone})
+            return Reply(f"Sent to {c.name}.", acts, intent="send")
         except SendError as e:
             return Reply(str(e), intent="send")
 

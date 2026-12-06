@@ -375,6 +375,8 @@ async function loadContacts(data) {
   $("email-address").value = data.email_address || "";
   $("email-note").textContent = data.email_address && data.gmail_password_set ? "Email is set up."
     : "Email isn't set up yet: add your Gmail address and an app password.";
+  $("inbox-note").textContent = data.messages_readable ? "Buddy can see texts coming in, and whether yours were delivered."
+    : "Buddy can't yet tell you when a text arrives or fails. To allow it: System Settings → Privacy & Security → Full Disk Access → switch on Terminal (or whatever runs Buddy), then restart Buddy.";
   const list = $("contact-list");
   list.replaceChildren();
   if (!data.contacts.length) list.append(el("li", {}, el("span", { class: "note" }, "No one yet. Add someone above. Buddy also adds numbers and emails it finds in its memory.")));

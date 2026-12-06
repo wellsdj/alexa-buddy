@@ -236,3 +236,75 @@ def test_the_messages_scripts_avoid_words_messages_reserves():
     for script in (TEXT_SCRIPT, GROUP_SCRIPT):
         names = set(re.findall(r"^\s*set (\w+) to", script, re.M))
         assert names <= {"theText", "theTarget", "sendAs", "theService"}, names
+
+
+# ---------- sounds, texts coming in, and texts that didn't go (Dec 2026) ----------
+def fake_messages_db(path):
+    import sqlite3
+    db = sqlite3.connect(path)
+    db.execute("create table handle (ROWID integer primary key, id text)")
+    db.execute("create table message (ROWID integer primary key, text text, handle_id integer, is_from_me integer,"
+               " date integer, error integer default 0, is_sent integer default 0, is_delivered integer default 0)")
+    db.execute("insert into handle values (1, '+447700900123')")  # Dad, written the way Messages keeps numbers
+    db.execute("insert into handle values (2, '+447999999999')")  # a stranger
+    db.commit()
+    return db
+
+
+def test_a_text_from_a_contact_is_noticed_but_not_old_ones_or_strangers(tmp_path):
+    from buddy.inbox import Inbox
+    db = fake_messages_db(tmp_path / "chat.db")
+    db.execute("insert into message (text, handle_id, is_from_me, date) values ('old one', 1, 0, 1)")
+    db.commit()
+    inbox = Inbox(family(tmp_path), tmp_path / "chat.db")
+    assert inbox.new_messages() == [] and inbox.ok  # what was already there isn't announced
+    db.execute("insert into message (text, handle_id, is_from_me, date) values ('home at 6', 1, 0, 2)")
+    db.execute("insert into message (text, handle_id, is_from_me, date) values ('you won a prize', 2, 0, 3)")
+    db.commit()
+    [m] = inbox.new_messages()
+    assert m["contact"].name == "Dad" and m["text"] == "home at 6"
+    assert inbox.new_messages() == []  # only once
+
+
+def test_a_text_that_failed_is_spotted(tmp_path):
+    import time
+    from buddy.inbox import APPLE_EPOCH, Inbox
+    db = fake_messages_db(tmp_path / "chat.db")
+    inbox = Inbox(family(tmp_path), tmp_path / "chat.db")
+    now = time.time()
+    stamp = int((now - APPLE_EPOCH) * 1e9)
+    assert inbox.sent_ok("07700900123", now) is None  # nothing recorded yet: can't tell
+    db.execute("insert into message (text, handle_id, is_from_me, date, error) values ('hi', 1, 1, ?, 22)", (stamp,))
+    db.commit()
+    assert inbox.sent_ok("07700 900 123", now) is False
+    db.execute("update message set error = 0, is_sent = 1")
+    db.commit()
+    assert inbox.sent_ok("07700900123", now) is True
+
+
+def test_no_access_to_messages_just_means_buddy_cannot_tell(tmp_path):
+    from buddy.inbox import Inbox
+    inbox = Inbox(family(tmp_path), tmp_path / "nothing-here" / "chat.db")
+    assert inbox.new_messages() == [] and inbox.sent_ok("07700900123", 0) is None and not inbox.ok
+
+
+def test_sent_and_calling_play_their_sounds(settings, apis, claude, tmp_path):
+    ran = Ran()
+    brain = brain_with(settings, apis, claude, tmp_path, ran)
+    conv = Conversation()
+    claude.script = [claude_message(claude_tool("contact_someone", {"how": "text", "who": "dad", "message": "hi"}))]
+    run(brain.handle("text dad hi", conv))
+    r = run(brain.handle("yes", conv))
+    assert r.actions == [{"type": "sound", "name": "message_sent"},
+                         {"type": "sent_text", "name": "Dad", "phone": "07700900123"}]
+    run(brain.handle("call dad", conv))
+    assert run(brain.handle("yes", conv)).actions == [{"type": "sound", "name": "calling"}]
+
+
+def test_your_own_sounds_come_from_the_data_folder_and_fit_the_speaker(settings):
+    from buddy.hub import BYTES_PER_S, user_sound
+    d = settings.data_dir / "sounds"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "message_sent.pcm").write_bytes(b"\x01\x00" * 16000 * 4)  # 4 seconds: too long for the desk unit
+    assert len(user_sound(settings.data_dir, "message_sent")) == int(1.5 * BYTES_PER_S)
+    assert user_sound(settings.data_dir, "no_such_sound") == b""

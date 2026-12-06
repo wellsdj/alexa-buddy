@@ -42,6 +42,7 @@ from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
 from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
 from .contacts import ContactBook
+from .inbox import Inbox
 from .listening import ContextJudge, looks_like_answer
 from .messaging import Messenger
 from .memory import MemoryManager, MemoryStore
@@ -67,6 +68,7 @@ AS_I_WAS_SAYING = ["Sorry about that! As I was saying,", "Oh sorry, where was I?
 YOU_WERE_SAYING = ["Oh sorry, you were saying?", "Sorry about that! What were you saying?", "Sorry! Go on, you were saying?"]
 QUIET_INTENTS = ("off", "stop", "empty", "snooze", "error", "llm_error", "repeat", "carry_on", "more_memory")
 STILL_WORKING_AFTER_S = 1.0
+ASK_IF_FOR_ME_WITHIN_S = 90  # two "not for me" lines this close together: ask rather than ignore again
 STILL_WORKING = ["One sec.", "Hmm, one sec.", "Just a sec."]
 _ASKING = re.compile(r"\?\s*$|^\W*(who|what|when|where|which|why|how|is|are|was|were|does|do|did)\b", re.I)
 _TELLING = re.compile(r"^\W*(can you|could you|will you|would you|please|set|play|turn|put|make|add|remind|tell|"
@@ -94,6 +96,17 @@ _SOUNDS = Path(__file__).resolve().parent.parent / "sounds"
 def _sound(name: str) -> bytes:
     f = _SOUNDS / f"{name}.pcm"
     return f.read_bytes() if f.exists() else b""
+
+
+def user_sound(data_dir, name: str) -> bytes:
+    """A sound the user chose (data/sounds/<name>.pcm: 16 kHz mono). Kept under 1.5 s: that's all the desk unit's
+    speaker buffer holds at once (firmware/LIMITS.md), and these are sent in one go like the wake noise."""
+    from pathlib import Path
+    f = Path(data_dir) / "sounds" / f"{name}.pcm"
+    try:
+        return f.read_bytes()[: int(1.5 * BYTES_PER_S)] if f.exists() else _sound(name)
+    except OSError:
+        return b""
 
 
 STARTUP_SOUND = _sound("startup")  # the desk unit has just been switched on
@@ -1030,6 +1043,8 @@ class Hub:
         self.brain = Brain(settings, self.llm, self.alarms, self.memory, self.memory_mgr, self.weather)
         self.brain.contacts = self.contacts
         self.brain.messenger = Messenger(settings)
+        self.inbox = Inbox(self.contacts)
+        self.asked_for_me_at = 0.0
         self.spotify = Spotify(settings)
         self.brain.spotify = self.spotify
         self.music = MusicPlayer(settings, self)  # Spotify through Buddy's own speaker
@@ -1107,6 +1122,7 @@ class Hub:
         self.tasks.append(asyncio.create_task(self._morning_loop()))
         self.tasks.append(asyncio.create_task(self._scheduler()))
         self.tasks.append(asyncio.create_task(self._housekeeping()))
+        self.tasks.append(asyncio.create_task(self._inbox_loop()))
         if hasattr(self.stt, "warm"):
             asyncio.create_task(asyncio.to_thread(self.stt.warm))
         asyncio.create_task(asyncio.to_thread(self.voiceid.warm))
@@ -1828,6 +1844,49 @@ class Hub:
         await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": line})
         await s.speak(line, then_listen=True)
 
+    async def play_user_sound(self, s: Session, name: str) -> None:
+        pcm = user_sound(self.settings.data_dir, name)
+        if pcm and self.settings["sound_effects"]:
+            await s.play_sound(pcm)
+            await asyncio.sleep(len(pcm) / BYTES_PER_S)  # let it finish before Buddy speaks
+
+    async def _check_sent(self, s: Session, name: str, phone: str, since: float) -> None:
+        """A few seconds after a text: if Messages marked it failed, say so (Dec 2026)."""
+        for wait in (6, 10, 20):
+            await asyncio.sleep(wait)
+            ok = await asyncio.to_thread(self.inbox.sent_ok, phone, since)
+            if ok is False:
+                await self.announce(s, f"That message to {name} didn't go through. Messages couldn't deliver it.")
+                return
+            if ok:
+                return
+
+    async def _inbox_loop(self) -> None:
+        """Texts coming in from people in Contacts: the message sound, then who it's from."""
+        while True:
+            try:
+                await asyncio.sleep(5)
+                if not self.contacts.list():
+                    continue
+                new = await asyncio.to_thread(self.inbox.new_messages)
+                targets = self.devices() or list(self.sessions.values())
+                for m in new[-3:]:
+                    c = m["contact"]
+                    log.info("text in from %s", c.name)
+                    for s in targets[:1]:
+                        if s.state not in ("idle",) or s.ringing:
+                            self.brain.add_missed(f"a text from {c.name}")
+                            continue
+                        await self.play_user_sound(s, "message_received")
+                        await self.announce(s, f"You've got a message from {c.name}.", note=(
+                            f'(A text from {c.name} just arrived on the Mac: "{m["text"][:400]}". I only said who '
+                            "it's from. If they ask what it says, read it out.)" if m["text"] else
+                            f"(A text from {c.name} just arrived; I can't see what it says, it's in Messages.)"))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - never let this loop die
+                log.exception("inbox loop")
+
     async def announce(self, s: Session, text: str, note: str = "") -> None:
         """Speak something that isn't a reply to what was just said, and show it in the chat. It goes in the
         conversation too, so "what were you saying?" afterwards gets it again, not "I wasn't saying anything"."""
@@ -1911,7 +1970,21 @@ class Hub:
                 verdict = None
             if verdict is False:
                 self._undo_turn(text, reply)
-                self.brain.overhear(intents.strip_wake(text).strip() or text)
+                said = intents.strip_wake(text).strip() or text
+                again = any(time.time() - t < ASK_IF_FOR_ME_WITHIN_S for t, _ in self.brain.overheard)
+                self.brain.overhear(said)
+                if again and time.time() - self.asked_for_me_at > 180:
+                    # Twice running it decided "not for me": it may be wrong, so ask (Dec 2026: "Hey buddy, you're
+                    # gonna call me in a minute, okay?" was ignored three times over). Yes = answer what they said.
+                    self.asked_for_me_at = time.time()
+                    self.conv.pending = {"intent": "for_me", "text": said}
+                    self.record("heard", session=s.id, heard=text, for_buddy=None, how="asked if it was for me",
+                                stt_ms=stt_ms)
+                    ask = random.choice(["Sorry, are you talking to me?", "Oh, are you talking to me?"])
+                    await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id,
+                                             "role": "assistant", "text": ask, "intent": "for_me"})
+                    await s.speak(ask, then_listen=True)
+                    return
                 self.record("heard", session=s.id, heard=text, for_buddy=False, how="checked alongside the answer",
                             stt_ms=stt_ms)
                 await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
@@ -2262,6 +2335,10 @@ class Hub:
             self.set_awake(False)
         elif kind == "volume":
             await self.broadcast({"type": "volume", "level": act["level"]})
+        elif kind == "sound":  # e.g. the "message sent" sound, played before Buddy says so
+            await self.play_user_sound(s, act.get("name", ""))
+        elif kind == "sent_text":  # check in a moment that Messages really sent it
+            self._soon(self._check_sent(s, act.get("name", ""), act.get("phone", ""), time.time()))
         elif kind == "stop":
             if s.state == "speaking":
                 await s.stop_speaking()

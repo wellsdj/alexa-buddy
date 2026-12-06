@@ -257,3 +257,25 @@ def test_the_little_word_fits_what_was_said():
     from buddy.hub import heard_you
     assert heard_you("Why is the sky blue?").startswith(("Hmm", "Let me think"))
     assert heard_you("Hey buddy, can you check the tennis courts").startswith(("Okay", "Sure"))
+
+
+@pytest.mark.real_for_buddy_check
+def test_ignored_twice_running_it_asks_and_a_yes_gets_the_answer(settings, apis, claude):
+    """Dec 2026: "I'm going to call you in a minute, remember?" was ignored three times. The second time in a row
+    Buddy now asks "are you talking to me?", and a yes answers what was said."""
+    from buddy.brain import Conversation
+    from tests.fakes import claude_message, claude_text
+    from tests.test_llm_brain import make_brain, run
+    hub, s, ws, spoken = setup(settings, "Hey buddy, you're gonna call me in a minute, okay? Remember?")
+    hub.judge.llm = FakeLLM(['{"for_buddy": false}'])
+    hub.brain.overhear("amazing. I'm going to call you in a minute, remember?")
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5))
+    assert len(spoken) == 1 and "talking to me" in spoken[0]
+    assert hub.conv.pending == {"intent": "for_me", "text": "you're gonna call me in a minute, okay? Remember?"}
+    brain = make_brain(settings, apis, claude)
+    conv = Conversation(pending=dict(hub.conv.pending))
+    claude.script = [claude_message(claude_text("Got it, I'll call you in a minute."))]
+    assert run(brain.handle("Yes.", conv)).text == "Got it, I'll call you in a minute."
+    assert "gonna call me in a minute" in str(claude.requests[0]["messages"][-1])
+    conv = Conversation(pending=dict(hub.conv.pending))
+    assert run(brain.handle("No.", conv)).intent == "for_me" and len(claude.requests) == 1

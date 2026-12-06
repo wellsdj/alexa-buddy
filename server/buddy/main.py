@@ -733,7 +733,8 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         from dataclasses import asdict
         return {"contacts": [asdict(c) for c in hub.contacts.list()],
                 "email_address": settings["email_address"],
-                "gmail_password_set": bool(settings.secret("GMAIL_APP_PASSWORD"))}
+                "gmail_password_set": bool(settings.secret("GMAIL_APP_PASSWORD")),
+                "messages_readable": hub.inbox.ok}
 
     @app.post("/api/contacts")
     async def save_contact(body: dict):
