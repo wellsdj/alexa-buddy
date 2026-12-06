@@ -34,6 +34,14 @@ def claude():
 
 
 @pytest.fixture(autouse=True)
+def no_one_sec_from_a_slow_test_machine(monkeypatch):
+    """Buddy says "one sec" when an answer takes over a second. A busy test run can be that slow by accident, so
+    tests wait far longer unless they set it themselves."""
+    from buddy import hub
+    monkeypatch.setattr(hub, "STILL_WORKING_AFTER_S", 30.0)
+
+
+@pytest.fixture(autouse=True)
 def no_real_for_buddy_check(monkeypatch, request):
     """The "was that said to Buddy?" check asks Claude. Tests mustn't reach the internet, so it answers "can't tell"
     (the rules decide) unless a test is marked real_for_buddy_check and gives the judge a fake Claude."""

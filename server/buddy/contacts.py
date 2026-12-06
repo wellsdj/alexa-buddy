@@ -153,14 +153,21 @@ class ContactBook:
             return False
 
     # ---------- finding someone ----------
-    def match(self, who: str) -> list[Contact]:
-        """Contacts that "who" plainly means, by rules: name, how you know them, or a family word for it."""
+    def match(self, who: str, strict: bool = False) -> list[Contact]:
+        """Contacts that "who" plainly means, by rules: name, how you know them, or a family word for it.
+        strict: every word said must belong to the contact ("my dad", not "my dad I'm on")."""
         said = [w for w in _words(FILLER.sub(" ", who or ""))]
         if not said:
             return []
+        named = [c for c in self.items if c.name.lower() == " ".join(said)]
+        if named:
+            return named  # said exactly as saved ("Mummy"): that one, not also "Mum" by the family rule
         out = []
         for c in self.items:
             mine = _words(c.name) + _words(c.relation)
+            if strict and not all(w in mine or (_family(w) is not None and _family(w) in {_family(x) for x in mine})
+                                  for w in said):
+                continue
             if " ".join(said) in (c.name.lower(), c.relation.lower(), re.sub(r"^my ", "", c.relation.lower())):
                 out.append(c)
                 continue

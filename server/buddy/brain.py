@@ -112,6 +112,12 @@ CALL_REQUEST = re.compile(r"^(?:(?:um+|uh+|er+|okay|ok|so|now|right|and|thanks?|
                           r"can you|could you|will you|would you)[,.!]?\s+)*(?:call|ring|phone)\s+(?:up\s+)?"
                           r"(.{2,40}?)(?:\s+(?:for me|please|now|up))*[.?!]*$", re.I)
 
+# "text Nokia hello", "message my dad I'm on my way": who, then what, with no need for Claude.
+TEXT_REQUEST = re.compile(r"^(?:(?:um+|uh+|er+|okay|ok|so|now|right|and|thanks?|thank you|hey buddy|buddy|please|"
+                          r"can you|could you|will you|would you)[,.!]?\s+)*(?:send (?:a )?(?:text|message) to|"
+                          r"text|message)\s+(.+)$", re.I)
+TEXT_JOIN = re.compile(r"^(?:saying|to say|that says|that|and say|say|:|,)\s+", re.I)
+
 OVERHEARD_KEEP_S = 10 * 60  # lines heard for someone else, kept so Buddy knows another person's there
 
 THINK_OFFER = "That's a meaty one. It'll take a few more seconds, but want me to have a proper think about it?"
@@ -270,7 +276,8 @@ TOOLS = [
             "in_seconds": {"type": "integer"}}, "required": ["text"]}}},
     {"type": "function", "function": {
         "name": "contact_someone", "description": "Email, text or phone one of the user's contacts, or text a group "
-        "chat. Nothing goes yet: Buddy reads it back and only sends when they say yes. The message is the user's "
+        "chat. Call it straight away, without asking 'shall I send it?' yourself: the tool reads the message back "
+        "and asks, and only sends when they say yes. The message is the user's "
         "own words (fix only plain mishearings, and turn 'tell him I'm late' into 'I'm running late'). If they "
         "haven't said who, or what to say, ask first (name the contacts you have).",
         "parameters": {"type": "object", "properties": {
@@ -690,6 +697,8 @@ class Brain:
                 reply = await self._llm(text, conv, ctx, note=reply.text)
         if reply is None:
             reply = await self._call_quick(text, conv, ctx)
+        if reply is None:
+            reply = await self._text_quick(text, conv, ctx)
         if reply is None:
             reply = await self._llm(text, conv, ctx)
             if (reply.text and SEND_CLAIM.search(reply.text) and "contact_someone" not in ctx.get("tools", [])
@@ -1215,6 +1224,28 @@ class Brain:
                     + (" (you could email them)" if c.email else "") + ". They can add it in Buddy's settings."), "", []
         conv.pending = {"intent": "send", "how": "text", "id": c.id, "message": message}
         return "ok: read back, waiting for yes", f'Here\'s the message to {c.name}: "{message}". Send it?', []
+
+    async def _text_quick(self, text: str, conv: Conversation, ctx: dict) -> Reply | None:
+        """ "Text Nokia hello": the longest run of words after "text" that is one saved contact is who; the rest is
+        the message, word for word. One read-back, then it's sent on a yes (Dec 2026: Claude asked "shall I send
+        it?" itself and then the read-back asked again)."""
+        m = TEXT_REQUEST.match(text.strip())
+        book = getattr(self, "contacts", None)
+        if not m or book is None:
+            return None
+        words = m.group(1).split()
+        for n in range(min(4, len(words) - 1), 0, -1):
+            who = " ".join(words[:n]).strip(",.:")
+            if len(book.match(who, strict=True)) != 1:
+                continue
+            message = TEXT_JOIN.sub("", " ".join(words[n:])).strip()
+            if len(message) < 2:
+                return None
+            message = message[0].upper() + message[1:]
+            _, confirm, _ = await self._contact({"how": "text", "who": who, "message": message}, conv)
+            ctx.setdefault("tools", []).append("contact_someone")
+            return Reply(confirm, intent="send", follow_up=True) if confirm else None
+        return None
 
     async def _call_quick(self, text: str, conv: Conversation, ctx: dict) -> Reply | None:
         """ "Call Nokia" for a saved contact: asked and answered without Claude."""

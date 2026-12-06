@@ -1863,9 +1863,13 @@ class Hub:
 
     async def _inbox_loop(self) -> None:
         """Texts coming in from people in Contacts: the message sound, then who it's from."""
+        synced = 0.0
         while True:
             try:
                 await asyncio.sleep(5)
+                if time.time() - synced > 600:  # the people in the Messages sidebar, kept up to date
+                    synced = time.time()
+                    await asyncio.to_thread(self.inbox.sync_people)
                 if not self.contacts.list():
                     continue
                 new = await asyncio.to_thread(self.inbox.new_messages)

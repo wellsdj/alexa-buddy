@@ -69,11 +69,10 @@ def test_text_dad_is_read_back_and_sent_only_after_yes(settings, apis, claude, t
                                                                     "message": "I'm on my way home"}))]
     r = run(brain.handle("text my father I'm on my way home", conv))
     assert r.text == 'Here\'s the message to Dad: "I\'m on my way home". Send it?'
-    assert ran.calls == [] and len(claude.requests) == 1  # nothing sent yet, and no second round trip
+    assert ran.calls == [] and claude.requests == []  # nothing sent yet, and Claude wasn't even needed
     r = run(brain.handle("yes", conv))
     assert r.text == "Sent to Dad."
-    [args] = ran.calls
-    assert args[0] == "osascript" and args[-3:] == ["I'm on my way home", "07700900123", "imessage"]  # passed, never pasted in
+    assert ran.calls[0] == ["open", "sms:07700900123&body=I%27m%20on%20my%20way%20home"]
 
 
 def test_no_or_a_change_means_nothing_is_sent(settings, apis, claude, tmp_path):
@@ -84,8 +83,8 @@ def test_no_or_a_change_means_nothing_is_sent(settings, apis, claude, tmp_path):
     claude.script = [ask]
     run(brain.handle("text Emma see you soon", conv))
     assert run(brain.handle("no, don't", conv)).text == "Okay, I haven't sent it."
-    claude.script = [ask, claude_message(claude_tool("contact_someone", {"how": "text", "who": "emma",
-                                                                         "message": "see you soon, love you"}))]
+    claude.script = [claude_message(claude_tool("contact_someone", {"how": "text", "who": "emma",
+                                                                    "message": "see you soon, love you"}))]
     run(brain.handle("text Emma see you soon", conv))
     r = run(brain.handle("yes but add love you at the end", conv))
     assert "love you" in r.text and r.text.endswith("Send it?")
@@ -140,56 +139,33 @@ def test_saying_it_called_without_calling_is_caught(settings, apis, claude, tmp_
     assert "nothing was called or sent" in str(claude.requests[1]["system"])
 
 
-def test_a_phone_that_is_not_an_iphone_gets_a_normal_text(settings, apis, claude, tmp_path):
-    """Dec 2026: a text to a Nokia went as an iMessage, which Messages took and never delivered."""
+def test_a_text_opens_an_ordinary_message_and_presses_return(settings, apis, claude, tmp_path):
+    """Dec 2026: scripting Messages sent a Nokia an iMessage it could never get, then hung on a newer macOS. Now
+    a new message is opened the normal way (Messages picks blue or green itself) and Return is pressed."""
     ran = Ran()
     brain = brain_with(settings, apis, claude, tmp_path, ran)
-    brain.contacts.upsert({"name": "Nokia", "phone": "07900900999", "sms": True})
+    brain.contacts.upsert({"name": "Nokia", "phone": "07900900999"})
     conv = Conversation()
-    claude.script = [claude_message(claude_tool("contact_someone", {"how": "text", "who": "nokia", "message": "hi"}))]
-    run(brain.handle("text nokia hi", conv))
-    run(brain.handle("yes", conv))
-    assert ran.calls[0][-3:] == ["hi", "07900900999", "sms"]
+    claude.script = [claude_message(claude_tool("contact_someone", {"how": "text", "who": "nokia",
+                                                                    "message": "Hello? It's me & you"}))]
+    run(brain.handle("let nokia know hello it's me and you", conv))
+    assert run(brain.handle("yes", conv)).text == "Sent to Nokia."
+    assert ran.calls[0] == ["open", "sms:07900900999&body=Hello%3F%20It%27s%20me%20%26%20you"]
+    assert ran.calls[1][0] == "osascript" and 'frontmost of process "Messages"' in ran.calls[1][2]
+    assert 'tell application "Messages"' not in ran.calls[1][2]  # Messages itself is never scripted for this
 
 
-def test_email_needs_setting_up_first_and_says_how(settings, apis, claude, tmp_path):
-    brain = brain_with(settings, apis, claude, tmp_path)
-    claude.script = [claude_message(claude_tool("contact_someone", {"how": "email", "who": "mum", "message": "hi"})),
-                     claude_message(claude_text("I need your Gmail address first."))]
-    run(brain.handle("email mum hi", Conversation()))
-    result = claude.requests[1]["messages"][-1]["content"][0]["content"]
-    assert "email isn't set up" in result and "Gmail" in result
-
-
-def test_email_sends_from_gmail_after_yes(settings, apis, claude, tmp_path):
-    sent = []
-
-    class FakeSMTP:
-        def __init__(self, host, port, timeout=0):
-            sent.append((host, port))
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def login(self, user, pw):
-            sent.append(("login", user, pw))
-
-        def send_message(self, msg):
-            sent.append(("to", msg["To"], msg["Subject"], msg.get_content().strip()))
-    settings.update({"email_address": "me@gmail.com"})
-    settings.set_secret("GMAIL_APP_PASSWORD", "abcd efgh ijkl mnop")
-    brain = brain_with(settings, apis, claude, tmp_path)
-    brain.messenger = Messenger(settings, run=Ran(), smtp=FakeSMTP)
+def test_if_return_cannot_be_pressed_buddy_says_the_message_is_waiting(settings, apis, claude, tmp_path):
+    class Stuck(Ran):
+        def __call__(self, args, **kw):
+            self.calls.append(args)
+            return types.SimpleNamespace(returncode=0, stderr="", stdout="not pressed\n")
+    brain = brain_with(settings, apis, claude, tmp_path, Stuck())
     conv = Conversation()
-    claude.script = [claude_message(claude_tool("contact_someone", {
-        "how": "email", "who": "mum", "message": "Can you pick me up at 5?", "subject": "Pick up"}))]
-    assert "Shall I send it?" in run(brain.handle("email mum can you pick me up at 5", conv)).text
-    assert run(brain.handle("yes please", conv)).text == "Sent the email to Mum."
-    assert ("login", "me@gmail.com", "abcdefghijklmnop") in sent
-    assert ("to", "mum@example.com", "Pick up", "Can you pick me up at 5?") in sent
+    claude.script = [claude_message(claude_tool("contact_someone", {"how": "text", "who": "dad", "message": "hi"}))]
+    run(brain.handle("text dad hi", conv))
+    r = run(brain.handle("yes", conv))
+    assert "Press Return there" in r.text and r.actions == []  # no "sent" sound: it hasn't gone
 
 
 def test_the_prompt_lists_who_without_numbers(settings, apis, claude, tmp_path):
@@ -226,16 +202,6 @@ def test_contacts_page_api(settings, apis):
         assert client.delete(f"/api/contacts/{cid}").json()["contacts"] == []
         r = client.post("/api/secrets", json={"name": "GMAIL_APP_PASSWORD", "value": "abcd"})
         assert r.json()["keys"]["GMAIL_APP_PASSWORD"]["set"]
-
-
-def test_the_messages_scripts_avoid_words_messages_reserves():
-    """Dec 2026: "Messages wouldn't send that": the script had a variable called kind, a word Messages owns, so it
-    stopped with "Can't set kind" before sending anything."""
-    import re
-    from buddy.messaging import GROUP_SCRIPT, TEXT_SCRIPT
-    for script in (TEXT_SCRIPT, GROUP_SCRIPT):
-        names = set(re.findall(r"^\s*set (\w+) to", script, re.M))
-        assert names <= {"theText", "theTarget", "sendAs", "theService"}, names
 
 
 # ---------- sounds, texts coming in, and texts that didn't go (Dec 2026) ----------
@@ -308,3 +274,53 @@ def test_your_own_sounds_come_from_the_data_folder_and_fit_the_speaker(settings)
     (d / "message_sent.pcm").write_bytes(b"\x01\x00" * 16000 * 4)  # 4 seconds: too long for the desk unit
     assert len(user_sound(settings.data_dir, "message_sent")) == int(1.5 * BYTES_PER_S)
     assert user_sound(settings.data_dir, "no_such_sound") == b""
+
+
+def test_text_nokia_hello_needs_no_claude_and_asks_only_once(settings, apis, claude, tmp_path):
+    """Dec 2026: "I'll text Nokia Hello for you. Shall I send it?" / yes / "Here's the message... Send it?" / yes.
+    One read-back is enough."""
+    ran = Ran()
+    brain = brain_with(settings, apis, claude, tmp_path, ran)
+    brain.contacts.upsert({"name": "Nokia", "relation": "my nokia phone for testing", "phone": "07900900999"})
+    conv = Conversation()
+    r = run(brain.handle("Hey buddy, can you text Nokia saying hello there", conv))
+    assert r.text == 'Here\'s the message to Nokia: "Hello there". Send it?' and claude.requests == []
+    assert run(brain.handle("Yes.", conv)).text == "Sent to Nokia."
+    assert ran.calls[0][1].startswith("sms:07900900999&body=Hello%20there")
+    conv = Conversation()
+    r = run(brain.handle("message my dad I'm on my way home", conv))
+    assert r.text == 'Here\'s the message to Dad: "I\'m on my way home". Send it?'
+
+
+def test_people_from_the_messages_sidebar_become_contacts(tmp_path):
+    """Dec 2026: "contact anyone on the left side bar": with Full Disk Access, the people you've been texting
+    (named from the Mac's Contacts) are added by themselves; what you typed in is never overwritten."""
+    import sqlite3
+    from buddy.inbox import Inbox
+    db = fake_messages_db(tmp_path / "chat.db")
+    db.execute("create table chat (ROWID integer primary key, chat_identifier text, display_name text, style integer)")
+    db.execute("create table chat_handle_join (chat_id integer, handle_id integer)")
+    db.execute("create table chat_message_join (chat_id integer, message_id integer, message_date integer)")
+    db.execute("insert into handle values (3, '+447111222333')")
+    db.execute("insert into chat values (1, '+447700900123', '', 45)")
+    db.execute("insert into chat values (2, '+447111222333', '', 45)")
+    db.execute("insert into chat values (3, '+447999999999', '', 45)")  # no name in Contacts: left out
+    db.executemany("insert into chat_handle_join values (?, ?)", [(1, 1), (2, 3), (3, 2)])
+    db.executemany("insert into chat_message_join values (?, ?, ?)", [(1, 1, 10), (2, 2, 30), (3, 3, 20)])
+    db.commit()
+    ab = tmp_path / "AddressBook" / "Sources" / "X"
+    ab.mkdir(parents=True)
+    a = sqlite3.connect(ab / "AddressBook-v22.abcddb")
+    a.execute("create table ZABCDRECORD (Z_PK integer primary key, ZFIRSTNAME text, ZLASTNAME text, ZNICKNAME text,"
+              " ZORGANIZATION text)")
+    a.execute("create table ZABCDPHONENUMBER (ZOWNER integer, ZFULLNUMBER text)")
+    a.execute("insert into ZABCDRECORD values (1, 'Mummy', NULL, NULL, NULL)")
+    a.execute("insert into ZABCDRECORD values (2, 'Daddy', NULL, NULL, NULL)")
+    a.execute("insert into ZABCDPHONENUMBER values (1, '07111 222333')")
+    a.execute("insert into ZABCDPHONENUMBER values (2, '07700 900123')")
+    a.commit()
+    book = family(tmp_path)  # already has Dad on 07700900123, typed in by hand
+    inbox = Inbox(book, tmp_path / "chat.db", tmp_path / "AddressBook")
+    assert inbox.sync_people() == ["Mummy"]  # Daddy's number is already Dad's; the stranger has no name
+    assert [c.name for c in book.match("mummy")] == ["Mummy"] and book.match("mummy")[0].phone == "+447111222333"
+    assert inbox.sync_people() == []

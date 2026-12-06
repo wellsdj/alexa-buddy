@@ -18,25 +18,26 @@ from email.message import EmailMessage
 
 log = logging.getLogger("buddy.messaging")
 
-TEXT_SCRIPT = """on run argv
-  set theText to item 1 of argv
-  set theTarget to item 2 of argv
-  set sendAs to item 3 of argv
-  tell application "Messages"
-    if sendAs is "sms" then
-      set theService to 1st account whose service type = SMS
-      send theText to participant theTarget of theService
-    else
-      try
-        set theService to 1st account whose service type = iMessage
-        send theText to participant theTarget of theService
-      on error
-        set theService to 1st account whose service type = SMS
-        send theText to participant theTarget of theService
-      end try
-    end if
-  end tell
-end run"""
+# Texts to one person don't script Messages at all (Dec 2026: on a newer macOS, asking Messages for its accounts
+# never answered, and forcing iMessage sent a text a Nokia could never receive). Buddy opens a new message the
+# ordinary way (an sms: link, already addressed and typed), Messages picks iMessage or a normal text itself, and
+# Buddy presses Return. Return is only pressed if Messages really is the app in front.
+PRESS_RETURN_SCRIPT = """tell application "System Events"
+  repeat 20 times
+    try
+      if frontmost of process "Messages" then
+        delay 0.8
+        if frontmost of process "Messages" then
+          keystroke return
+          return "pressed"
+        end if
+      end if
+    end try
+    delay 0.3
+  end repeat
+end tell
+return "not pressed"
+"""
 
 # After "open tel:..." FaceTime shows a small "Call" button: press it, so the phone really rings.
 PRESS_CALL_SCRIPT = """tell application "System Events"
@@ -106,28 +107,43 @@ class Messenger:
 
     # ---------- texts ----------
     async def text(self, target: str, body: str, group: bool = False, sms: bool = False) -> None:
-        """target: a phone number, or a group chat's name in Messages. sms: not an iPhone, so a normal text
-        (Dec 2026: a text to a Nokia went off as an iMessage, which Messages accepted and never delivered)."""
-        args = ["osascript", "-e", GROUP_SCRIPT, body, target] if group else [
-            "osascript", "-e", TEXT_SCRIPT, body, target, "sms" if sms else "imessage"]
+        """target: a phone number (or an iMessage email), or a group chat's name in Messages."""
+        if group:
+            await self._group_text(target, body)
+            return
+        from urllib.parse import quote
         try:
-            r = await asyncio.to_thread(self._run, args, capture_output=True, text=True, timeout=30)
+            r = await asyncio.to_thread(self._run, ["open", f"sms:{target}&body={quote(body, safe='')}"],
+                                        capture_output=True, text=True, timeout=15)
+            if r.returncode != 0:
+                raise RuntimeError((r.stderr or "").strip())
+            p = await asyncio.to_thread(self._run, ["osascript", "-e", PRESS_RETURN_SCRIPT], capture_output=True,
+                                        text=True, timeout=25)
         except Exception as e:  # noqa: BLE001
-            log.warning("text failed: %s", e)
+            log.warning("text failed: %s", str(e)[:200])
             raise SendError("The message didn't go: I couldn't open Messages on the Mac.")
+        if p.returncode != 0 or (p.stdout or "").strip() != "pressed":
+            log.warning("text ready but not sent: %s %s", (p.stdout or "").strip(), (p.stderr or "").strip()[:200])
+            raise SendError("I've put the message ready in Messages on the Mac, but I couldn't press send. Press "
+                            "Return there. To let me do it next time: System Settings, Privacy and Security, "
+                            "Accessibility, and switch on Python, or Terminal.")
+        log.info("text sent through Messages")
+
+    async def _group_text(self, target: str, body: str) -> None:
+        try:
+            r = await asyncio.to_thread(self._run, ["osascript", "-e", GROUP_SCRIPT, body, target],
+                                        capture_output=True, text=True, timeout=30)
+        except Exception as e:  # noqa: BLE001
+            log.warning("group text failed: %s", str(e)[:200])
+            raise SendError("The message didn't go: Messages on the Mac didn't answer. Quit Messages, open it "
+                            "again, and ask me once more.")
         if r.returncode != 0:
             err = (r.stderr or "").strip()
-            log.warning("text failed: %s", err)
+            log.warning("group text failed: %s", err)
             if "-1743" in err or "Not authorized" in err:
                 raise SendError("The Mac hasn't let me use Messages yet. On the Mac, go to System Settings, Privacy "
                                 "and Security, Automation, and allow Messages for Buddy, then ask again.")
-            if group:
-                raise SendError(f"I couldn't find a group chat called {target} in Messages. Check its name there.")
-            if sms or "SMS" in err:
-                raise SendError("The Mac can't send normal texts yet. On your iPhone, open Settings, Messages, Text "
-                                "Message Forwarding, and switch on this Mac. Then ask me again.")
-            raise SendError("Messages wouldn't send that. Check Messages is signed in on the Mac.")
-        log.info("text handed to Messages (%s)", "group" if group else "sms" if sms else "imessage")
+            raise SendError(f"I couldn't find a group chat called {target} in Messages. Check its name there.")
 
     # ---------- calls ----------
     async def call(self, phone: str) -> bool:
