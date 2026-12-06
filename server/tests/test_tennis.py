@@ -40,20 +40,38 @@ def test_favourite_courts_come_first_and_the_whole_time_must_be_free():
     want = tennis.Want(day="2026-12-05", start="14:00", end="15:30", book=True)
     said, best = tennis.summarise(courts, want, [4, 5, 6], TODAY)
     assert best.name == "Court 6"  # a favourite with the whole time free, before court 1
-    assert said.startswith("Court 6 is free today from 2 till half 3.")
+    assert said == "Court 6 is free today from 2 till half 3, and so is court 1."
     assert "Court 5" not in said
 
 
 def test_nothing_free_for_the_time_offers_the_nearest():
     courts = tennis.group(_slots(("Court 4", "16:00", "17:00"), ("Court 4", "17:00", "18:00")))
     said, best = tennis.summarise(courts, tennis.Want(day="2026-12-06", start="14:00", end="15:00"), [4, 5, 6], TODAY)
-    assert best is None and "Nothing's free for 2 till 3 tomorrow" in said and "Court 4 from 4 till 6" in said
+    assert best is None and "Nothing's free for 2 till 3 tomorrow" in said and "Court 4 is free from about 4 till 6" in said
 
 
 def test_any_time_lists_favourites_first():
     courts = tennis.group(_slots(("Court 2", "10:00", "11:00"), ("Court 5", "18:00", "19:00")))
     said, _ = tennis.summarise(courts, tennis.Want(day="2026-12-05"), [4, 5, 6], TODAY)
-    assert said.index("Court 5") < said.index("Court 2")
+    assert "court 5" in said and "court 2" in said
+
+
+def test_any_time_is_short_and_general_then_asks_when():
+    """Heard, not read: "in the afternoon, courts 5, 1 and 2", not every court with every slot (Dec 2026)."""
+    rows = [(f"Court {n}", f"{h}:00", f"{h + 1}:00") for n in range(1, 7) for h in range(9, 21)]
+    courts = tennis.group(_slots(*rows))
+    said, _ = tennis.summarise(courts, tennis.Want(day="2026-12-05"), [5], TODAY)
+    assert "in the afternoon, courts 5, 1 and 2" in said
+    assert said.endswith("What time are you thinking of playing?")
+    assert ":" not in said.split("free:")[1] and "till" not in said  # no times read out, slot by slot
+    assert len(said.split()) < 40
+
+
+def test_a_time_names_the_other_free_courts_briefly():
+    courts = tennis.group(_slots(("Court 1", "14:00", "15:00"), ("Court 2", "14:00", "15:00"),
+                                 ("Court 3", "14:00", "15:00")))
+    said, best = tennis.summarise(courts, tennis.Want(day="2026-12-05", start="14:00"), [], TODAY)
+    assert said == "Court 1 is free today from 2 till 3, and so are courts 2 and 3."
 
 
 def test_an_account_called_lta_is_the_tennis_login(tmp_path):
@@ -183,11 +201,11 @@ def run_tennis(tmp_path, want, free, saved_password="secret", script=None, answe
 
 
 def test_checks_courts_signing_in_by_itself_with_no_claude(tmp_path):
-    want = tennis.Want(day="2026-12-05", start="14:00", end="15:00")
+    want = tennis.Want(day=date.today().isoformat(), start="14:00", end="15:00")  # "today", whatever day it runs
     job, said, state, _ = run_tennis(tmp_path, want, {2: [14], 5: [14, 15], 6: [16]})
     assert state["logins"] == 1 and job.status == "done"
     assert state["user"] == "test-player"  # the username box (placeholder only) was filled in
-    assert said == ["Court 5 is free today from 2 till 3. Court 2 is free too."]
+    assert said == ["Court 5 is free today from 2 till 3, and so is court 2."]
 
 
 def test_wrong_saved_password_is_said_plainly(tmp_path):

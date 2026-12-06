@@ -201,8 +201,20 @@ def hhmm(minutes: int) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
+def courts_words(names: list[str]) -> str:
+    """["Court 6", "Court 1", "Court 3"] -> "courts 6, 1 and 3" (short, so it's easy to take in by ear)."""
+    nums = [str(court_no(n)) if court_no(n) is not None else n for n in names]
+    if len(nums) == 1:
+        return f"court {nums[0]}"
+    return "courts " + ", ".join(nums[:-1]) + " and " + nums[-1]
+
+
+PARTS = [("in the morning", 0, 12 * 60), ("in the afternoon", 12 * 60, 17 * 60), ("in the evening", 17 * 60, 24 * 60)]
+
+
 def summarise(courts: dict[str, Court], want: Want, favs: list[int], today: Date) -> tuple[str, Court | None]:
-    """What to say, and the best court for what they want (None if nothing fits)."""
+    """What to say, and the best court for what they want (None if nothing fits). Kept short and general: it's
+    heard, not read, so a list of every court and every time is too much to take in."""
     when = day_words(want.day, today)
     if not courts:
         return f"There are no courts free at {CLUB_NAME} {when}.", None
@@ -215,9 +227,9 @@ def summarise(courts: dict[str, Court], want: Want, favs: list[int], today: Date
         if fits:
             best = fits[0]
             others = [c.name for c in fits[1:3]]
-            more = f" {' and '.join(others)} {'is' if len(others) == 1 else 'are'} free too." if others else ""
-            return f"{best.name} is free {when} from {span}.{more}", best
-        # Nothing for the whole time: the nearest free times on the best courts.
+            more = f", and so {'is' if len(others) == 1 else 'are'} {courts_words(others)}" if others else ""
+            return f"{best.name} is free {when} from {span}{more}.", best
+        # Nothing for the whole time: the nearest free time, roughly.
         near = []
         for c in order:
             for a, b in c.free:
@@ -226,15 +238,18 @@ def summarise(courts: dict[str, Court], want: Want, favs: list[int], today: Date
         near.sort(key=lambda x: x[0])
         if not near:
             return f"Nothing's free at {CLUB_NAME} {when} around {say_time(hhmm(s))}.", None
-        bits = [f"{c.name} from {say_span(hhmm(a), hhmm(b))}" for _, c, a, b in near[:2]]
-        return f"Nothing's free for {span} {when}, but there's {' or '.join(bits)}.", None
+        _, c, a, b = near[0]
+        return f"Nothing's free for {span} {when}, but {c.name} is free from about {say_span(hhmm(a), hhmm(b))}.", None
+    # Any time: which courts are free in each part of the day (at least half an hour), not every slot.
     bits = []
-    for c in order[:3]:
-        spans = ", ".join(say_span(hhmm(a), hhmm(b)) for a, b in c.free[:3])
-        bits.append(f"{c.name} {spans}")
-    rest = len(order) - 3
-    tail = f", and {rest} more court{'s' if rest != 1 else ''}" if rest > 0 else ""
-    return f"Free at {CLUB_NAME} {when}: " + "; ".join(bits) + tail + ".", order[0]
+    for part, lo, hi in PARTS:
+        names = [c.name for c in order if any(min(b, hi) - max(a, lo) >= 30 for a, b in c.free)]
+        if names:
+            bits.append(f"{part}, {courts_words(names[:3])}")
+    if not bits:
+        return f"There's hardly anything free at {CLUB_NAME} {when}.", order[0]
+    return (f"{when[0].upper() + when[1:]} at {CLUB_NAME} there's free: " + "; ".join(bits)
+            + ". What time are you thinking of playing?"), order[0]
 
 
 class ClubSpark:
