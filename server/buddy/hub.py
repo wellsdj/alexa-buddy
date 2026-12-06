@@ -263,9 +263,16 @@ class Session:
         await self.hub.broadcast_ui({"type": "event", "kind": "state", "session": self.id,
                                      "role": self.role, "state": state}, exclude=self)
 
+    def evening_quiet(self) -> bool:
+        """After 6pm (until 6am): no "hey buddy" noise and no "didn't hear anything" noise (Dec 2026)."""
+        start, end = int(self.hub.settings["evening_quiet_from"]), int(self.hub.settings["evening_quiet_until"])
+        hour = self.hub.brain.now().hour
+        return start != end and (start <= hour or hour < end if start > end else start <= hour < end)
+
     async def earcon(self, name: str) -> None:
         if name == "nospeech":
-            await self.play_sound(NOTHING_SOUND)  # listened, but you said nothing
+            if not self.evening_quiet():
+                await self.play_sound(NOTHING_SOUND)  # listened, but you said nothing
             return
         # No beeps when Buddy listens, finishes hearing you or can't hear you: the light shows it.
         # Only alarm and reminder chimes still sound.
@@ -277,8 +284,9 @@ class Session:
         await self.play_sound(STARTUP_SOUND)
 
     async def wake_sound(self) -> None:
-        """Buddy is sure it heard "hey buddy"."""
-        await self.play_sound(WAKE_SOUND)
+        """Buddy is sure it heard "hey buddy". Not in the evening: the light is enough then."""
+        if not self.evening_quiet():
+            await self.play_sound(WAKE_SOUND)
 
     async def wake_sound_once(self) -> None:
         """The wake noise, unless it was just made for this same "hey buddy"."""

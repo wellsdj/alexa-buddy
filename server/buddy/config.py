@@ -77,6 +77,10 @@ DEFAULTS: dict[str, Any] = {
     "tennis_courts": "4, 5, 6",  # Pensford courts to pick first, in order (the rest only if these are taken)
     "echo_cancel": True,  # the board takes Buddy's own voice out of the mic (firmware 1.7.0+)
     "sound_effects": True,  # switch-on, "hey buddy" heard, and "didn't hear anything" sounds
+    # In the evening the "hey buddy" noise and the "didn't hear anything" noise are off (the light still shows
+    # Buddy is listening). Hours on the 24-hour clock: from 18 (6pm) until 6 the next morning. Same number = never.
+    "evening_quiet_from": 18,
+    "evening_quiet_until": 6,
     "barge_in": False,  # just talking over Buddy stops it (off: its own voice could do it too; "hey buddy" always works)  # everyday answers: no thinking first, short cached instructions, 1-2 sentences  # connect to Claude and the voice as soon as "hey buddy" is heard  # sound collected before Buddy starts playing a streamed answer  # one line per spoken turn with how long each stage took (data/timings.jsonl)
     "voice_id_on": True,  # notice who is speaking (needs a saved voice on the "Your voice" tab)
     "voice_id_threshold": 0.35,  # how alike a voice must be to count as that person (0-1)

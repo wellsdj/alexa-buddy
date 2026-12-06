@@ -254,3 +254,26 @@ def test_words_that_were_not_for_buddy_make_no_noise(settings):
     played = _count_wake_sounds(s)
     asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5, silent="wake"))
     assert played == [] and not spoken
+
+
+def test_after_six_there_is_no_wake_noise_and_no_didnt_hear_you_noise(settings):
+    """Dec 2026: "no hey buddy wake up sound and no no-answer sound after 6". Other sounds are untouched."""
+    from datetime import datetime
+    hub, s, ws, spoken = setup(settings, "")
+    played = []
+
+    async def play_sound(pcm):
+        played.append(len(pcm))
+    s.play_sound = play_sound
+    settings.update({"evening_quiet_from": 18, "evening_quiet_until": 6})  # the real defaults
+    for hour, quiet in ((17, False), (18, True), (23, True), (2, True), (6, False), (12, False)):
+        hub.brain.now = lambda hour=hour: datetime(2026, 12, 7, hour, 30)
+        played.clear()
+        asyncio.run(s.wake_sound())
+        asyncio.run(s.earcon("nospeech"))
+        assert (played == []) is quiet, hour
+    settings.update({"evening_quiet_from": 0, "evening_quiet_until": 0})  # switched off: sounds all day
+    hub.brain.now = lambda: datetime(2026, 12, 7, 21, 0)
+    played.clear()
+    asyncio.run(s.wake_sound())
+    assert len(played) == 1
