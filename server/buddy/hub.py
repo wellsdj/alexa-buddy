@@ -1017,6 +1017,9 @@ class Hub:
         self.online.logins = self.logins
         self.online.on_busy = lambda on: self._soon(self.broadcast({"type": "working", "on": on}, role="device"))
         self.brain.online = self.online
+        self.brain.on_missed = lambda: self._soon(self.broadcast({"type": "missed", "on": bool(self.brain.missed)},
+                                                                 role="device"))
+        self.brain.refresh_homework = self._refresh_homework
         self.last_scan: list[dict] = []
         self.wifi_current = ""
         self._wifi_wait: asyncio.Future | None = None
@@ -1143,6 +1146,7 @@ class Hub:
         if s.role == "device":
             await s.send_json({"type": "aec", "on": bool(self.settings.get("echo_cancel", True))})
             await s.send_json({"type": "working", "on": self.online.busy})
+            await s.send_json({"type": "missed", "on": bool(self.brain.missed)})
             await self.push_schedule(s)
             if self.should_play_startup(s):
                 await s.play_startup_sound()
@@ -2192,6 +2196,7 @@ class Hub:
             await asyncio.sleep(1.6)  # let the chime finish first
             text = f"Here's your reminder: {a.label}." if a and a.label else "This is your reminder."
             await self.announce(s, text)
+            self._soon(self._watch_heard(f'a reminder to {a.label}' if a and a.label else "a reminder"))
             if busy:
                 self._soon(self._resume_after_alarm(s, s.turns))
         else:
@@ -2342,7 +2347,7 @@ class Hub:
         if a and a.kind == "alarm" and (reason == "timeout" or alarm_id in self.timed_out):
             self.timed_out.discard(alarm_id)
             when = rang_at or datetime.now(ZoneInfo(self.settings["timezone"]))
-            self.brain.missed.append(f"{spoken_time(when)}" + (f" ({a.label})" if a.label else ""))
+            self.brain.add_missed(f"your {spoken_time(when)} alarm" + (f" ({a.label})" if a.label else ""))
             self.record("alarm_missed", session=s.id, id=alarm_id, at=spoken_time(when))
             await self.broadcast_ui({"type": "event", "kind": "ringing", "session": s.id, "id": None})
             return  # no briefing: nobody's there to hear it
@@ -2382,6 +2387,10 @@ class Hub:
                         continue
                     self.ui_fired.add(key)
                     self.fired_cache[a.id] = a
+                    if a.kind == "check":  # a smart reminder: done on the Mac, said only if there's something
+                        self.alarms.fired(a.id, now)
+                        self._soon(self.run_check(a))
+                        continue
                     for ui in [x for x in self.sessions.values() if x.role == "ui"]:
                         await ui.send_json({"type": "alarm_fire", "id": a.id, "kind": a.kind, "label": a.label})
                         if a.kind == "reminder":
@@ -2402,6 +2411,50 @@ class Hub:
     async def _ui_reminder(self, ui: Session, a: Alarm) -> None:
         await asyncio.sleep(1.6)
         await self.announce(ui, f"Here's your reminder: {a.label}." if a.label else "This is your reminder.")
+        if not self.devices():  # (with a desk unit, alarm_fired watches for this one)
+            self._soon(self._watch_heard(f"a reminder to {a.label}" if a.label else "a reminder"))
+
+    HEARD_WITHIN_S = 180  # nobody talks to Buddy this long after a reminder: they probably weren't there
+
+    async def _watch_heard(self, what: str, said_at: float | None = None) -> None:
+        """After a reminder is said: if nobody talks to Buddy for a few minutes, they probably weren't there.
+        Then the desk unit shows the missed light, and Buddy mentions it the next time they talk."""
+        said_at = said_at or time.time()
+        await asyncio.sleep(self.HEARD_WITHIN_S)
+        if self.last_user_at < said_at:
+            self.brain.add_missed(what)
+            self.record("reminder_missed", what=what[:200])
+
+    async def run_check(self, a: Alarm) -> str:
+        """A smart reminder's time: Buddy does the check, and only speaks if there's something to tell."""
+        try:
+            text = await asyncio.wait_for(self.brain.run_check(a.task or a.label, a.label), timeout=180)
+        except Exception as e:  # noqa: BLE001
+            log.warning("check %s failed: %s", a.id, e)
+            self.record("check_ran", id=a.id, label=a.label, ok=False, why=str(e)[:160])
+            return ""
+        self.record("check_ran", id=a.id, label=a.label, ok=True, said=text[:300])
+        if not text:
+            return ""  # nothing to tell them: stays quiet
+        targets = self.devices() or [x for x in self.sessions.values() if x.role == "ui"]
+        what = f"this, from your {a.label} check: {text}" if a.label else f"this: {text}"
+        if not targets:
+            self.brain.add_missed(what)  # nobody's connected: said next time, with the light on
+            return text
+        s = targets[0]
+        busy = await self.pause_for_alarm(s)
+        await s.earcon("chime")
+        await asyncio.sleep(1.0)
+        self.conv.add("assistant", text, f"(my scheduled check: {a.label}; I said this unprompted)")
+        await self.announce(s, text)
+        self._soon(self._watch_heard(what))
+        if busy:
+            self._soon(self._resume_after_alarm(s, s.turns))
+        return text
+
+    async def _refresh_homework(self) -> bool:
+        """Read Bromcom's homework page now (for a scheduled check that needs today's homework)."""
+        return await self.read_homework(datetime.now(ZoneInfo(self.settings["timezone"])))
 
     async def _housekeeping(self) -> None:
         last_push = time.time()

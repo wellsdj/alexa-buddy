@@ -229,13 +229,28 @@ TOOLS = [
             "repeat": {"type": "string"},
             "in_seconds": {"type": "integer"}}, "required": ["text"]}}},
     {"type": "function", "function": {
-        "name": "list_alarms", "description": "List alarms, timers and reminders with their ids.",
+        "name": "schedule_check", "description": "A smart reminder: at a set time (once, or repeating) you check "
+        "something yourself (their homework on Bromcom, their timetable, the weather, the web) and only speak up if "
+        "there's something worth telling them. Use it whenever a reminder depends on something, e.g. 'every Friday, "
+        "check if I've got Food Tech homework and if I do, remind me a few days before it's due'. If they didn't say "
+        "a time, pick a sensible one (after school, 4:30 PM) and say it.",
+        "parameters": {"type": "object", "properties": {
+            "task": {"type": "string", "description": "everything to do then, in full: what to check, and what to "
+                     "tell them or set up if you find something (e.g. 'Check Bromcom for Food Tech homework. If "
+                     "there is some, tell them what it is and when it's due, and set a reminder 3 days before')"},
+            "label": {"type": "string", "description": "a few words, e.g. 'Food Tech homework'"},
+            "time": {"type": "string", "description": "24h local HH:MM"},
+            "repeat": {"type": "string", "description": "e.g. 'fridays', 'weekdays', 'daily'; empty = once"},
+            "date": {"type": "string", "description": "YYYY-MM-DD, only for a one-off on a specific day"}},
+            "required": ["task", "time"]}}},
+    {"type": "function", "function": {
+        "name": "list_alarms", "description": "List alarms, timers, reminders and smart reminders (checks) with their ids.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
-        "name": "cancel_alarm", "description": "Cancel alarms/timers/reminders by id (see list_alarms), or all of a kind.",
+        "name": "cancel_alarm", "description": "Cancel alarms/timers/reminders/checks by id (see list_alarms), or all of a kind.",
         "parameters": {"type": "object", "properties": {
             "ids": {"type": "array", "items": {"type": "string"}},
-            "all_of_kind": {"type": "string", "description": "alarm, timer, reminder or all"}}}}},
+            "all_of_kind": {"type": "string", "description": "alarm, timer, reminder, check or all"}}}}},
     {"type": "function", "function": {
         "name": "get_weather", "description": "Weather for any place (default: the user's home): any day up to 10 days "
                                               "ahead, a range of days, or the past 7 days. Wind is only said if 'when' "
@@ -322,7 +337,9 @@ TOOLS = [
         "(that's web_search). Put everything they said into task (what, where, when, who for, limits on price). "
         "They can name a site loosely (\"ClubSpark\", \"the tennis place\") or not at all: it finds it. "
         "It asks them before anything final and reports back when done. For tennis courts (Pensford, ClubSpark) "
-        "also fill date, and from/until if they gave times, and book=true only if they asked to book (not just check).",
+        "also fill date, and from/until if they gave times, and book=true only if they asked to book (not just check). "
+        "If they ask what's free without a time, first ask what time they're thinking of playing (one short "
+        "question); 'any time' means leave from/until empty.",
         "parameters": {"type": "object", "properties": {
             "task": {"type": "string"},
             "date": {"type": "string", "description": "tennis: YYYY-MM-DD, or today / tomorrow / a weekday"},
@@ -378,7 +395,9 @@ TOOLS = [
                                                 "reasoning). Buddy asks the user's permission first.",
         "parameters": {"type": "object", "properties": {"reason": {"type": "string"}}}}},
 ]
-ACTION_TOOLS = {"set_alarm", "set_timer", "set_reminder", "cancel_alarm", "remember", "forget",
+CHECK_TOOLS = {"school", "timetable", "get_weather", "web_search", "set_reminder", "list_alarms", "notes",
+               "study_progress"}  # what a scheduled check may use
+ACTION_TOOLS = {"set_alarm", "set_timer", "set_reminder", "schedule_check", "cancel_alarm", "remember", "forget",
                 "update_memory", "clear_memory", "set_volume", "switch_voice", "music", "go_online", "save_account", "notes"}
 
 SYSTEM = """You are {name}, {user_ref} voice assistant. You live in {user_ref} bedroom and you've known \
@@ -557,7 +576,9 @@ class Brain:
         self.weather = weather
         self.volume = int(settings["volume"])
         self.sounds = None  # AlarmSounds, set by the hub
-        self.missed: list[str] = []  # alarms that rang out with nobody there, to mention next time
+        self.missed: list[str] = []  # alarms and reminders nobody heard, to mention next time ("your 7 AM alarm")
+        self.on_missed = None  # the hub: called when that list changes (the desk unit's missed light)
+        self.refresh_homework = None  # the hub: read Bromcom's homework page now (for scheduled checks)
         self.study = None  # (StudyStore, Practice), set by the hub
         self.study_cloud = None  # the hub's study_cloud(), set by the hub
         self.insight = None  # the hub's insight(): speed, connection, voice credits... (for get_settings)
@@ -912,16 +933,29 @@ class Brain:
             return Reply(self.alarms.confirm_text(al), intent=n)
         return None
 
+    def add_missed(self, what: str) -> None:
+        """Something nobody heard ("your 7 AM alarm", "a reminder: take the bins out"): said next time they talk."""
+        self.missed.append(what)
+        self.missed = self.missed[-6:]
+        if self.on_missed:
+            self.on_missed()
+
+    def clear_missed(self) -> list[str]:
+        missed, self.missed = self.missed, []
+        if missed and self.on_missed:
+            self.on_missed()
+        return missed
+
     async def _mention_missed(self, said_by_user: str, reply: str) -> str:
         """Work "by the way, you missed your 7 AM alarm" into the reply wherever it fits best."""
-        missed, self.missed = self.missed, []
-        what = " and ".join(missed)
-        plural = "alarms" if len(missed) > 1 else "alarm"
-        fallback = f"{reply} By the way, you missed your {what} {plural}."
+        missed = self.clear_missed()
+        what = "; and ".join(missed)
+        fallback = f"{reply} By the way, you missed {what}."
         system = ("You are a friendly voice assistant. Work one short, natural mention into the reply below that "
-                  f"the user missed their {what} {plural} (it rang out with nobody there). Put it wherever it fits "
-                  "best: at the start if it matters most, in the middle if it flows, or at the end as a 'by the "
-                  "way'. Keep every other fact and number in the reply exactly. Reply with only the words to say.")
+                  f"the user may have missed this, said while nobody seemed to be around: {what}. Say what it was "
+                  "about in full, so they don't have to ask, like \"in case you missed it earlier, ...\". Put it wherever it fits best: at the start if it matters most, in the "
+                  "middle if it flows, or at the end as a 'by the way'. Keep every other fact and number in the "
+                  "reply exactly. Reply with only the words to say.")
         msgs = [{"role": "system", "content": system},
                 {"role": "user", "content": f'They said: "{said_by_user}"\nReply: "{reply}"'}]
         try:
@@ -929,11 +963,33 @@ class Brain:
                 res = await asyncio.wait_for(self.llm.chat(msgs, tier="fast", max_tokens=300), timeout=4.0)
             out = (res.content or "").strip().strip('"').strip()
         except Exception as e:  # noqa: BLE001
-            log.info("missed-alarm mention fell back: %s", e)
+            log.info("missed mention fell back: %s", e)
             return fallback
         digits_ok = all(n in out for n in re.findall(r"\d+", reply))
-        mentioned = "alarm" in out.lower() and "miss" in out.lower()
+        mentioned = "miss" in out.lower()
         return out if out and digits_ok and mentioned else fallback
+
+    async def run_check(self, task: str, label: str = "") -> str:
+        """A smart reminder's moment: do the check with the tools, and give back what to say, or "" if nothing."""
+        now = self.now()
+        static, system = ("", await self.system_prompt()) if not self.settings["fast_haiku"] else await self.system_parts()
+        system = (static + "\n" + system).strip() + (
+            f"\n\nIt's {now:%A %d %B %Y, %H:%M}. Nobody has just spoken to you: this is a check the user asked you "
+            f"to do at this time ({label or 'a smart reminder'}). The task: {task}\n"
+            "Use your tools to find out what you need. If the task says to set something up (a reminder a few "
+            "days before something is due, say), do it with set_reminder, with a real date and time. Then, if "
+            "there's something worth telling them now, write exactly what to say aloud: short and friendly, saying "
+            "what it's about first (\"Your Food Tech check: ...\"), including any reminder you set. If there's "
+            "nothing to tell them (no homework, nothing changed), reply with exactly NOTHING.")
+        tools = [t for t in TOOLS if t["function"]["name"] in CHECK_TOOLS]
+        ctx: dict = {"scheduled": True}
+        msgs = [{"role": "system", "content": system},
+                {"role": "user", "content": f"(scheduled check: {label or task[:60]})"}]
+        reply = await self._tool_loop(msgs, Conversation(), ctx, "fast", tools, task)
+        text = (reply.text or "").strip()
+        if not text or re.fullmatch(r"\W*nothing\W*", text, re.I) or re.fullmatch(r"\s*\[[^\]]*\]\s*", text):
+            return ""
+        return speakable(text, 600)
 
     def _alarm_sound(self, al, conv: Conversation, said: str) -> str:
         """Pick the alarm's sound: the one they named, else ask "one or two?" when there's a choice.
@@ -1461,7 +1517,8 @@ class Brain:
                     shown = {k: v for k, v in args.items() if v not in ("", None, [], {})}
                     ctx.setdefault("tool_log", []).append(
                         f"{name}({json.dumps(shown, ensure_ascii=False)[:160]}) -> {str(result)[:160]}")
-            if not info_needed and confirmations:
+            if not info_needed and confirmations and not ctx.get("scheduled"):
+                # (a scheduled check still writes its own message: what it found, and the reminder it set)
                 # Every call was an action with its own confirmation: skip a second model round trip.
                 return Reply(" ".join(confirmations), actions, model=model, intent="llm_tools")
         return Reply(" ".join(confirmations) or "Oops, I got myself a bit tangled up there. Mind asking me that again?", actions,
@@ -1493,6 +1550,13 @@ class Brain:
                 else:
                     return "error: need time or in_seconds; ask the user when", "", []
                 return f"ok id={al.id}", c, []
+            if name == "schedule_check":
+                if ctx.get("scheduled"):
+                    return "error: you can't set up a new check from inside a check; use set_reminder", "", []
+                al = self.alarms.add_check(a["time"], a["task"], a.get("repeat") or None, a.get("label", ""),
+                                           a.get("date") or None)
+                c = self.alarms.confirm_text(al)
+                return f"ok id={al.id}: {c}", c, []
             if name == "list_alarms":
                 now = time.time()
                 rows = [f"{x.id}: {self.alarms.describe(x, now)}" for x in self.alarms.list()]
@@ -1632,6 +1696,16 @@ class Brain:
                     return (f"You checked Bromcom yourself at {time.strftime('%H:%M', time.localtime(at))} this morning: "
                             f"{ready} Tell them, briefly, only what's due tomorrow ({self.now() + __import__('datetime').timedelta(days=1):%A}) "
                             "or later: never anything due today or before. No need to check again.", "", [])
+                if ctx.get("scheduled"):
+                    # A scheduled check needs the answer now, not a job that reports back later.
+                    if a.get("what") == "homework" and not fresh and self.refresh_homework:
+                        if await self.refresh_homework():
+                            at, ready = self.homework_ready
+                            fresh = bool(ready)
+                    if a.get("what") == "homework" and fresh:
+                        return (f"Their homework on Bromcom, read at {time.strftime('%H:%M', time.localtime(at))} "
+                                f"today: {ready}", "", [])
+                    return "couldn't read the school portal just now", "", []
                 if not self.online:
                     return "going online isn't available", "", []
                 r = self.online.start(self._school_task(a.get("what", "homework"), a.get("detail", "")),

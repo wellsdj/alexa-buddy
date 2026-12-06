@@ -29,6 +29,7 @@ Pattern key: ▬ steady · ∿ breathing or pulsing · ● one short blip every 
 | 🟢 ∿ | **Green-cyan, moving with the voice** | Speaking | Tap the button to stop it |
 | 🩷 ∿ | **Pink, fading slowly in and out** | Doing a job in the background (e.g. on a website) | Wait, or ask what it's doing |
 | 🟡 ∿ | **Warm yellow, fading slowly in and out** (the strip ripples gently) | The first switch-on of the day (or just after Buddy restarted on the Mac): getting the weather ready and connecting to Claude, the voice and Spotify, so your first questions are answered quickly | Wait a few seconds; "hey Buddy" still works. It stops by itself after a minute at most |
+| 🟢 ∿ | **Green, breathing slowly** (about 4 s in and out; the whole strip glows green) | You missed a reminder or an alarm: nobody talked to Buddy for 3 minutes after it was said, or nobody was connected | Talk to Buddy: it tells you what you missed, and the light goes back to the heartbeat |
 | 🟠 ⚡ | **Orange, flashing twice a second** | An alarm or timer is ringing | Tap the button, or say "stop" |
 | 🟣 ▬ | **Magenta, while holding the button** (after 2 s) | Let go now to start or stop recording a lesson | |
 | 🔴 ▬ | **Red, while holding the button** (after 4 s) | Let go now to mute or unmute | Keep holding to 10 s to forget Wi-Fi |
@@ -52,6 +53,8 @@ checked in within the last second.
   - a 20 ms mic block taking over 15 ms
   - the main loop stalling over 250 ms
   - a task with under 1 KB of stack spare
+- **Slow green breathing instead of blips:** not the heartbeat. You missed a reminder (see the table above); the
+  blips come back once Buddy has told you about it.
 - **No blip:** the microphone or speaker task stopped checking in. Both are on the hardware watchdog, so if
   either stays stuck for 5 seconds the board restarts and you see the dim white start-up light.
 

@@ -29,7 +29,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.9"
+#define FW_VERSION "1.8.10"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -108,6 +108,7 @@ static uint32_t lastConnected = 0, lastConnectAttempt = 0;
 static bool wantScan = false, wantJoin = false;  // Wi-Fi change by voice (see wifiTasks)
 static String joinSsid, joinPass, joinResult;
 static String serverState = "offline";
+static volatile bool missedNotice = false;  // a reminder or alarm nobody heard: slow green breathing until told
 static volatile bool working = false;  // Buddy is doing a job in the background (online): slow pink fade
 // First switch-on of the day: the server is getting everything ready (yellow fade). Shown until it says
 // it's done, and never more than a minute (in case that message is lost).
@@ -657,6 +658,9 @@ static void updateLed() {
     float w = (sinf(t / 1000.0f * 2.0f * PI * 0.3f) + 1.0f) * 0.5f;
     uint8_t v = 15 + (uint8_t)(200 * w);
     led(v, v * 0.25f, v * 0.55f);
+  } else if (missedNotice) {  // you missed a reminder: slow green breathing until you talk to Buddy
+    float w = (sinf(t / 1000.0f * 2.0f * PI * 0.25f) + 1.0f) * 0.5f;
+    led(0, 10 + (uint8_t)(150 * w), 0);
   } else {  // idle: the heartbeat (green blip = fine, amber double blip = near a limit, dark = stuck)
     float h = heartbeatAt(t, 60);
     if (hbLevel == 2) led(140 * h, 70 * h, 0);
@@ -752,6 +756,8 @@ static void stripUpdate() {
     } else if (working) {  // a job in the background: pink, fading slowly in and out together
       float v = 0.05f + 0.6f * ((sinf(sec * 2 * PI * 0.3f) + 1) * 0.5f);
       r = v; g = v * 0.25f; b = v * 0.55f;
+    } else if (missedNotice) {  // you missed a reminder: the whole strip breathes slowly in green
+      g = 0.04f + 0.4f * ((sinf(sec * 2 * PI * 0.25f) + 1) * 0.5f);
     } else if (k == (uint16_t)mid) {  // idle: the heartbeat on the middle light (longer, as the strip fades)
       float h = heartbeatAt(t, 200) * 0.35f;
       if (hbLevel == 2) { r = h; g = h * 0.5f; }
@@ -947,6 +953,10 @@ static void handleJson(uint8_t *payload, size_t len) {
     if (!sdTestRunning) wantSdTest = true;  // done in loop(): it takes a moment
   } else if (!strcmp(type, "working")) {
     working = doc["on"] | false;
+  } else if (!strcmp(type, "missed")) {
+    bool on = doc["on"] | false;
+    if (on != missedNotice) logOut.printf("[light] missed reminder %s\n", on ? "on" : "off");
+    missedNotice = on;
   } else if (!strcmp(type, "warming")) {
     warmingUntil = (doc["on"] | false) ? (millis() + 60000) | 1 : 0;
   } else if (!strcmp(type, "aec")) {

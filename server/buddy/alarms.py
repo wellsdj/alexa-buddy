@@ -31,7 +31,7 @@ REPEAT_PRESETS = {
 @dataclass
 class Alarm:
     id: str
-    kind: str = "alarm"  # alarm | timer | reminder
+    kind: str = "alarm"  # alarm | timer | reminder | check (a smart reminder: Buddy checks something first)
     label: str = ""
     at: float = 0.0  # one-shots: UTC epoch
     time: str = ""  # repeating: "HH:MM" local
@@ -40,6 +40,7 @@ class Alarm:
     created: float = field(default_factory=_time.time)
     duration: int = 0  # timers: original length in seconds
     sound: int = 0  # alarms: which of your alarm sounds (1, 2, ...); 0 = the desk unit's own beeps
+    task: str = ""  # checks: what Buddy should find out, and what to tell (or set up) if it finds something
 
     @property
     def repeating(self) -> bool:
@@ -187,6 +188,17 @@ class AlarmStore:
         self._changed()
         return a
 
+    def add_check(self, hhmm: str, task: str, repeat: str | list | None = None, label: str = "",
+                  date: str | None = None, now: float | None = None) -> Alarm:
+        """A smart reminder: at this time Buddy does the task (looks something up) and only tells you if it matters."""
+        if not task.strip():
+            raise ValueError("a check needs something to check")
+        a = self.add_alarm(hhmm, repeat, label or task[:60], date, kind="check", now=now)
+        with self._lock:
+            a.task = task.strip()
+            self._save()
+        return a
+
     def add_timer(self, seconds: int, label: str = "", now: float | None = None, kind: str = "timer") -> Alarm:
         if seconds <= 0 or seconds > 24 * 3600:
             raise ValueError("timer must be between 1 second and 24 hours")
@@ -267,7 +279,8 @@ class AlarmStore:
         return out[:limit]
 
     def device_schedule(self, now: float | None = None) -> list[dict]:
-        return [{"id": a.id, "at": int(ts), "kind": a.kind} for ts, a in self.upcoming(now)]
+        # Checks run on the Mac and only speak up when there's something to say: the board never chimes for them.
+        return [{"id": a.id, "at": int(ts), "kind": a.kind} for ts, a in self.upcoming(now) if a.kind != "check"]
 
     def describe(self, a: Alarm, now: float | None = None) -> str:
         now = now if now is not None else _time.time()
@@ -279,7 +292,7 @@ class AlarmStore:
             h, m = (int(x) for x in a.time.split(":"))
             t = spoken_time(datetime(2000, 1, 1, h, m))
             what = "reminder to " + a.label if a.kind == "reminder" and a.label else (
-                f"{a.label} alarm" if a.label else "alarm")
+                f"check ({a.label})" if a.kind == "check" else f"{a.label} alarm" if a.label else "alarm")
             return f"{what} at {t} {describe_days(a.days)}"
         when = self.now_local(a.at)
         today = self.now_local(now).date()
@@ -291,6 +304,8 @@ class AlarmStore:
             day = f"on {DAY_NAMES[when.weekday()]} the {ordinal(when.day)}"
         if a.kind == "reminder":
             return f"a reminder at {spoken_time(when)} {day} to {a.label}"
+        if a.kind == "check":
+            return f"a check at {spoken_time(when)} {day} ({a.label})"
         name = f"{a.label} alarm" if a.label else "alarm"
         article = "an" if name[0].lower() in "aeiou" else "a"
         return f"{article} {name} for {spoken_time(when)} {day}"
@@ -313,6 +328,8 @@ class AlarmStore:
                          f" The first one is {DAY_NAMES[d.weekday()]}.")
             if a.kind == "reminder":
                 return f"Okay, I'll remind you to {a.label} at {t} {describe_days(a.days)}.{first}"
+            if a.kind == "check":
+                return f"Okay, I'll check that at {t} {describe_days(a.days)}, and only say something if there's something to tell you.{first}"
             return f"Alarm set for {t} {describe_days(a.days)}.{first}"
         when = self.now_local(a.at)
         today = self.now_local(now).date()
@@ -322,6 +339,8 @@ class AlarmStore:
         left = human_duration(a.at - now)
         if a.kind == "reminder":
             return f"Okay, I'll remind you to {a.label} at {spoken_time(when)} {day}."
+        if a.kind == "check":
+            return f"Okay, I'll check that at {spoken_time(when)} {day}, and tell you if there's anything."
         return f"Alarm set for {spoken_time(when)} {day}. That's {left} from now."
 
     # ---------- changes ----------

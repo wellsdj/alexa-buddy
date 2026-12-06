@@ -323,7 +323,7 @@ async function loadAlarms() {
     const sw = el("button", { class: "switch", role: "switch", "aria-checked": String(a.enabled), "aria-label": "Enabled",
       onclick: async () => { await api(`/api/alarms/${a.id}`, { method: "PATCH", body: { enabled: !a.enabled } }); } });
     list.append(el("li", {},
-      el("span", { class: "kind" }, a.kind),
+      el("span", { class: "kind" }, a.kind === "check" ? "smart reminder" : a.kind),
       el("div", { class: "main" }, el("div", { class: "title" }, a.description[0].toUpperCase() + a.description.slice(1)),
         el("div", { class: "sub" }, a.next_local ? `next: ${a.next_local}` : "not scheduled")),
       a.kind === "timer" ? null : sw,
