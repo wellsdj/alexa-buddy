@@ -369,6 +369,32 @@ async function loadMemory() {
   }
 }
 
+// ---------------------------------------------------------------- contacts panel
+async function loadContacts(data) {
+  if (!data) { try { data = await api("/api/contacts"); } catch { return; } }
+  $("email-address").value = data.email_address || "";
+  $("email-note").textContent = data.email_address && data.gmail_password_set ? "Email is set up."
+    : "Email isn't set up yet: add your Gmail address and an app password.";
+  const list = $("contact-list");
+  list.replaceChildren();
+  if (!data.contacts.length) list.append(el("li", {}, el("span", { class: "note" }, "No one yet. Add someone above. Buddy also adds numbers and emails it finds in its memory.")));
+  for (const c of data.contacts) {
+    const what = c.group ? `group chat${c.members.length ? ": " + c.members.join(", ") : ""}`
+      : [c.phone, c.email].filter(Boolean).join(" · ") || "no number or email yet";
+    list.append(el("li", {},
+      el("div", { class: "main" }, el("span", { class: "text" }, c.name + (c.relation ? ` (${c.relation})` : "")), el("div", { class: "sub" }, what)),
+      el("button", { class: "icon-btn", title: "Edit", onclick: () => {
+        $("contact-id").value = c.id; $("contact-name").value = c.name; $("contact-relation").value = c.relation;
+        $("contact-phone").value = c.phone; $("contact-email").value = c.email; $("contact-group").checked = c.group;
+        $("contact-members").value = c.members.join(", "); $("contact-members").hidden = !c.group;
+        $("contact-save").textContent = "Save";
+      } }, "Edit"),
+      el("button", { class: "icon-btn", title: "Delete", onclick: async () => {
+        if (confirm(`Delete ${c.name}?`)) loadContacts(await api(`/api/contacts/${c.id}`, { method: "DELETE" }));
+      } }, "✕")));
+  }
+}
+
 // ---------------------------------------------------------------- weather panel
 async function loadWeather() {
   let w;
@@ -1031,6 +1057,7 @@ function init() {
       document.querySelectorAll("[role=tab]").forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
       document.querySelectorAll(".panel").forEach((p) => (p.hidden = p.id !== "panel-" + tab.dataset.tab));
       if (tab.dataset.tab === "weather") loadWeather();
+      if (tab.dataset.tab === "contacts") loadContacts();
       if (tab.dataset.tab === "activity") loadStatus();
       if (tab.dataset.tab === "speed") loadSpeed();
       if (vidRecording) stopMicAll();
@@ -1066,6 +1093,31 @@ function init() {
       $("alarm-note").textContent = r.confirm;
       $("alarm-label").value = "";
     } catch (err) { toast(err.message); }
+  };
+
+  $("contact-group").onchange = () => { $("contact-members").hidden = !$("contact-group").checked; };
+  $("contact-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const id = $("contact-id").value;
+    try {
+      const r = await api("/api/contacts", { method: "POST", body: {
+        ...(id ? { id: Number(id) } : {}), name: $("contact-name").value, relation: $("contact-relation").value,
+        phone: $("contact-phone").value, email: $("contact-email").value, group: $("contact-group").checked,
+        members: $("contact-members").value.split(",").map((x) => x.trim()).filter(Boolean) } });
+      $("contact-form").reset(); $("contact-id").value = ""; $("contact-members").hidden = true;
+      $("contact-save").textContent = "Add";
+      loadContacts(r);
+      toast("Saved.");
+    } catch (err) { toast(err.message); }
+  };
+  $("email-form").onsubmit = async (e) => {
+    e.preventDefault();
+    await api("/api/settings", { method: "POST", body: { email_address: $("email-address").value.trim() } });
+    const pw = $("email-password").value.trim();
+    if (pw) await api("/api/secrets", { method: "POST", body: { name: "GMAIL_APP_PASSWORD", value: pw } });
+    $("email-password").value = "";
+    loadContacts();
+    toast("Email settings saved.");
   };
 
   $("memory-form").onsubmit = async (e) => {

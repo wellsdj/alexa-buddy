@@ -632,7 +632,9 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
             raise HTTPException(400, "unknown key")
         value = (body.get("value") or "").strip()
         settings.set_secret(name, value)
-        if name == "ANTHROPIC_API_KEY":
+        if name in ("STUDY_SYNC_KEY", "GMAIL_APP_PASSWORD"):
+            code, message = (200 if value else None), ("Saved." if value else "Removed.")
+        elif name == "ANTHROPIC_API_KEY":
             code, message = (await hub.llm.check()) if value else (
                 None, "Claude key removed. Buddy can't answer questions until you add one.")
         else:
@@ -720,7 +722,32 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
             raise HTTPException(400, "empty")
         m, created = hub.memory.add(text, body.get("category", "other"), pinned=bool(body.get("pinned", True)),
                                     source="user")
+        if not body.get("category"):
+            # Typed in: Haiku sorts it into its category (and spots an email or number for Contacts).
+            asyncio.create_task(hub.memory_mgr.sort([m.id]))
         return {"id": m.id, "created": created}
+
+    # ---------- contacts (who Buddy can email, text or call) ----------
+    @app.get("/api/contacts")
+    async def list_contacts():
+        from dataclasses import asdict
+        return {"contacts": [asdict(c) for c in hub.contacts.list()],
+                "email_address": settings["email_address"],
+                "gmail_password_set": bool(settings.secret("GMAIL_APP_PASSWORD"))}
+
+    @app.post("/api/contacts")
+    async def save_contact(body: dict):
+        try:
+            hub.contacts.upsert(body)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return await list_contacts()
+
+    @app.delete("/api/contacts/{cid}")
+    async def delete_contact(cid: int):
+        if not hub.contacts.delete(cid):
+            raise HTTPException(404)
+        return await list_contacts()
 
     @app.patch("/api/memory/{mid}")
     async def edit_memory(mid: int, body: dict):

@@ -41,7 +41,9 @@ from .audio import Leveller, peak_db, rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
 from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
+from .contacts import ContactBook
 from .listening import ContextJudge, looks_like_answer
+from .messaging import Messenger
 from .memory import MemoryManager, MemoryStore
 from .alarm_sounds import AlarmSounds
 from .study import StudyStore, StudyWorker
@@ -993,7 +995,11 @@ class Hub:
         self.alarms = AlarmStore(d / "alarms.json", settings["timezone"])
         self.memory = MemoryStore(d / "memory.json")
         self.memory_mgr = MemoryManager(self.memory, self.llm, settings)
+        self.contacts = ContactBook(d / "contacts.json")
+        self.memory_mgr.contacts = self.contacts
         self.brain = Brain(settings, self.llm, self.alarms, self.memory, self.memory_mgr, self.weather)
+        self.brain.contacts = self.contacts
+        self.brain.messenger = Messenger(settings)
         self.spotify = Spotify(settings)
         self.brain.spotify = self.spotify
         self.music = MusicPlayer(settings, self)  # Spotify through Buddy's own speaker
@@ -1077,6 +1083,17 @@ class Hub:
         asyncio.create_task(self.tts.eleven.refresh_quota())
         asyncio.create_task(self.weather.fetch())
         self.study_worker.start()
+        if not self.settings["memory_sorted"]:
+            asyncio.create_task(self._sort_memory_once())
+
+    async def _sort_memory_once(self) -> None:
+        """Dec 2026: the first time, every memory gets its category, and contact details go to Contacts (Haiku)."""
+        if not getattr(self.llm, "ready", lambda: True)() or not len(self.memory):
+            return
+        r = await self.memory_mgr.sort()
+        if "error" not in r:
+            self.settings.update({"memory_sorted": True})
+            log.info("memory sorted: %s", r)
 
     def study_cloud(self) -> tuple[str, str] | None:
         """(Study Buddy website, sync key) once Buddy is connected to it, else None."""

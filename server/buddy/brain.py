@@ -259,6 +259,17 @@ TOOLS = [
             "repeat": {"type": "string"},
             "in_seconds": {"type": "integer"}}, "required": ["text"]}}},
     {"type": "function", "function": {
+        "name": "contact_someone", "description": "Email, text or phone one of the user's contacts, or text a group "
+        "chat. Nothing goes yet: Buddy reads it back and only sends when they say yes. The message is the user's "
+        "own words (fix only plain mishearings, and turn 'tell him I'm late' into 'I'm running late'). If they "
+        "haven't said who, or what to say, ask first (name the contacts you have).",
+        "parameters": {"type": "object", "properties": {
+            "how": {"type": "string", "enum": ["text", "email", "call"]},
+            "who": {"type": "string", "description": "as they said it: 'dad', 'my father', 'Emma', 'the family group'"},
+            "message": {"type": "string", "description": "what to send (not for a call)"},
+            "subject": {"type": "string", "description": "email subject: a few words, if they didn't give one"}},
+            "required": ["how", "who"]}}},
+    {"type": "function", "function": {
         "name": "schedule_check", "description": "A smart reminder: at a set time (once, or repeating) you check "
         "something yourself (their homework on Bromcom, their timetable, the weather, the web) and only speak up if "
         "there's something worth telling them. Use it whenever a reminder depends on something, e.g. 'every Friday, "
@@ -429,7 +440,7 @@ TOOLS = [
 ]
 CHECK_TOOLS = {"school", "timetable", "get_weather", "web_search", "set_reminder", "list_alarms", "notes",
                "study_progress"}  # what a scheduled check may use
-ACTION_TOOLS = {"set_alarm", "set_timer", "set_reminder", "schedule_check", "cancel_alarm", "remember", "forget",
+ACTION_TOOLS = {"contact_someone", "set_alarm", "set_timer", "set_reminder", "schedule_check", "cancel_alarm", "remember", "forget",
                 "update_memory", "clear_memory", "set_volume", "switch_voice", "music", "go_online", "save_account", "notes"}
 
 SYSTEM = """You are {name}, {user_ref} voice assistant. You live in {user_ref} bedroom and you've known \
@@ -619,6 +630,9 @@ class Brain:
                  memory_mgr: MemoryManager, weather: Weather):
         self.settings = settings
         self.overheard: list[tuple[float, str]] = []  # (when, what) heard but not for Buddy
+        self.contacts = None  # the ContactBook (the hub sets it)
+        from .messaging import Messenger
+        self.messenger = Messenger(settings)  # sends only after a yes (_send_pending)
         self.llm = llm
         self.alarms = alarms
         self.memory = memory
@@ -861,6 +875,8 @@ class Brain:
                 return Reply("Okay, I've stopped. Nothing final was done.", intent="online")
             self.online.answer(text)
             return Reply(random.choice(["Okay.", "Got it.", "Righto."]), intent="online")
+        if p.get("intent") == "send":
+            return await self._send_pending(text, p)
         if p.get("intent") == "think":
             if YES.search(text):
                 await say_while(ctx, "think")
@@ -1132,6 +1148,71 @@ class Brain:
         ctx["checked"] = "gave_up"
         return Reply("Sorry, I've had a proper look, on the web and thinking it through, and I couldn't find solid "
                      "information on that. I'd rather not guess.", reply.actions, model=reply.model, intent="llm")
+
+    # ---------- emailing, texting and calling people (Dec 2026) ----------
+    async def _contact(self, a: dict, conv: Conversation) -> tuple[str, str, list]:
+        """Find who they mean and get it ready; it's only sent after they say yes (_send_pending)."""
+        from .contacts import find
+        how, who = a.get("how", "text"), str(a.get("who", "")).strip()
+        book = getattr(self, "contacts", None)
+        if book is None or not book.list():
+            return ("error: no contacts saved yet. Tell them to add people in Buddy's settings, Contacts tab "
+                    "(name, how they know them, number, email)."), "", []
+        people = "\n".join(m.text for m in self.memory.list() if m.category == "people")  # just that category
+        c = await find(book, who, self.llm, people)
+        if c is None:
+            return (f"error: no contact matches '{who}'. Contacts: {book.summary()}. Ask who they mean, or say they "
+                    "can add them in Buddy's settings, Contacts tab."), "", []
+        message = str(a.get("message", "")).strip()
+        if how == "call":
+            if c.group:
+                return "error: Buddy can't call a group. Offer to text the group, or call one person.", "", []
+            if not c.phone:
+                return f"error: no phone number saved for {c.name}. They can add it in Buddy's settings, Contacts.", "", []
+            conv.pending = {"intent": "send", "how": "call", "id": c.id}
+            return "ok: asked them to confirm", f"Call {c.name} now?", []
+        if not message:
+            return f"error: ask them what to say to {c.name}", "", []
+        if how == "email":
+            if c.group or not c.email:
+                return (f"error: no email address saved for {c.name}"
+                        + (f" (you could text them: {', '.join(c.has())})" if c.has() else "")
+                        + ". They can add it in Buddy's settings, Contacts."), "", []
+            missing = self.messenger.email_ready()
+            if missing:
+                return f"error: email isn't set up. Tell them: {missing}", "", []
+            subject = str(a.get("subject", "")).strip()
+            conv.pending = {"intent": "send", "how": "email", "id": c.id, "message": message, "subject": subject}
+            return "ok: read back, waiting for yes", f'Here\'s the email to {c.name}: "{message}". Shall I send it?', []
+        if not c.group and not c.phone:
+            return (f"error: no mobile number saved for {c.name}"
+                    + (" (you could email them)" if c.email else "") + ". They can add it in Buddy's settings."), "", []
+        conv.pending = {"intent": "send", "how": "text", "id": c.id, "message": message}
+        return "ok: read back, waiting for yes", f'Here\'s the message to {c.name}: "{message}". Send it?', []
+
+    async def _send_pending(self, text: str, p: dict) -> Reply | None:
+        from .messaging import SendError
+        t = text.strip().lower()
+        if NO.search(t) or re.search(r"\b(cancel|don'?t send|stop|wait|hold on|never mind|forget it)\b", t):
+            return Reply("Okay, I haven't sent it." if p["how"] != "call" else "Okay, no call.", intent="send")
+        # A plain yes only: "yes, but add..." is a change, so it's redone rather than sent as it was.
+        if not ((YES.search(t) or re.search(r"\b(send( it)?|call (him|her|them)|go)\b", t))
+                and len(t.split()) <= 5 and not re.search(r"\b(but|change|instead|add|actually|say|make it)\b", t)):
+            return None
+        c = self.contacts.get(p["id"]) if getattr(self, "contacts", None) else None
+        if c is None:
+            return Reply("Sorry, I can't find that contact any more.", intent="send")
+        try:
+            if p["how"] == "call":
+                await self.messenger.call(c.phone)
+                return Reply(f"Calling {c.name} on the Mac now.", intent="send")
+            if p["how"] == "email":
+                await self.messenger.email(c.email, p.get("subject", ""), p["message"])
+                return Reply(f"Sent the email to {c.name}.", intent="send")
+            await self.messenger.text(c.chat or c.name if c.group else c.phone, p["message"], group=c.group)
+            return Reply(f"Sent to {c.name}.", intent="send")
+        except SendError as e:
+            return Reply(str(e), intent="send")
 
     # ---------- Wi-Fi by voice ----------
     def _school_task(self, what: str, detail: str) -> str:
@@ -1440,6 +1521,10 @@ class Brain:
         school = [f"Today: {cal.note(now.date()) or ('a school day' if cal.is_school_day(now.date()) else 'the weekend')}",
                   f"Tomorrow: {cal.note(now.date() + _td(days=1)) or ('a school day' if cal.is_school_day(now.date() + _td(days=1)) else 'the weekend')}"]
         dynamic += "\nSchool (Christ's School): " + " ".join(school)
+        book = getattr(self, "contacts", None)
+        if book is not None and book.list():
+            # Just names and what's saved (never the numbers): enough to say "your dad, mum or sister?" at once.
+            dynamic += ("\nContacts you can email, text or call (contact_someone): " + book.summary() + ".")
         return static, dynamic
 
     async def _llm(self, text: str, conv: Conversation, ctx: dict, tier: str = "fast",
@@ -1637,6 +1722,8 @@ class Brain:
                                            a.get("date") or None)
                 c = self.alarms.confirm_text(al)
                 return f"ok id={al.id}: {c}", c, []
+            if name == "contact_someone":
+                return await self._contact(a, conv)
             if name == "list_alarms":
                 now = time.time()
                 rows = [f"{x.id}: {self.alarms.describe(x, now)}" for x in self.alarms.list()]

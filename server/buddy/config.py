@@ -22,6 +22,8 @@ DEFAULTS: dict[str, Any] = {
     "settings_version": 3,
     "assistant_name": "Buddy",
     "user_name": "",
+    "email_address": "",  # your Gmail address: emails Buddy sends for you come from it
+    "memory_sorted": False,  # Dec 2026: every memory given a category (and contact details moved to Contacts) once
     "location_name": "Richmond, London",
     "latitude": 51.4613,
     "longitude": -0.3037,
@@ -87,7 +89,7 @@ DEFAULTS: dict[str, Any] = {
     "device_token": "",
 }
 
-SECRET_KEYS = ("ELEVENLABS_API_KEY", "ANTHROPIC_API_KEY", "STUDY_SYNC_KEY")
+SECRET_KEYS = ("ELEVENLABS_API_KEY", "ANTHROPIC_API_KEY", "STUDY_SYNC_KEY", "GMAIL_APP_PASSWORD")
 
 # No request runs longer than this: after an hour it's cancelled and cleaned up, whatever it was doing.
 MAX_REQUEST_SECONDS = 60 * 60

@@ -75,6 +75,7 @@
   <nav class="tabs" role="tablist" aria-label="Sections">
     <button role="tab" data-tab="alarms" aria-selected="true">Alarms</button>
     <button role="tab" data-tab="memory" aria-selected="false">Memory</button>
+    <button role="tab" data-tab="contacts" aria-selected="false">Contacts</button>
     <button role="tab" data-tab="weather" aria-selected="false">Weather</button>
     <button role="tab" data-tab="voicemenu" aria-selected="false">Voices</button>
     <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
@@ -100,6 +101,28 @@
       </form>
       <p class="note" id="alarm-note"></p>
       <ul class="rows" id="alarm-list"></ul>
+    </div>
+
+    <div class="panel" id="panel-contacts" role="tabpanel" hidden>
+      <header class="panel-head"><h2>Contacts</h2><p>People Buddy can email, text or call for you. Say “text Dad I'm on my way” or “email Mum”: Buddy reads it back and only sends when you say yes. Texts and calls go through Messages and FaceTime on this Mac, as you.</p></header>
+      <form class="add-memory" id="contact-form">
+        <input id="contact-id" type="hidden">
+        <input id="contact-name" type="text" placeholder="Name, e.g. Dad or Emma" aria-label="Name" required>
+        <input id="contact-relation" type="text" placeholder="How you know them, e.g. my dad" aria-label="How you know them">
+        <input id="contact-phone" type="tel" placeholder="Mobile number" aria-label="Mobile number">
+        <input id="contact-email" type="email" placeholder="Email" aria-label="Email">
+        <label class="note"><input id="contact-group" type="checkbox"> Group chat (its name in Messages)</label>
+        <input id="contact-members" type="text" placeholder="Who's in the group, e.g. Mum, Dad, Emma" aria-label="Group members" hidden>
+        <button class="btn primary" type="submit" id="contact-save">Add</button>
+      </form>
+      <ul class="rows" id="contact-list"></ul>
+      <header class="panel-head"><h2>Email</h2><p>Emails come from your Gmail. In your Google account, search “app passwords”, make one called Buddy, and paste it here. It stays on this computer.</p></header>
+      <form class="add-memory" id="email-form">
+        <input id="email-address" type="email" placeholder="you@gmail.com" aria-label="Your Gmail address">
+        <input id="email-password" type="password" placeholder="Gmail app password" aria-label="Gmail app password" autocomplete="off">
+        <button class="btn primary" type="submit">Save</button>
+      </form>
+      <p class="note" id="email-note"></p>
     </div>
 
     <div class="panel" id="panel-memory" role="tabpanel" hidden>

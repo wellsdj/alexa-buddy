@@ -458,3 +458,4 @@ a.btn { text-decoration: none; }
 .speed-bar i { display: block; height: 100%; }
 .speed-empty { color: var(--muted); font-size: 15px; }
 .voice-back { margin: 0 0 6px; }
+#contact-form input[type="text"], #contact-form input[type="tel"], #contact-form input[type="email"] { flex: 1 1 40%; min-width: 140px; }

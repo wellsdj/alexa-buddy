@@ -263,6 +263,17 @@ Rewrite the list so it is shorter and more useful:
 Reply with JSON only: {"memories":[{"text":"...","category":"...","from":[ids it came from]}],"dropped":[ids]}"""
 
 
+SORT_PROMPT = """Sort a voice assistant's memories about its user into categories, and pull out contact details.
+Categories: about_you (the user themself), people (family, friends and others in their life), preferences (likes,
+dislikes, how they want things done), routines (habits, regular things, school days), plans (things coming up),
+other.
+Also list every person (or group chat) with a phone number or email address in these memories, as a contact:
+name (as the user calls them, e.g. "Dad"), relation (e.g. "my dad"), phone, email. Only details actually written
+in the memories; never invent any.
+Reply with JSON only: {"categories":[{"id":1,"category":"people"}],
+"contacts":[{"name":"Dad","relation":"my dad","phone":"","email":"dad@example.com"}]}"""
+
+
 class MemoryManager:
     """Learning and compaction on top of the store; uses the smart model."""
 
@@ -271,6 +282,7 @@ class MemoryManager:
         self.llm = llm
         self.settings = settings
         self.last_status = ""
+        self.contacts = None  # the ContactBook (set by the hub): contact details found in memory go there
 
     async def learn_from(self, transcript: list[dict]) -> dict:
         from .llm import LLMError, parse_json_loose
@@ -308,6 +320,41 @@ class MemoryManager:
         if self.needs_compaction():
             await self.compact()
         return {"added": added, "updated": updated, "deleted": deleted}
+
+    async def sort(self, ids: list[int] | None = None) -> dict:
+        """Give memories their right category, and find contact details in them, with Haiku (quick and cheap).
+        ids: just these (a memory typed on the settings page); None: all of them (once, and after a tidy-up)."""
+        from .llm import LLMError, parse_json_loose
+        items = [m for m in self.store.list() if ids is None or m.id in ids]
+        if not items:
+            return {"categories": 0, "contacts": []}
+        listing = "\n".join(f"#{m.id} [{m.category}] {m.text}" for m in items)
+        try:
+            res = await self.llm.chat([{"role": "system", "content": SORT_PROMPT},
+                                       {"role": "user", "content": listing}],
+                                      tier="fast", json_mode=True, max_tokens=1500, temperature=0)
+        except LLMError as e:
+            self.last_status = f"sorting skipped: {e}"
+            return {"error": str(e)}
+        data = parse_json_loose(res.content) or {}
+        changed = 0
+        for x in data.get("categories", []) or []:
+            if isinstance(x, dict) and str(x.get("id", "")).isdigit() and x.get("category") in CATEGORIES:
+                m = self.store.get(int(x["id"]))
+                if m and m.category != x["category"] and (ids is None or m.id in ids):
+                    self.store.update(m.id, category=x["category"])
+                    changed += 1
+        contacts = [c for c in data.get("contacts", []) or []
+                    if isinstance(c, dict) and c.get("name") and (c.get("phone") or c.get("email"))]
+        if self.contacts is not None:
+            for c in contacts:
+                try:
+                    self.contacts.upsert({k: c.get(k, "") for k in ("name", "relation", "phone", "email")},
+                                         merge_only=True)
+                except ValueError as e:
+                    log.info("contact from memory skipped: %s", e)
+        self.last_status = f"sorted {len(items)} ({changed} moved, {len(contacts)} contacts)"
+        return {"categories": changed, "contacts": contacts}
 
     def needs_compaction(self) -> bool:
         if time.time() - self.store.last_compaction < 6 * 3600:
@@ -362,5 +409,6 @@ class MemoryManager:
                 m.id = next_id
                 next_id += 1
         self.store.replace_all(result)
+        await self.sort()  # the tidy-up also puts everything in its right category (Haiku)
         self.last_status = f"compacted {len(items)} -> {len(result)} ({res.model})"
         return {"before": len(items), "after": len(result)}
