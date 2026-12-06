@@ -226,3 +226,13 @@ def test_contacts_page_api(settings, apis):
         assert client.delete(f"/api/contacts/{cid}").json()["contacts"] == []
         r = client.post("/api/secrets", json={"name": "GMAIL_APP_PASSWORD", "value": "abcd"})
         assert r.json()["keys"]["GMAIL_APP_PASSWORD"]["set"]
+
+
+def test_the_messages_scripts_avoid_words_messages_reserves():
+    """Dec 2026: "Messages wouldn't send that": the script had a variable called kind, a word Messages owns, so it
+    stopped with "Can't set kind" before sending anything."""
+    import re
+    from buddy.messaging import GROUP_SCRIPT, TEXT_SCRIPT
+    for script in (TEXT_SCRIPT, GROUP_SCRIPT):
+        names = set(re.findall(r"^\s*set (\w+) to", script, re.M))
+        assert names <= {"theText", "theTarget", "sendAs", "theService"}, names

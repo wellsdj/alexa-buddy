@@ -20,19 +20,19 @@ log = logging.getLogger("buddy.messaging")
 
 TEXT_SCRIPT = """on run argv
   set theText to item 1 of argv
-  set target to item 2 of argv
-  set kind to item 3 of argv
+  set theTarget to item 2 of argv
+  set sendAs to item 3 of argv
   tell application "Messages"
-    if kind is "sms" then
-      set svc to 1st account whose service type = SMS
-      send theText to participant target of svc
+    if sendAs is "sms" then
+      set theService to 1st account whose service type = SMS
+      send theText to participant theTarget of theService
     else
       try
-        set svc to 1st account whose service type = iMessage
-        send theText to participant target of svc
+        set theService to 1st account whose service type = iMessage
+        send theText to participant theTarget of theService
       on error
-        set svc to 1st account whose service type = SMS
-        send theText to participant target of svc
+        set theService to 1st account whose service type = SMS
+        send theText to participant theTarget of theService
       end try
     end if
   end tell
@@ -55,9 +55,9 @@ return "not pressed"
 
 GROUP_SCRIPT = """on run argv
   set theText to item 1 of argv
-  set target to item 2 of argv
+  set theTarget to item 2 of argv
   tell application "Messages"
-    send theText to (1st chat whose name = target)
+    send theText to (1st chat whose name = theTarget)
   end tell
 end run"""
 
