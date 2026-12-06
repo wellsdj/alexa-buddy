@@ -126,3 +126,36 @@ def test_preferences_are_saved_without_asking():
     from buddy import brain
     src = (__import__("pathlib").Path(brain.__file__)).read_text()
     assert "never ask \"shall I save that?\"" in src
+
+
+@pytest.mark.real_for_buddy_check
+def test_hey_buddy_to_a_friend_is_not_answered(settings):
+    """Dec 2026: "Hey buddy. Oh my god, you went to Barcelona?" (to a friend) got "I haven't been to Barcelona"."""
+    hub, s, ws, spoken = setup(settings, "Hey buddy. Oh my god, you went to Barcelona? That's crazy. So cheap.")
+    hub.judge.llm = FakeLLM(['{"for_buddy": false}'])
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5))
+    assert not spoken and s.state == "idle"
+    assert not any("Barcelona" in m["content"] for m in hub.conv.history)  # taken back out of the conversation
+    assert any(e["event"] == "heard" and e["for_buddy"] is False for e in hub.log)
+
+
+@pytest.mark.real_for_buddy_check
+def test_a_comment_on_how_buddy_answered_is_answered(settings):
+    """Dec 2026: "Maybe a bit less, like, oh my god..." (about Buddy's hello) was thrown away as not for it."""
+    hub, s, ws, spoken = setup(settings, "Maybe a bit less, like, oh my god, I haven't seen you in ages, just a hi.")
+    hub.judge.llm = FakeLLM(['{"for_buddy": true}'])
+    hub.conv.last_reply = "Hi, Wells! Good to hear from you again."
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5, follow_up="after"))
+    assert spoken
+
+
+def test_a_short_hey_buddy_question_is_not_checked(settings):
+    hub, s, ws, spoken = setup(settings, "Hey buddy, what time is it?")
+    assert hub._start_judge("Hey buddy, what time is it?", follow_up=False) is None
+
+
+def test_the_check_uses_sonnet_and_knows_about_friends_called_buddy(settings):
+    from buddy.claude import ClaudeLLM
+    from buddy.listening import ADDRESSED_PROMPT
+    assert ClaudeLLM(settings).model("judge") == "claude-sonnet-5-5"
+    assert "Barcelona" in ADDRESSED_PROMPT and "a bit less excited" in ADDRESSED_PROMPT

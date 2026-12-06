@@ -45,7 +45,7 @@ def test_learning_applies_ops(settings, claude):
                                     {"role": "assistant", "content": "Lovely."}]))
     assert r["added"] == ["Has a dog called Biscuit."]
     assert store.get(1).text == "Loves jazz, especially Miles Davis."
-    assert claude.requests[0]["output_config"]["effort"] == "high"  # learning thinks harder
+    assert claude.requests[0]["output_config"]["effort"] == "medium"  # learning thinks harder (smart tier)
     assert claude.requests[0]["system"].endswith("Reply with a single JSON object and nothing else.")
 
 

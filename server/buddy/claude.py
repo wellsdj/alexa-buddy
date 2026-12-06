@@ -27,7 +27,7 @@ from .llm import ChatResult, LLMError
 
 log = logging.getLogger("buddy.claude")
 
-EFFORT = {"fast": "low", "smart": "high"}
+EFFORT = {"fast": "low", "smart": "medium", "judge": "low"}  # smart: a spoken answer, not an essay
 JSON_ONLY = "Reply with a single JSON object and nothing else."
 NOT_INSTALLED = "the Claude library isn't installed yet: double-click Update Buddy"
 SEARCH_SYSTEM = ("Search the web and answer in 2-4 plain sentences suitable for reading aloud. "
@@ -124,7 +124,8 @@ class ClaudeLLM:
         return anthropic is not None and self.has_key() and time.time() >= self.blocked_until
 
     def model(self, tier: str) -> str:
-        return self.settings["claude_smart_model" if tier == "smart" else "claude_fast_model"]
+        key = {"smart": "claude_smart_model", "judge": "claude_judge_model"}.get(tier, "claude_fast_model")
+        return self.settings.get(key) or self.settings["claude_fast_model"]
 
     def _api(self) -> anthropic.AsyncAnthropic:
         if anthropic is None:
@@ -199,6 +200,10 @@ class ClaudeLLM:
             # Everyday answers: no thinking first (Haiku 5.x allows it off at low effort), so the first
             # word comes sooner, and a low cap since spoken answers are a sentence or two.
             params["thinking"] = {"type": "disabled"}
+            params["max_tokens"] = max_tokens
+        elif tier != "smart" and model.startswith("claude-sonnet-5-5"):
+            # Sonnet 5.5 can't switch thinking off: between_tools means none before the first word.
+            params["thinking"] = {"type": "between_tools"}
             params["max_tokens"] = max_tokens
         if system:
             params["system"] = system

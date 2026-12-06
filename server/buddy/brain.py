@@ -44,8 +44,7 @@ WHILE_I = {
               "Hang on, let me try that another way."],
     "search": ["One sec, I'll look that up.", "Give me a sec, I'll check.", "Hang on, let me have a look.",
                "Two secs, I'll find out.", "Let me check that for you."],
-    "think": ["Right, let me have a proper think.", "Okay, give me a moment to think this through.",
-              "Ooh, good one. Let me have a think.", "Leave it with me a sec."],
+    "think": ["One sec.", "Hmm, one sec.", "One sec, let me think.", "Good question. One sec."],
 }
 
 
@@ -399,8 +398,10 @@ TOOLS = [
         "name": "web_search", "description": "Search the web for current or factual info (news, sport, prices, opening times, events).",
         "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
     {"type": "function", "function": {
-        "name": "think_harder", "description": "Think much harder about this request (long writing, planning, tricky "
-                                                "reasoning). Buddy asks the user's permission first.",
+        "name": "think_harder", "description": "Hand this to your smarter self: you say \"one sec\" and answer "
+        "with a smarter model (a couple of seconds slower). Use it for anything that needs real thought: advice, "
+        "feelings, planning, explaining something tricky, opinions, comparing options, maths, longer writing. Not "
+        "for quick facts, chat or commands.",
         "parameters": {"type": "object", "properties": {"reason": {"type": "string"}}}}},
 ]
 CHECK_TOOLS = {"school", "timetable", "get_weather", "web_search", "set_reminder", "list_alarms", "notes",
@@ -431,7 +432,7 @@ Rules:
 - Before clear_memory, ask the user to confirm; only call it with confirmed=true after they say yes.
 - For news, sport, prices, opening hours or anything recent, use web_search. (You've already said "one sec, \
 I'll check" out loud before searching, so don't start your answer with that.)
-- For long writing, planning or tricky reasoning, call think_harder (it asks the user first).
+- For advice, planning, tricky explanations or longer writing, call think_harder (you say "one sec" first).
 - For questions about yourself (speed, settings, voice credits) use get_settings. Change a setting with \
 change_setting only when asked or after they agree to your offer, and say what changed in plain words.
 - If you ask the user something, end with a question mark.
@@ -502,7 +503,7 @@ looks odd, go with what fits ("just a day" after "which day?" = "just today").
 say "Got it"; never ask "shall I save that?". Forget/update_memory use the memory's id. Ask before clear_memory; \
 call it with confirmed=true only after a yes.
 - News, sport, prices, opening hours or anything recent: web_search (you've already said "one sec, I'll check").
-- Long writing, planning or tricky reasoning: think_harder.
+- Advice, planning, tricky explanations, longer writing: think_harder (you say "one sec" first).
 - Questions about yourself (how fast you are, your settings, your voice credits): get_settings. Change a setting \
 with change_setting only when they ask or say yes to your offer; say what changed in plain words, never setting names.
 - Never say you did something unless a tool confirmed it. If a tool finds nothing, try another way before giving up.
@@ -719,6 +720,9 @@ class Brain:
         # tomorrow, sorry"): those go to Claude, with the whole conversation.
         if DO_SOMETHING.search(t0):
             return None
+        if re.search(r"\bwhat(?:'s| is)? (?:the )?(?:day|date)\b|\bwhat(?:'s| is) today\b|\bwhat day is it\b", t0) \
+                and not re.search(r"\b(lesson|class|school|timetable|period)", t0):
+            return None  # "what is today?" wants the day and date, not the lessons (Dec 2026)
         days = re.findall(r"\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", t0)
         if len(set(days)) > 1 and re.search(r"\b(or|sorry|i mean|actually|no wait)\b", t0):
             return None
@@ -1520,9 +1524,8 @@ class Brain:
                 return Reply(text, actions, model=model, intent=intent, streamed=bool(heard) and bool(res.content))
             names = [c["function"]["name"] for c in res.tool_calls]
             if "think_harder" in names and tier != "smart":
-                # Thinking hard is slower and costs more, so ask first. A yes reruns it (see _pending).
-                conv.pending = {"intent": "think", "text": request}
-                return Reply(THINK_OFFER, actions, model=model, intent="think_offer", follow_up=True)
+                # A harder one: "one sec", then the smarter model answers it (no asking first, since Dec 2026).
+                return await self._llm(request, conv, ctx, tier="smart", allow_think=False)
             messages.append(res.assistant_message)
             info_needed = False
             for call in res.tool_calls:

@@ -199,3 +199,9 @@ def test_chat_and_commands_skip_the_fact_check():
         assert FACT_QUESTION.search(text), text
     for text in ("Okay, say hello, my guy.", "One more time.", "check the speed again based on your last answers"):
         assert not FACT_QUESTION.search(text), text
+
+
+def test_what_is_today_is_the_date_not_the_timetable(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    assert brain._timetable_quick("Anybody. Um, what is today?") is None
+    assert brain._timetable_quick("what day is it") is None

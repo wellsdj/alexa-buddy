@@ -1469,17 +1469,39 @@ class Hub:
         if not intents.strip_wake(text):  # just "hey buddy" and a pause: wait for the question
             await s.start_listening(earcon=False, no_speech_s=6.0)
             return
-        if follow_up and not self.conv.pending:
-            # Said while Buddy waited after speaking, with no "hey buddy": an answer for it, or someone talking to
-            # somebody else / about something unrelated? Then stay quiet instead of answering it. (Not when Buddy or
-            # a job is waiting on an answer: that's always for it. Dec 2026: the LTA username was thrown away.)
-            self.judge.hear(text)
-            if not await self.judge.is_reply(text, self.conv.last_reply):
-                self.record("heard", session=s.id, heard=text, for_buddy=False, how=self.judge.last_how, stt_ms=stt_ms)
-                await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
-                await s.set_state("idle")
-                return
-        await self.respond(s, text, stt_ms=stt_ms)
+        await self.respond(s, text, stt_ms=stt_ms, judge=self._start_judge(text, follow_up))
+
+    JUDGE_MIN_WORDS = 7  # after "hey buddy": shorter than this is plainly for Buddy ("what's the weather")
+
+    def _start_judge(self, text: str, follow_up: bool) -> "asyncio.Task | None":
+        """Was this said to Buddy, or to someone else? Checked (by Sonnet) at the same time as the answer is worked
+        out, so it costs no extra wait; the answer is dropped if it wasn't. Dec 2026: "Hey buddy. Oh my god, you went
+        to Barcelona?" (to a friend) got answered, and "maybe a bit less, like..." (to Buddy) got ignored."""
+        if self.conv.pending:
+            return None  # Buddy or a job is waiting on an answer: that's always for it (the LTA username)
+        rest = intents.strip_wake(text).strip()
+        if not rest or intents.is_off(rest):
+            return None
+        if follow_up and not intents.has_wake(text):
+            if self.conv.last_reply.rstrip().endswith("?"):
+                return None  # the answer to its question, however odd it sounds ("Yes.")
+        elif len(rest.split()) < self.JUDGE_MIN_WORDS:
+            return None
+        self.judge.hear(text)
+        since = 0 if follow_up else (time.time() - self.last_spoke_at if self.last_spoke_at else 1e9)
+        return asyncio.create_task(self.judge.addressed(text, self.conv.last_reply, since))
+
+    def _undo_turn(self, text: str, reply: "Reply") -> None:
+        """Take a turn back out of the conversation (it turned out not to be for Buddy)."""
+        h = self.conv.history
+        for role, content in (("assistant", reply.text), ("user", text)):
+            for i in range(len(h) - 1, max(-1, len(h) - 4), -1):
+                said = h[i]["content"]
+                if h[i]["role"] == role and (said == content or role == "user" and said and said in content):
+                    # (the brain keeps the user's words without "hey buddy", so look for them inside what was heard)
+                    del h[i]
+                    break
+        self.conv.save()
 
     async def _second_listen(self, audio: np.ndarray, speech_s: float) -> str:
         """Speech was heard but no words came out: try again with the quiet start and end trimmed
@@ -1765,7 +1787,7 @@ class Hub:
         await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": text})
         await s.speak(text)
 
-    async def respond(self, s: Session, text: str, stt_ms: int = 0) -> None:
+    async def respond(self, s: Session, text: str, stt_ms: int = 0, judge: "asyncio.Task | None" = None) -> None:
         if len(text.split()) > 4:  # "okay thanks" isn't moving on to something else
             self.last_user_at = time.time()
         s.turn_running += 1
@@ -1773,8 +1795,10 @@ class Hub:
         if timer:
             timer.text = text
         try:
-            await self._respond(s, text, stt_ms)
+            await self._respond(s, text, stt_ms, judge)
         finally:
+            if judge is not None and not judge.done():
+                judge.cancel()
             s.turn_running -= 1
             self.finish_timing(timer)  # if Buddy didn't speak (it's already done if it did)
 
@@ -1782,7 +1806,7 @@ class Hub:
         if timer and self.settings["timing_log"]:
             timer.finish(self.settings.data_dir, self.record)
 
-    async def _respond(self, s: Session, text: str, stt_ms: int = 0) -> None:
+    async def _respond(self, s: Session, text: str, stt_ms: int = 0, judge: "asyncio.Task | None" = None) -> None:
         speaker, s.speaker = s.speaker, {}
         audio, s.turn_audio = s.turn_audio, None
         spelling = (self.conv.pending or {}).get("intent") == "wifi_pass"
@@ -1801,7 +1825,7 @@ class Hub:
                "speaker": speaker.get("name") or self._same_speaker() or (
                    "unknown voice" if speaker.get("score", 0) > 0 else "")}
         speech, speaking = None, None
-        if self._can_stream(s, starting, speaker):
+        if judge is None and self._can_stream(s, starting, speaker):  # (being checked: hold it until it's clear)
             # Speak Claude's answer while it's being written (speech.py).
             speech = SpeechStream(self, timing.current.get(), live=await s.take_live())
             name = speaker.get("name", "")
@@ -1828,6 +1852,18 @@ class Hub:
             log.exception("brain failed")
             reply = Reply("Ah, sorry, something went a bit wrong on my end. Give it another go?", intent="error")
             self.record("error", where="brain", error=str(e))
+        if judge is not None:
+            try:
+                verdict = await asyncio.wait_for(judge, timeout=4.0)
+            except Exception:  # noqa: BLE001 - can't tell: answer, as before
+                verdict = None
+            if verdict is False:
+                self._undo_turn(text, reply)
+                self.record("heard", session=s.id, heard=text, for_buddy=False, how="checked alongside the answer",
+                            stt_ms=stt_ms)
+                await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
+                await s.set_state("idle")
+                return
         if ctx.get("hint_used"):
             self.offered[hint_kind] = time.time()
             self.record("offered_help", kind=hint_kind)

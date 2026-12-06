@@ -2,7 +2,7 @@
 import asyncio
 
 from buddy.alarms import AlarmStore
-from buddy.brain import THINK_OFFER, Brain, Conversation
+from buddy.brain import Brain, Conversation
 from buddy.claude import ClaudeLLM
 from buddy.memory import MemoryManager, MemoryStore
 from buddy.weather import Weather
@@ -56,37 +56,28 @@ def test_web_search_uses_claude_search(settings, apis, claude):
     assert not apis.chat_requests  # only Claude is asked
 
 
-def test_deep_thinking_asks_permission_first(settings, apis, claude):
+def test_a_harder_question_gets_one_sec_and_sonnet(settings, apis, claude):
+    """Dec 2026: no more "want me to have a proper think?": Haiku hands it on, Buddy says "one sec", Sonnet answers."""
     brain = make_brain(settings, apis, claude)
-    conv = Conversation()
-    claude.script = [claude_message(claude_tool("think_harder", {"reason": "planning"}))]
-    r = run(brain.handle("plan my whole week of meals and workouts", conv))
-    assert r.text == THINK_OFFER and r.follow_up and len(claude.requests) == 1
-    claude.script = [claude_message(claude_text("Here's a proper plan."))]
-    r = run(brain.handle("yes please", conv))
+    said = []
+
+    async def say(text):
+        said.append(text)
+    claude.script = [claude_message(claude_tool("think_harder", {"reason": "planning"})),
+                     claude_message(claude_text("Here's a proper plan."))]
+    r = run(brain.handle("plan my whole week of meals and workouts", Conversation(), {"say": say}))
     assert r.text == "Here's a proper plan." and r.intent == "llm_deep"
+    assert said and "one sec" in said[0].lower()
     deep = claude.requests[1]
-    assert deep["output_config"]["effort"] == "high"
+    assert deep["model"] == "claude-sonnet-5-5" and deep["output_config"]["effort"] == "medium"
+    assert "think_harder" not in {t["name"] for t in deep["tools"]}
     assert deep["messages"][-1] == {"role": "user", "content": "plan my whole week of meals and workouts"}
-
-
-def test_saying_no_to_thinking_gives_a_quick_answer(settings, apis, claude):
-    brain = make_brain(settings, apis, claude)
-    conv = Conversation()
-    claude.script = [claude_message(claude_tool("think_harder", {}))]
-    run(brain.handle("plan my week", conv))
-    claude.script = [claude_message(claude_text("Quick version: rest on Sunday."))]
-    r = run(brain.handle("no, just tell me", conv))
-    assert r.text == "Quick version: rest on Sunday."
-    quick = claude.requests[1]
-    assert quick["output_config"]["effort"] == "low"
-    assert "think_harder" not in {t["name"] for t in quick["tools"]}
 
 
 def test_asking_to_think_hard_skips_the_question(settings, apis, claude):
     brain = make_brain(settings, apis, claude)
     run(brain.handle("think it through properly: should I get a heat pump", Conversation()))
-    assert claude.requests[0]["output_config"]["effort"] == "high"
+    assert claude.requests[0]["output_config"]["effort"] == "medium" and claude.requests[0]["model"] == "claude-sonnet-5-5"
 
 
 def test_off_puts_buddy_to_sleep(settings, apis, claude):

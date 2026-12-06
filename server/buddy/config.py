@@ -29,7 +29,8 @@ DEFAULTS: dict[str, Any] = {
     "temperature_unit": "celsius",
     "room_listening_on": False,  # off: Buddy only wakes for "hey buddy" (True: also answers room talk meant for it)
     "claude_fast_model": "claude-haiku-5-5",
-    "claude_smart_model": "claude-haiku-5-5",
+    "claude_smart_model": "claude-sonnet-5-5",  # hard questions ("one sec..."): Sonnet, smarter but slower
+    "claude_judge_model": "claude-sonnet-5-5",  # "was that said to me?": Haiku got it wrong both ways (Dec 2026)
     "tts_engine": "auto",  # auto | elevenlabs | piper | browser
     "elevenlabs_voice_id": "JBFqnCBsd6RMkjVDRZzb",  # the voice in use; "George": warm British male
     "spotify_client_id": "",  # from your own app at developer.spotify.com (no secret needed)

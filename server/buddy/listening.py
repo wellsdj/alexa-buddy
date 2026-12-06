@@ -38,6 +38,9 @@ For {name}: a question or request for it, a reply to what it just said or asked 
 one: speech recognition mishears), or "stop"/"thanks"/"off" to it.
 Not for {name}: talking to someone else, talking ABOUT {name} or how it works (e.g. "make it only answer when I say
 hey buddy"), reading or dictating something out, or anything unrelated to the conversation with no request in it.
+Starting with "hey buddy" doesn't settle it: people call friends "buddy" too. If the rest is plainly said to a person
+(their trip, their news, "you went to Barcelona?"), it's not for {name}. A comment on how {name} answered or should
+answer ("a bit less excited", "shorter", "just say hi") IS for {name}.
 If it could reasonably be an answer to {name}'s last question or carry on the conversation, it's for {name}. Only say
 false when it's clearly meant for someone else or clearly unrelated chatter.
 Reply with JSON only: {{"for_buddy": true}} or {{"for_buddy": false}}."""
@@ -113,7 +116,7 @@ class ContextJudge:
         msgs = [{"role": "system", "content": ADDRESSED_PROMPT.format(name=name, user=user)},
                 {"role": "user", "content": "\n".join(lines)}]
         try:
-            res = await asyncio.wait_for(self.llm.chat(msgs, tier="fast", json_mode=True, max_tokens=30), timeout=3.0)
+            res = await asyncio.wait_for(self.llm.chat(msgs, tier="judge", json_mode=True, max_tokens=30), timeout=3.5)
             m = re.search(r"\{.*\}", res.content or "", re.S)
             value = json.loads(m.group(0)).get("for_buddy") if m else None
         except Exception as e:  # noqa: BLE001 - never lose a turn over this check

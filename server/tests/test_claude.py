@@ -66,7 +66,7 @@ def test_deep_thinking_model_and_effort(settings, claude):
     settings.update({"claude_smart_model": "claude-sonnet-5-5"})
     run(ClaudeLLM(settings, claude.client()).chat([{"role": "user", "content": "plan my week"}], tier="smart"))
     assert claude.requests[0]["model"] == "claude-sonnet-5-5"
-    assert claude.requests[0]["output_config"] == {"effort": "high"}
+    assert claude.requests[0]["output_config"] == {"effort": "medium"}  # a spoken answer, not an essay
 
 
 def test_tool_loop_sends_thinking_and_results_back(settings, apis, claude):
@@ -97,7 +97,7 @@ def test_web_search_reports_failure_in_words(settings, claude):
     llm = ClaudeLLM(settings, claude.client())
     claude.script = [claude_message(claude_text("Arsenal won 2-1 "), claude_text("on Saturday."))]
     assert run(llm.web_search("arsenal score")) == "Arsenal won 2-1 on Saturday."
-    assert claude.requests[0]["tools"][0]["type"] == "web_search_20250305"
+    assert claude.requests[0]["tools"][0]["type"] == "web_search_20260209"  # (searches run on Sonnet now)
     claude.script = [claude_error(500, "api_error", "boom"), claude_error(500, "api_error", "boom")]
     assert run(llm.web_search("arsenal score")) == "Web search isn't available right now."
 
