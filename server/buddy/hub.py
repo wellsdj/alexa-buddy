@@ -1756,8 +1756,12 @@ class Hub:
         await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": line})
         await s.speak(line, then_listen=True)
 
-    async def announce(self, s: Session, text: str) -> None:
-        """Speak something that isn't a reply to what was just said, and show it in the chat."""
+    async def announce(self, s: Session, text: str, note: str = "") -> None:
+        """Speak something that isn't a reply to what was just said, and show it in the chat. It goes in the
+        conversation too, so "what were you saying?" afterwards gets it again, not "I wasn't saying anything"."""
+        if text:
+            self.conv.add("assistant", text, note or "(I said this on my own, not as an answer. If they ask what "
+                          "I was saying, or missed it, say it again.)")
         await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": text})
         await s.speak(text)
 
@@ -2445,8 +2449,8 @@ class Hub:
         busy = await self.pause_for_alarm(s)
         await s.earcon("chime")
         await asyncio.sleep(1.0)
-        self.conv.add("assistant", text, f"(my scheduled check: {a.label}; I said this unprompted)")
-        await self.announce(s, text)
+        await self.announce(s, text, f"(my scheduled check: {a.label}; I said this on my own. If they ask what I "
+                               "was saying, or missed it, say it again.)")
         self._soon(self._watch_heard(what))
         if busy:
             self._soon(self._resume_after_alarm(s, s.turns))

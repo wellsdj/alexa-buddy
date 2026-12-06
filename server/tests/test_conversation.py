@@ -143,3 +143,41 @@ def test_the_hub_keeps_the_conversation_on_disk(settings):
     hub = Hub(settings)
     hub.conv.add("user", "hello there")
     assert Hub(settings).conv.history[-1]["content"] == "hello there"
+
+
+def test_what_buddy_says_on_its_own_is_part_of_the_conversation(settings):
+    """Dec 2026: after the morning briefing, "what were you saying?" got "I hadn't said anything important" and
+    then "I didn't have anything planned to say": the briefing (like reminders) was spoken but never kept."""
+    from tests.test_quiet_wake import setup
+    hub, s, ws, spoken = setup(settings, "")
+    briefing = "Good morning, Wells. It's 9:52 AM on Sunday. Right now in Richmond it's 9 degrees and overcast."
+    asyncio.run(hub.announce(s, briefing))
+    last = hub.conv.history[-1]
+    assert last["role"] == "assistant" and last["content"].startswith("Good morning")
+    assert spoken == [briefing]
+    messages = hub.conv.recent_lines(6)
+    assert "9 degrees" in " ".join(messages)  # (what the "is this for Buddy?" check sees too)
+
+
+def test_ten_minutes_ago_is_not_just_now(settings, apis, claude):
+    """Dec 2026: "do you know what I just said?" ten minutes later got "yes" and the line from ten minutes ago."""
+    brain = make_brain(settings, apis, claude)
+    conv = Conversation()
+    conv.add("user", "My favourite colour is green")
+    conv.add("assistant", "Nice, green it is.")
+    for m in conv.history:
+        m["t"] -= 600
+    run(brain.handle("do you know what I just said?", conv))
+    req = claude.requests[-1]
+    system = json.dumps(req["system"])
+    assert "about 10 minutes ago" in system and "Just now" in system
+    assert "(about 10 minutes later) do you know what I just said?" in json.dumps(req["messages"])
+
+
+def test_a_quick_follow_up_has_no_timing_note(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    conv = Conversation()
+    conv.add("user", "My favourite colour is green")
+    conv.add("assistant", "Nice, green it is.")
+    run(brain.handle("do you know what I just said?", conv))
+    assert "Timing:" not in json.dumps(claude.requests[-1]["system"])

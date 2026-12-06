@@ -549,6 +549,15 @@ LEAVING = re.compile(r"\b(leave you to it|let you get on|i'?ll be here if|here i
                      r"talk (to you )?later|catch you later|i'?ll let you go)\b", re.I)
 
 
+def ago_words(seconds: float) -> str:
+    """90 -> "about 2 minutes", 7200 -> "about 2 hours" (for telling Claude how long ago something was said)."""
+    if seconds < 90:
+        return f"{int(seconds)} seconds"
+    if seconds < 5400:
+        return f"about {round(seconds / 60)} minutes"
+    return f"about {round(seconds / 3600)} hours"
+
+
 def speakable(text: str, limit: int = 900) -> str:
     t = re.sub(r"https?://\S+", "", text or "")
     t = re.sub(r"```.*?```", "", t, flags=re.S)
@@ -1434,12 +1443,20 @@ class Brain:
             if m.get("note"):
                 content = f"(Background note, not spoken: {m['note']})\n{content}"
             t = m.get("t")
-            if t and prev_t and t - prev_t > 300:
-                content = f"({round((t - prev_t) / 60)} minutes later) {content}"
+            if t and prev_t and t - prev_t > 60:
+                content = f"({ago_words(t - prev_t)} later) {content}"
             prev_t = t or prev_t
             messages.append({"role": m["role"], "content": content})
-        if prev_t and time.time() - prev_t > 300:
-            text = f"({round((time.time() - prev_t) / 60)} minutes later) {text}"
+        gap = time.time() - prev_t if prev_t else 0
+        if gap > 60:
+            text = f"({ago_words(gap)} later) {text}"
+        if gap > 45:
+            # Said in the system prompt as well: Haiku tended to miss the marker and treat a line from ten minutes
+            # ago as "what I just said".
+            messages[1 if static else 0]["content"] += (
+                f"\nTiming: the last line before this new message was said {ago_words(gap)} ago. \"Just now\" or "
+                "\"what I just said\" means the last half minute or so: nothing was said then, so say so honestly "
+                "(e.g. \"Not just now, but about ten minutes ago you said ...\").")
         messages.append({"role": "user", "content": f"[{ctx['speaker']}] {text}" if ctx.get("speaker") else text})
         tools = TOOLS if allow_think else [t for t in TOOLS if t["function"]["name"] != "think_harder"]
         try:
