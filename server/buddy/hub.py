@@ -105,9 +105,15 @@ def user_sound(data_dir, name: str) -> bytes:
     from pathlib import Path
     f = Path(data_dir) / "sounds" / f"{name}.pcm"
     try:
-        return f.read_bytes()[: int(1.5 * BYTES_PER_S)] if f.exists() else _sound(name)
+        raw = f.read_bytes()[: int(1.5 * BYTES_PER_S)] if f.exists() else _sound(name)
     except OSError:
         return b""
+    # Played at half loudness (Dec 2026: the calling, sent and received sounds were too loud next to Buddy's voice).
+    pcm = np.frombuffer(raw[: len(raw) - len(raw) % 2], dtype=np.int16)
+    return (pcm * USER_SOUND_GAIN).astype(np.int16).tobytes()
+
+
+USER_SOUND_GAIN = 0.5
 
 
 STARTUP_SOUND = _sound("startup")  # the desk unit has just been switched on

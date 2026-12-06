@@ -181,3 +181,16 @@ def test_nothing_on_the_mac_is_used_for_calls():
     code = (src / "messaging.py").read_text() + (src / "brain.py").read_text()
     for gone in ("tel:", "FaceTime\"", "PRESS_CALL", "on the Mac now"):
         assert gone not in code, gone
+
+
+def test_a_refusal_twilio_gives_no_number_for_still_says_why(settings):
+    """Dec 2026: the trial refused the call with error 0 and Buddy only said "Twilio wouldn't take it"."""
+    hub, s, ws, spoken, fake, sent = calling(settings)
+    fake.refuse = {"code": 0, "http_error": 400, "message": "Invalid or disallowed parameters provided - trial "
+                   "accounts have limited parameter access, upgrade your account to unlock full functionality"}
+    asyncio.run(hub.calls.start(s, "Nokia", "07900900999"))
+    assert "free trial" in spoken[0] and "Upgrading" in spoken[0]
+    hub, s, ws, spoken, fake, sent = calling(settings)
+    fake.refuse = {"code": 99999, "http_error": 400, "message": "Something odd."}
+    asyncio.run(hub.calls.start(s, "Nokia", "07900900999"))
+    assert spoken[0] == "I couldn't start the call: Twilio wouldn't take it (Something odd)."

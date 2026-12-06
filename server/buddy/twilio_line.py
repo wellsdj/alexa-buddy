@@ -89,6 +89,16 @@ class TwilioLine:
         except (TypeError, ValueError):
             return ""
 
+    def _refusal(self, r: dict) -> str:
+        """Why Twilio said no, in plain words (Dec 2026: "Twilio wouldn't take it" hid that it was a trial limit)."""
+        why = self.why(r.get("code"))
+        if why:
+            return why
+        said = str(r.get("message") or "")
+        if "trial" in said.lower():
+            return "my phone line is still on Twilio's free trial, which doesn't allow this. Upgrading the account fixes it"
+        return "Twilio wouldn't take it" + (f" ({said[:120].rstrip('. ')})" if said else "")
+
     async def text(self, to: str, body: str) -> str:
         """Hand a text to Twilio. Returns its id (for `result` later). Raises LineError if Twilio refused it."""
         try:
@@ -102,7 +112,7 @@ class TwilioLine:
             if r["http_error"] == 401:
                 raise LineError("The message didn't go: Twilio didn't accept my details. Check the Account SID and "
                                 "Auth Token on the Contacts page.")
-            raise LineError("The message didn't go: " + (self.why(r.get("code")) or "Twilio wouldn't take it") + ".")
+            raise LineError("The message didn't go: " + self._refusal(r) + ".")
         return r.get("sid", "")
 
     # ---------- calls ----------
@@ -120,8 +130,7 @@ class TwilioLine:
             if r["http_error"] == 401:
                 raise LineError("I couldn't start the call: Twilio didn't accept my details. Check the Phone line "
                                 "tab in my settings.")
-            raise LineError("I couldn't start the call: " + (self.why(r.get("code")) or "Twilio wouldn't take it")
-                            + ".")
+            raise LineError("I couldn't start the call: " + self._refusal(r) + ".")
         return r.get("sid", "")
 
     async def call_status(self, sid: str) -> str:

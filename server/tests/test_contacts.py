@@ -181,6 +181,9 @@ def test_your_own_sounds_come_from_the_data_folder_and_fit_the_speaker(settings)
     (d / "message_sent.pcm").write_bytes(b"\x01\x00" * 16000 * 4)  # 4 seconds: too long for the desk unit
     assert len(user_sound(settings.data_dir, "message_sent")) == int(1.5 * BYTES_PER_S)
     assert user_sound(settings.data_dir, "no_such_sound") == b""
+    (d / "calling.pcm").write_bytes(b"\x10\x27" * 100)  # 10000
+    import numpy as np
+    assert set(np.frombuffer(user_sound(settings.data_dir, "calling"), np.int16)) == {5000}  # half as loud
 
 
 def test_text_nokia_hello_needs_no_claude_and_asks_only_once(settings, apis, claude, tmp_path):
