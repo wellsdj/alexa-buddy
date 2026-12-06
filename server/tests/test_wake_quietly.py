@@ -159,3 +159,56 @@ def test_the_check_uses_sonnet_and_knows_about_friends_called_buddy(settings):
     from buddy.listening import ADDRESSED_PROMPT
     assert ClaudeLLM(settings).model("judge") == "claude-sonnet-5-5"
     assert "Barcelona" in ADDRESSED_PROMPT and "a bit less excited" in ADDRESSED_PROMPT
+
+
+@pytest.mark.real_for_buddy_check
+def test_talk_to_mum_after_buddy_asks_something_is_checked(settings):
+    """Dec 2026: after "What time should I set it for?", "Okay. I know" and "What's up?" (said to their mum) were
+    both answered: anything after a question was taken as the answer, unchecked. Now only a plain answer skips the
+    check, and what was overheard is kept so Buddy knows someone else is there."""
+    hub, s, ws, spoken = setup(settings, "Okay. I know")
+    hub.judge.llm = FakeLLM(['{"for_buddy": false}'])
+    hub.conv.add("user", "can you set an alarm every day? Bad, are you dog walking today? Yes, I am.")
+    hub.conv.add("assistant", "What time should I set it for?")
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5, follow_up="after"))
+    assert not spoken and s.state == "idle"
+    assert [said for _, said in hub.brain.overheard] == ["Okay. I know"]
+    # A plain answer to the question still needs no check.
+    from buddy.listening import looks_like_answer
+    assert looks_like_answer("Half seven.") and looks_like_answer("Yes please")
+    assert not looks_like_answer("What's up?") and not looks_like_answer("Okay. I know")
+
+
+def test_buddy_knows_someone_else_is_there_when_asked(settings, apis, claude):
+    """Then "Sorry, I was speaking to my mum, did you notice?" got "I did wonder... I'll leave you to it"."""
+    from buddy.brain import Conversation
+    from tests.fakes import claude_message, claude_text
+    from tests.test_llm_brain import make_brain, run
+    brain = make_brain(settings, apis, claude)
+    brain.overhear("What's up?")
+    claude.script = [claude_message(claude_text("Yes, I heard you chatting. What time for that daily alarm?"))]
+    run(brain.handle("Sorry, I was speaking to my mum, did you notice that?", Conversation()))
+    system = " ".join(b["text"] for b in claude.requests[0]["system"])
+    assert "Someone else is with them" in system and '"What\'s up?"' in system
+    assert "Don't say you'll leave them to it" in system
+    assert "Watch for another person in the room" in __import__("buddy.listening").listening.ADDRESSED_PROMPT
+
+
+def test_one_sec_after_a_second_but_not_for_a_quick_answer(settings):
+    """Dec 2026: "one sec" straight away when it's slow (over a second), nothing extra when the answer's quick."""
+    from buddy.brain import Reply
+    for delay, expect in ((0.2, False), (1.3, True)):
+        hub, s, ws, spoken = setup(settings, "")
+        said = []
+
+        async def interim(text):
+            said.append(text)
+        s.interim = interim
+
+        async def handle(text, conv, ctx, _d=delay):
+            await asyncio.sleep(_d)
+            return Reply("Paris.", intent="llm")
+        hub.brain.handle = handle
+        hub._can_stream = lambda *a, **k: False
+        asyncio.run(hub.respond(s, "what's the capital of France"))
+        assert bool(said) == expect and (not said or "sec" in said[0].lower()), (delay, said)

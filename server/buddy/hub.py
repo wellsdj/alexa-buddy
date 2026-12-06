@@ -41,7 +41,7 @@ from .audio import Leveller, peak_db, rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
 from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
-from .listening import ContextJudge
+from .listening import ContextJudge, looks_like_answer
 from .memory import MemoryManager, MemoryStore
 from .alarm_sounds import AlarmSounds
 from .study import StudyStore, StudyWorker
@@ -64,7 +64,8 @@ AS_I_WAS_SAYING = ["Sorry about that! As I was saying,", "Oh sorry, where was I?
                    "Sorry about that. Anyway, as I was saying,"]
 YOU_WERE_SAYING = ["Oh sorry, you were saying?", "Sorry about that! What were you saying?", "Sorry! Go on, you were saying?"]
 QUIET_INTENTS = ("off", "stop", "empty", "snooze", "error", "llm_error", "repeat", "carry_on", "more_memory")
-STILL_WORKING = ["Hmm, one sec.", "Bear with me.", "Just a sec.", "Hang on a moment."]
+STILL_WORKING_AFTER_S = 1.0
+STILL_WORKING = ["One sec.", "Hmm, one sec.", "Just a sec."]
 # The day's warm-up (yellow fading light on the desk unit): at least this long so it's seen, at most this long.
 WARM_UP_MIN_S = 3.0
 WARM_UP_MAX_S = 45.0
@@ -1483,8 +1484,10 @@ class Hub:
         if not rest or intents.is_off(rest):
             return None
         if follow_up and not intents.has_wake(text):
-            if self.conv.last_reply.rstrip().endswith("?"):
-                return None  # the answer to its question, however odd it sounds ("Yes.")
+            if self.conv.last_reply.rstrip().endswith("?") and looks_like_answer(rest):
+                return None  # plainly the answer to its question ("Yes.", "Half seven.")
+            # Anything else is checked too: Dec 2026, after "What time should I set it for?", "Okay. I know" and
+            # "What's up?" (said to their mum) both got answered.
         elif len(rest.split()) < self.JUDGE_MIN_WORDS:
             return None
         self.judge.hear(text)
@@ -1838,8 +1841,10 @@ class Hub:
         work = asyncio.create_task(self.brain.handle(text, self.conv, ctx))
         s.reply_task = work
         try:
-            # Still nothing after a few seconds (and no "one sec" yet)? Say so, rather than leave a silence.
-            done, _ = await asyncio.wait({work}, timeout=3.5)
+            # Nothing to say yet after a second (and no "one sec" yet)? Say "one sec" rather than leave a silence;
+            # a quick answer is just said. (Dec 2026: was 3.5 s.) While the "was it for me?" check runs, wait
+            # longer: a "one sec" to talk meant for someone else would be odd.
+            done, _ = await asyncio.wait({work}, timeout=STILL_WORKING_AFTER_S if judge is None else 3.0)
             if not done and not ctx.get("said_while") and not (speech and speech.started):
                 ctx["said_while"] = True
                 await s.interim(random.choice(STILL_WORKING))
@@ -1859,6 +1864,7 @@ class Hub:
                 verdict = None
             if verdict is False:
                 self._undo_turn(text, reply)
+                self.brain.overhear(intents.strip_wake(text).strip() or text)
                 self.record("heard", session=s.id, heard=text, for_buddy=False, how="checked alongside the answer",
                             stt_ms=stt_ms)
                 await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')

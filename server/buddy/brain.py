@@ -102,6 +102,8 @@ OWN_RECORD_NOTE = re.compile(r"saved timetable|school portal|their homework|my r
 FOLLOW_ON = re.compile(r"\b(that|those|these|this|it|them|then|there|order|after|before|first|last|next|again)\b",
                        re.I)
 
+OVERHEARD_KEEP_S = 10 * 60  # lines heard for someone else, kept so Buddy knows another person's there
+
 THINK_OFFER = "That's a meaty one. It'll take a few more seconds, but want me to have a proper think about it?"
 
 
@@ -616,6 +618,7 @@ class Brain:
     def __init__(self, settings: Settings, llm, alarms: AlarmStore, memory: MemoryStore,
                  memory_mgr: MemoryManager, weather: Weather):
         self.settings = settings
+        self.overheard: list[tuple[float, str]] = []  # (when, what) heard but not for Buddy
         self.llm = llm
         self.alarms = alarms
         self.memory = memory
@@ -1415,6 +1418,10 @@ class Brain:
             memories=self.memory.render_for_prompt(1800),
         )
 
+    def overhear(self, text: str) -> None:
+        """Something was said near Buddy to someone else: kept a few minutes, so Buddy knows they're not alone."""
+        self.overheard = [o for o in self.overheard if time.time() - o[0] < OVERHEARD_KEEP_S][-7:] + [(time.time(), text)]
+
     async def system_parts(self) -> tuple[str, str]:
         """(the fixed part, cached; the part that changes every turn) of the quick system prompt."""
         now = self.now()
@@ -1472,6 +1479,15 @@ class Brain:
                        "not for someone else. Never write notes in brackets: everything you write is said aloud.")
             if ctx.get("present"):
                 system += f"\nHeard in the last 15 minutes: {', '.join(ctx['present'])}."
+        overheard = [(t, said) for t, said in self.overheard if time.time() - t < OVERHEARD_KEEP_S]
+        if overheard:
+            # Dec 2026: Buddy answered lines meant for their mum, then said it "did wonder" and left them to it.
+            system += ("\nSomeone else is with them: you just heard them talking to another person and stayed quiet "
+                       "(it wasn't for you): " + "; ".join(f'"{said[:150]}" ({ago_words(time.time() - t)} ago)'
+                                                          for t, said in overheard[-4:])
+                       + ". If they ask, say yes, you noticed, and what you heard. Now they're talking to you again: "
+                       "carry on with anything left open (a question you asked, something half set up). Don't say "
+                       "you'll leave them to it.")
         if conv.dropped:
             system += ("\nTopics the user asked you to drop (don't bring them up again unless they do): "
                        + "; ".join(conv.dropped[-6:]) + ".")

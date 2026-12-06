@@ -43,6 +43,9 @@ Starting with "hey buddy" doesn't settle it: people call friends "buddy" too. If
 answer ("a bit less excited", "shorter", "just say hi") IS for {name}.
 If it could reasonably be an answer to {name}'s last question or carry on the conversation, it's for {name}. Only say
 false when it's clearly meant for someone else or clearly unrelated chatter.
+Watch for another person in the room: the conversation may show someone else talking (a question to {user} and
+their answer, "are you dog walking today? yes I am", a mum or friend). Then short remarks that don't answer {name}'s
+question or ask it anything ("okay, I know", "what's up?", "yeah in a minute") are for that person, not {name}.
 Reply with JSON only: {{"for_buddy": true}} or {{"for_buddy": false}}."""
 
 
@@ -131,6 +134,17 @@ class ContextJudge:
 
 _YES_NO = re.compile(r"^\W*(yes|yeah|yep|yup|no|nope|nah|sure|ok(ay)?|please|go on|go ahead|do it|thanks|"
                      r"thank you|cheers|definitely|of course|not now|maybe)\b", re.I)
+
+
+_ANSWERISH = re.compile(r"\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half|quarter|"
+                        r"o'?clock|am|pm|noon|midnight|morning|evening|tonight|tomorrow|weekdays?|"
+                        r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", re.I)
+
+
+def looks_like_answer(text: str) -> bool:
+    """Plainly an answer to a question Buddy just asked: yes/no, a time, a day, or a single word."""
+    t = text.strip()
+    return bool(_YES_NO.match(t) and len(t.split()) <= 2) or bool(_ANSWERISH.search(t)) or len(t.split()) <= 1
 
 
 def _wake_near_start(text: str) -> bool:
