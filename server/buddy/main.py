@@ -734,7 +734,6 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         return {"contacts": [asdict(c) for c in hub.contacts.list()],
                 "email_address": settings["email_address"],
                 "gmail_password_set": bool(settings.secret("GMAIL_APP_PASSWORD")),
-                "messages_readable": hub.inbox.ok,
                 "twilio_account_sid": settings["twilio_account_sid"], "twilio_number": settings["twilio_number"],
                 "twilio_token_set": bool(settings.secret("TWILIO_AUTH_TOKEN")), "twilio_ready": hub.line.ready()}
 

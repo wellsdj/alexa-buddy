@@ -375,13 +375,13 @@ async function loadContacts(data) {
   $("email-address").value = data.email_address || "";
   $("email-note").textContent = data.email_address && data.gmail_password_set ? "Email is set up."
     : "Email isn't set up yet: add your Gmail address and an app password.";
-  $("inbox-note").textContent = data.messages_readable ? "Buddy can see texts coming in, and whether yours were delivered."
-    : "Buddy can't yet tell you when a text arrives or fails. To allow it: System Settings → Privacy & Security → Full Disk Access → switch on Terminal (or whatever runs Buddy), then restart Buddy.";
   $("twilio-sid").value = data.twilio_account_sid || "";
   $("twilio-number").value = data.twilio_number || "";
-  $("twilio-note").textContent = data.twilio_ready ? "Buddy's phone line is set up: texts go through it."
-    : data.twilio_token_set ? "Auth Token saved. Add the Account SID and the number too."
-    : "Not set up: texts go through Messages on this Mac.";
+  const missing = [!data.twilio_account_sid && "the Account SID (box 1)", !data.twilio_token_set && "the Auth Token (box 2)",
+    !data.twilio_number && "Buddy's number (box 3)"].filter(Boolean);
+  $("twilio-note").textContent = data.twilio_ready ? "All set: Buddy can send texts."
+    : "Not ready yet. Still needed: " + missing.join(", ") + ".";
+  $("twilio-token-state").textContent = data.twilio_token_set ? "saved (leave empty to keep it)" : "not saved yet";
   const list = $("contact-list");
   list.replaceChildren();
   if (!data.contacts.length) list.append(el("li", {}, el("span", { class: "note" }, "No one yet. Add someone above. Buddy also adds numbers and emails it finds in its memory.")));
@@ -392,8 +392,7 @@ async function loadContacts(data) {
       el("div", { class: "main" }, el("span", { class: "text" }, c.name + (c.relation ? ` (${c.relation})` : "")), el("div", { class: "sub" }, what)),
       el("button", { class: "icon-btn", title: "Edit", onclick: () => {
         $("contact-id").value = c.id; $("contact-name").value = c.name; $("contact-relation").value = c.relation;
-        $("contact-phone").value = c.phone; $("contact-email").value = c.email; $("contact-group").checked = c.group;
-        $("contact-members").value = c.members.join(", "); $("contact-members").hidden = !c.group;
+        $("contact-phone").value = c.phone; $("contact-email").value = c.email;
         $("contact-save").textContent = "Save";
       } }, "Edit"),
       el("button", { class: "icon-btn", title: "Delete", onclick: async () => {
@@ -1064,7 +1063,7 @@ function init() {
       document.querySelectorAll("[role=tab]").forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
       document.querySelectorAll(".panel").forEach((p) => (p.hidden = p.id !== "panel-" + tab.dataset.tab));
       if (tab.dataset.tab === "weather") loadWeather();
-      if (tab.dataset.tab === "contacts") loadContacts();
+      if (tab.dataset.tab === "contacts" || tab.dataset.tab === "phone") loadContacts();
       if (tab.dataset.tab === "activity") loadStatus();
       if (tab.dataset.tab === "speed") loadSpeed();
       if (vidRecording) stopMicAll();
@@ -1102,16 +1101,14 @@ function init() {
     } catch (err) { toast(err.message); }
   };
 
-  $("contact-group").onchange = () => { $("contact-members").hidden = !$("contact-group").checked; };
   $("contact-form").onsubmit = async (e) => {
     e.preventDefault();
     const id = $("contact-id").value;
     try {
       const r = await api("/api/contacts", { method: "POST", body: {
         ...(id ? { id: Number(id) } : {}), name: $("contact-name").value, relation: $("contact-relation").value,
-        phone: $("contact-phone").value, email: $("contact-email").value, group: $("contact-group").checked,
-        members: $("contact-members").value.split(",").map((x) => x.trim()).filter(Boolean) } });
-      $("contact-form").reset(); $("contact-id").value = ""; $("contact-members").hidden = true;
+        phone: $("contact-phone").value, email: $("contact-email").value, } });
+      $("contact-form").reset(); $("contact-id").value = "";
       $("contact-save").textContent = "Add";
       loadContacts(r);
       toast("Saved.");

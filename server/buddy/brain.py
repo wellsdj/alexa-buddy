@@ -275,14 +275,14 @@ TOOLS = [
             "repeat": {"type": "string"},
             "in_seconds": {"type": "integer"}}, "required": ["text"]}}},
     {"type": "function", "function": {
-        "name": "contact_someone", "description": "Email, text or phone one of the user's contacts, or text a group "
-        "chat. Call it straight away, without asking 'shall I send it?' yourself: the tool reads the message back "
+        "name": "contact_someone", "description": "Email, text or phone one of the user's contacts. "
+        "Call it straight away, without asking 'shall I send it?' yourself: the tool reads the message back "
         "and asks, and only sends when they say yes. The message is the user's "
         "own words (fix only plain mishearings, and turn 'tell him I'm late' into 'I'm running late'). If they "
         "haven't said who, or what to say, ask first (name the contacts you have).",
         "parameters": {"type": "object", "properties": {
             "how": {"type": "string", "enum": ["text", "email", "call"]},
-            "who": {"type": "string", "description": "as they said it: 'dad', 'my father', 'Emma', 'the family group'"},
+            "who": {"type": "string", "description": "as they said it: 'dad', 'my father', 'Emma'"},
             "message": {"type": "string", "description": "what to send (not for a call)"},
             "subject": {"type": "string", "description": "email subject: a few words, if they didn't give one"}},
             "required": ["how", "who"]}}},
@@ -1219,7 +1219,10 @@ class Brain:
             subject = str(a.get("subject", "")).strip()
             conv.pending = {"intent": "send", "how": "email", "id": c.id, "message": message, "subject": subject}
             return "ok: read back, waiting for yes", f'Here\'s the email to {c.name}: "{message}". Shall I send it?', []
-        if not c.group and not c.phone:
+        if c.group:
+            return ("error: Buddy can't text a group chat: its phone line texts one person at a time. Offer to "
+                    "text one of them."), "", []
+        if not c.phone:
             return (f"error: no mobile number saved for {c.name}"
                     + (" (you could email them)" if c.email else "") + ". They can add it in Buddy's settings."), "", []
         conv.pending = {"intent": "send", "how": "text", "id": c.id, "message": message}
@@ -1281,12 +1284,10 @@ class Brain:
                 await self.messenger.email(c.email, p.get("subject", ""), p["message"])
                 return Reply(f"Sent the email to {c.name}.", [{"type": "sound", "name": "message_sent"}],
                              intent="send")
-            sid = await self.messenger.text(c.chat or c.name if c.group else c.phone, p["message"],
-                                            group=c.group, sms=c.sms)
-            acts = [{"type": "sound", "name": "message_sent"}]
-            if not c.group:
-                acts.append({"type": "sent_text", "name": c.name, "phone": c.phone, **({"sid": sid} if sid else {})})
-            return Reply(f"Sent to {c.name}.", acts, intent="send")
+            sid = await self.messenger.text(c.phone, p["message"])
+            return Reply(f"Sent to {c.name}.", [{"type": "sound", "name": "message_sent"},
+                                                {"type": "sent_text", "name": c.name, "phone": c.phone, "sid": sid}],
+                         intent="send")
         except SendError as e:
             return Reply(str(e), intent="send")
 

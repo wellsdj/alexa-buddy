@@ -42,7 +42,6 @@ from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
 from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
 from .contacts import ContactBook
-from .inbox import Inbox
 from .listening import ContextJudge, looks_like_answer
 from .messaging import Messenger
 from .twilio_line import TwilioLine
@@ -1045,7 +1044,6 @@ class Hub:
         self.brain.contacts = self.contacts
         self.line = TwilioLine(settings)
         self.brain.messenger = Messenger(settings, line=self.line)
-        self.inbox = Inbox(self.contacts)
         self.asked_for_me_at = 0.0
         self.spotify = Spotify(settings)
         self.brain.spotify = self.spotify
@@ -1855,43 +1853,39 @@ class Hub:
     SENT_CHECKS = (4, 6, 10, 20)  # seconds between looks at how a text got on
 
     async def _check_sent(self, s: Session, name: str, phone: str, since: float, sid: str = "") -> None:
-        """A few seconds after a text: if it failed, say so, and why if Buddy's phone line knows (Dec 2026)."""
+        """A few seconds after a text: if it failed, say so, and why (Buddy's phone line knows; Dec 2026)."""
+        if not sid:
+            return
         for wait in self.SENT_CHECKS:
             await asyncio.sleep(wait)
-            if sid:
-                ok, why = await self.line.result(sid)
-                if ok is False:
-                    await self.announce(s, f"That message to {name} didn't get through: {why}.")
-                    return
-                if ok:
-                    return
-                continue
-            ok = await asyncio.to_thread(self.inbox.sent_ok, phone, since)
+            ok, why = await self.line.result(sid)
             if ok is False:
-                await self.announce(s, f"That message to {name} didn't go through. Messages couldn't deliver it.")
+                await self.announce(s, f"That message to {name} didn't get through: {why}.")
                 return
             if ok:
                 return
 
+    def _who(self, number: str):
+        """The contact with this phone number (matched on its last 9 digits), or None."""
+        tail = re.sub(r"\D", "", number or "")[-9:]
+        if len(tail) < 7:
+            return None
+        return next((c for c in self.contacts.list() if re.sub(r"\D", "", c.phone)[-9:] == tail), None)
+
     async def _inbox_loop(self) -> None:
-        """Texts coming in from people in Contacts: the message sound, then who it's from."""
-        synced = 0.0
+        """Texts sent to Buddy's own number by people in Contacts: the message sound, then who it's from."""
         while True:
             try:
                 await asyncio.sleep(5)
-                if time.time() - synced > 600:  # the people in the Messages sidebar, kept up to date
-                    synced = time.time()
-                    await asyncio.to_thread(self.inbox.sync_people)
-                if not self.contacts.list():
+                if not self.line.ready() or not self.contacts.list():
                     continue
-                new = await asyncio.to_thread(self.inbox.new_messages)
-                if self.line.ready():  # texts sent to Buddy's own number
-                    for m in await self.line.incoming():
-                        c = self.inbox._who(m["from"])
-                        if c is not None:
-                            new.append({"contact": c, "text": m["text"]})
-                        else:
-                            log.info("text to Buddy's number from someone not in Contacts: ignored")
+                new = []
+                for m in await self.line.incoming():
+                    c = self._who(m["from"])
+                    if c is not None:
+                        new.append({"contact": c, "text": m["text"]})
+                    else:
+                        log.info("text to Buddy's number from someone not in Contacts: ignored")
                 targets = self.devices() or list(self.sessions.values())
                 for m in new[-3:]:
                     c = m["contact"]
@@ -1902,9 +1896,8 @@ class Hub:
                             continue
                         await self.play_user_sound(s, "message_received")
                         await self.announce(s, f"You've got a message from {c.name}.", note=(
-                            f'(A text from {c.name} just arrived on the Mac: "{m["text"][:400]}". I only said who '
-                            "it's from. If they ask what it says, read it out.)" if m["text"] else
-                            f"(A text from {c.name} just arrived; I can't see what it says, it's in Messages.)"))
+                            f'(A text from {c.name} just arrived: "{m["text"][:400]}". I only said who '
+                            "it's from. If they ask what it says, read it out.)"))
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - never let this loop die
@@ -2360,7 +2353,7 @@ class Hub:
             await self.broadcast({"type": "volume", "level": act["level"]})
         elif kind == "sound":  # e.g. the "message sent" sound, played before Buddy says so
             await self.play_user_sound(s, act.get("name", ""))
-        elif kind == "sent_text":  # check in a moment that Messages really sent it
+        elif kind == "sent_text":  # ask Buddy's phone line in a moment whether it arrived
             self._soon(self._check_sent(s, act.get("name", ""), act.get("phone", ""), time.time(),
                                         act.get("sid", "")))
         elif kind == "stop":

@@ -2,7 +2,7 @@
 
 Set up on the Contacts tab: the Account SID and the phone number (settings), and the Auth Token (kept with the
 other keys, never sent back to the page). When all three are there, texts to one person go through Twilio instead
-of the Mac's Messages app:
+of the Mac's Messages app (which Buddy no longer uses at all):
 - sending returns at once, and a few seconds later Twilio says delivered, or failed and why (phone off, no such
   number, a landline...), which Buddy says out loud;
 - texts sent TO Buddy's number are picked up by asking Twilio every few seconds (nothing has to reach the Mac from

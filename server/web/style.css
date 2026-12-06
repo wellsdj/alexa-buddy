@@ -459,3 +459,9 @@ a.btn { text-decoration: none; }
 .speed-empty { color: var(--muted); font-size: 15px; }
 .voice-back { margin: 0 0 6px; }
 #contact-form input[type="text"], #contact-form input[type="tel"], #contact-form input[type="email"] { flex: 1 1 40%; min-width: 140px; }
+
+/* Phone line tab: one labelled box per line, so each is easy to find */
+.phone-line { display: grid; gap: 14px; max-width: 420px; }
+.phone-line label { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
+.phone-line label .note { font-weight: 400; }
+.phone-line .btn { justify-self: start; }

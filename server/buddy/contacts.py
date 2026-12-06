@@ -1,8 +1,8 @@
 """Contacts: the people (and group chats) Buddy can email, text or call for you.
 
 Kept in data/contacts.json and edited on the settings page (Contacts tab), or filled in from memory ("Dad's email
-is ..."). Each has a name, how you know them ("my dad"), and a phone number and/or email. A group is a group chat
-in the Mac's Messages app, found by its name there.
+is ..."). Each has a name, how you know them ("my dad"), and a phone number and/or email. Texts go through Buddy's own phone line, one
+person at a time (group chats can't be texted).
 
 Finding someone: "dad", "my father", "papa" all find the contact you saved as Dad. Family words are matched by
 rules (instant, free); anything else falls back to a quick Haiku guess over just the contacts list (Dec 2026).
@@ -64,8 +64,8 @@ class Contact:
     phone: str = ""
     email: str = ""
     sms: bool = False         # not an iPhone: texts go as normal SMS (through your iPhone), not iMessage
-    group: bool = False       # a group chat in Messages (its name there is `name`, or `chat` if given)
-    chat: str = ""            # the group chat's name in Messages, if different from `name`
+    group: bool = False       # a group chat (kept from before; Buddy's phone line can't text groups)
+    chat: str = ""            # the group chat's name, if different from `name`
     members: list[str] = field(default_factory=list)  # who's in the group (names), for context
     updated: float = field(default_factory=time.time)
 
