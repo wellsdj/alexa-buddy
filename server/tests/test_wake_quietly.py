@@ -70,11 +70,12 @@ def test_unsure_and_not_for_buddy_stays_quiet(settings):
     assert any(e["event"] == "wake_rejected" for e in hub.log)
 
 
-def test_unsure_but_it_was_a_question_answers_without_a_noise(settings):
+def test_unsure_but_it_was_a_question_makes_the_noise_once_then_answers(settings):
+    # Was "answers without a noise"; Dec 2026: most evening wakes were unsure, so there was never any noise.
     hub, s, ws, spoken = setup(settings, "Hey buddy, what time is it?")
     played = noises(s)
     asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5, silent="wake"))
-    assert spoken and not played  # straight to the answer
+    assert spoken and played == ["wake"]
 
 
 def test_no_noise_when_it_listens_for_a_reply_after_speaking(settings):

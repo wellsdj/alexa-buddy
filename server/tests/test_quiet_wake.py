@@ -225,3 +225,32 @@ def test_a_conversation_keeps_going_and_old_settings_are_moved_on(tmp_path):
     (tmp_path / "settings.json").write_text(json.dumps({"follow_up": "questions", "barge_in": True}))
     s = Settings(tmp_path)
     assert s["follow_up"] == "always" and s["barge_in"] is False
+
+
+def _count_wake_sounds(s):
+    played = []
+
+    async def wake_sound():
+        played.append(1)
+    s.wake_sound = wake_sound
+    return played
+
+
+def test_an_unsure_hey_buddy_still_makes_the_wake_noise_once_the_words_confirm_it(settings):
+    """Dec 2026: "after 6 there are no sound effects". In the evening "hey buddy" scored under "sure", so Buddy
+    listened in silence and answered with no wake noise."""
+    hub, s, ws, spoken = setup(settings, "Hey buddy, what time is it?")
+    played = _count_wake_sounds(s)
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5, silent="wake"))
+    assert played == [1] and spoken
+    hub, s, ws, spoken = setup(settings, "So anyway, hey buddy, what time is it?")
+    played = _count_wake_sounds(s)
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 2.5, silent="context", mentioned=True))
+    assert played == [1] and spoken
+
+
+def test_words_that_were_not_for_buddy_make_no_noise(settings):
+    hub, s, ws, spoken = setup(settings, "I'll put the kettle on then.")
+    played = _count_wake_sounds(s)
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5, silent="wake"))
+    assert played == [] and not spoken

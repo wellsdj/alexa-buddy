@@ -271,6 +271,12 @@ class Session:
         """Buddy is sure it heard "hey buddy"."""
         await self.play_sound(WAKE_SOUND)
 
+    async def wake_sound_once(self) -> None:
+        """The wake noise, unless it was just made for this same "hey buddy"."""
+        if time.time() - getattr(self, "wake_sounded_at", 0.0) > 20:
+            self.wake_sounded_at = time.time()
+            await self.wake_sound()
+
     async def play_sound(self, pcm: bytes) -> None:
         """A short sound effect through Buddy's speaker (follows the volume, doesn't change the light)."""
         if not pcm or not self.hub.settings["sound_effects"]:
@@ -485,7 +491,7 @@ class Session:
                     if wake.confident and sure:
                         # A clear "hey buddy" in a room that isn't quiet (the TV, people talking: most evenings).
                         # Dec 2026: it answered but never made its noise then, so it seemed to be in a quiet mood.
-                        self.hub._soon(self.wake_sound())
+                        self.hub._soon(self.wake_sound_once())
                     await self.start_listening(preroll_s=3.0, silent="context", earcon=False)
                     self.mentioned = True
                 return
@@ -1493,6 +1499,10 @@ class Hub:
                     await s.set_state("idle")
                     return
             self.record("wake_verified", session=s.id, heard=text)
+            if starts_buddy:
+                # Dec 2026: an unsure "hey buddy" (most evenings: a tired voice, the TV) was listened to in
+                # silence and answered with no wake noise at all. The words say "hey buddy": make the noise now.
+                await s.wake_sound_once()
             await self._accept(s, text, stt_ms)
             return
         if silent in ("context", "room"):
@@ -1508,6 +1518,8 @@ class Hub:
                 await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
                 await s.set_state("idle")
                 return
+            if silent == "context" and mentioned:
+                await s.wake_sound_once()  # "hey buddy" in a room that wasn't quiet: still gets its noise
             await self._accept(s, text, stt_ms)
             return
         if not text.strip() and speech_s >= 0.3:
