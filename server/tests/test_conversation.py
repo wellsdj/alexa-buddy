@@ -181,3 +181,21 @@ def test_a_quick_follow_up_has_no_timing_note(settings, apis, claude):
     conv.add("assistant", "Nice, green it is.")
     run(brain.handle("do you know what I just said?", conv))
     assert "Timing:" not in json.dumps(claude.requests[-1]["system"])
+
+
+def test_buddys_private_notes_are_never_said():
+    """Dec 2026: an answer began "(Background note, not spoken: What I did for this: get_settings..." out loud."""
+    from buddy.brain import speakable
+    echoed = ("(Background note, not spoken: What I did for this: get_settings({}) -> Answer speed: last 3.4 s "
+              "(goal 0.8 s). The slowest part is 'end-of-spee) Over my last three answers I averaged 3.4 seconds.")
+    assert speakable(echoed) == "Over my last three answers I averaged 3.4 seconds."
+    assert speakable("[[note, not spoken: I set a timer (id=ab12)]]\nSure, ten minutes it is.") == \
+        "Sure, ten minutes it is."
+
+
+def test_chat_and_commands_skip_the_fact_check():
+    from buddy.brain import FACT_QUESTION
+    for text in ("how tall is the eiffel tower", "Um, what's the capital of Peru", "is it true that bats are blind?"):
+        assert FACT_QUESTION.search(text), text
+    for text in ("Okay, say hello, my guy.", "One more time.", "check the speed again based on your last answers"):
+        assert not FACT_QUESTION.search(text), text

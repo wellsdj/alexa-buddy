@@ -86,8 +86,16 @@ async def say_while(ctx: dict, kind: str) -> None:
 # Ready-made replies that get reworded by Claude so they don't always sound the same. Not:
 # Claude's own answers (already natural), "say that again" (must repeat exactly), long lists, silence.
 MISMATCH = "WRONG_ANSWER"  # what the rewording step says when a quick answer doesn't fit the question
-REWORD = {"alarm", "alarm_in", "alarm_list", "alarm_cancel_all", "alarm_needs_time", "timer", "reminder", "snooze",
-          "volume", "weather", "thanks", "help", "time", "date", "voice", "music", "llm_tools", "llm_error"}
+# Rewording costs a Claude call (about a second), so since Dec 2026 only the weather is reworded: it's the one quick
+# answer that can miss the question (asked about tomorrow, got today), which the rewording step catches. The rest
+# (alarms, timers, thanks, the time...) are said as written, at once.
+REWORD = {"weather"}
+# Fact-checking costs another call (1-2 s). Only answers to real questions get it, not chat or commands
+# ("say hello", "one more time", "check the speed").
+FACT_QUESTION = re.compile(
+    r"\?|^(?:(?:um+|uh+|er+|okay|ok|so|right|and|hey buddy|buddy|well|yeah|nice)[,.]?\s+)*"
+    r"(?:who|what|what's|whats|when|where|which|why|how|is|are|was|were|does|do|did|can|could|will|would|has|have|"
+    r"tell me|explain)\b", re.I)
 
 THINK_OFFER = "That's a meaty one. It'll take a few more seconds, but want me to have a proper think about it?"
 
@@ -429,7 +437,7 @@ change_setting only when asked or after they agree to your offer, and say what c
 - If you ask the user something, end with a question mark.
 - Never say you did something unless a tool confirmed it.
 - Trust your earlier answers in this conversation, above all those your fact-checker confirmed (see the \
-background notes): they were right, so never doubt or walk them back unless the user shows they were wrong. "(Background note ...)" lines are your own \
+background notes): they were right, so never doubt or walk them back unless the user shows they were wrong. "[[note ...]]" lines are your own \
 private notes about earlier turns (for example a web search you did); use them, never read them out, and don't \
 apologise for or doubt earlier answers unless the user says they were wrong.
 - If something goes wrong, be relaxed and kind about it, say what you can do instead, and keep it short.
@@ -507,7 +515,7 @@ sound and what you've been talking about, and answer what they meant: talking ab
 Lockhart" means "display the login"; "set a lemon for seven" means an alarm. Don't mention the mistake; only ask \
 if you really can't tell.
 Context:
-- "(Background note ...)" lines are your own private notes about earlier turns: use them, never read them out. Trust \
+- "[[note ...]]" lines are your own private notes about earlier turns: use them, never read them out. Trust \
 your earlier answers, above all fact-checked ones, unless the user shows they were wrong.
 - If something goes wrong, be relaxed and kind about it, say what you can do instead, and keep it short."""
 
@@ -558,8 +566,16 @@ def ago_words(seconds: float) -> str:
     return f"about {round(seconds / 3600)} hours"
 
 
+NOTE_ECHO = re.compile(r"\[\[note.*?\]\]\s*|\(Background note, not spoken:[^\n]*?\)\s+(?=[A-Z])", re.I | re.S)
+
+
+def drop_notes(text: str) -> str:
+    """Claude sometimes copies its private notes about earlier turns into its answer: never say them."""
+    return NOTE_ECHO.sub("", text or "")
+
+
 def speakable(text: str, limit: int = 900) -> str:
-    t = re.sub(r"https?://\S+", "", text or "")
+    t = re.sub(r"https?://\S+", "", drop_notes(text))
     t = re.sub(r"```.*?```", "", t, flags=re.S)
     t = re.sub(r"\*\*|__|`|#+\s*|^\s*[-*•]\s+", "", t, flags=re.M)
     t = re.sub(r"\[(.*?)\]\(.*?\)", r"\1", t)
@@ -632,7 +648,7 @@ class Brain:
         # Questions about the user's own life (their lessons, homework, plans) can't be checked on the web.
         personal = re.search(r"\b(i|i'm|i've|i'll|my|me|mine|we|our|us)\b", text.lower())
         if (reply.intent in ("llm", "llm_deep") and reply.text and self.settings["fact_check"] and not own
-                and not personal):
+                and not personal and FACT_QUESTION.search(text.strip())):
             if reply.streamed:
                 ctx["check_later"] = True  # already being said: check it straight after (check_after)
             else:
@@ -1441,7 +1457,7 @@ class Brain:
             if m.get("speaker"):
                 content = f"[{m['speaker']}] {content}"
             if m.get("note"):
-                content = f"(Background note, not spoken: {m['note']})\n{content}"
+                content = f"[[note, not spoken: {m['note'].replace(']]', '] ]')}]]\n{content}"
             t = m.get("t")
             if t and prev_t and t - prev_t > 60:
                 content = f"({ago_words(t - prev_t)} later) {content}"

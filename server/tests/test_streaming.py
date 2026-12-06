@@ -1,4 +1,5 @@
 """Speaking Claude's answer while it's being written (speed change a)."""
+import re
 import asyncio
 import base64
 import json
@@ -145,7 +146,7 @@ def test_quick_commands_still_work_when_streaming_is_on(settings):
     hub, s, board, apis = streamed_hub(settings, claude)
     apis.transcripts = ["what time is it"]
     asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.0))
-    assert claude.requests == [] and ":" in " ".join(hub.tts.said)
+    assert claude.requests == [] and re.search(r"\d( AM| PM|:)", " ".join(hub.tts.said))  # (10 AM has no colon)
 
 
 def test_switching_streaming_off_waits_for_the_whole_answer(settings):
