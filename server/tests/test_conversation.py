@@ -205,3 +205,34 @@ def test_what_is_today_is_the_date_not_the_timetable(settings, apis, claude):
     brain = make_brain(settings, apis, claude)
     assert brain._timetable_quick("Anybody. Um, what is today?") is None
     assert brain._timetable_quick("what day is it") is None
+
+
+def test_a_follow_up_to_the_timetable_isnt_researched(settings, apis, claude):
+    """Dec 2026 bug: "what do I have on Monday?" was right, then "What in that order?" got "one sec", a web
+    search and "I couldn't find solid information": the fact-checker never saw the timetable from the turn before."""
+    settings.update({"fact_check": True})
+    brain = make_brain(settings, apis, claude)
+    conv = Conversation()
+    conv.add("user", "do you know what I have on Monday?")
+    conv.add("assistant", "On Monday you've got Maths, English, Food Tech and PE.",
+             "I read this straight from their saved timetable, so it's right: stand by it.")
+    claude.script = [claude_message(claude_text("Maths first, then English, Food Tech, and PE last."))]
+    r = run(brain.handle("What in that order?", conv))
+    assert r.text == "Maths first, then English, Food Tech, and PE last."
+    assert len(claude.requests) == 1  # no fact-check, no web search, no Sonnet retry
+
+
+def test_the_fact_checker_sees_the_conversation(settings, apis, claude):
+    """When a check does run, the checker gets the same conversation (with Buddy's notes) as the main model."""
+    settings.update({"fact_check": True})
+    brain = make_brain(settings, apis, claude)
+    conv = Conversation()
+    conv.add("user", "what's the tallest mountain in Wales?")
+    conv.add("assistant", "Snowdon, at 1,085 metres.", "My fact-checker confirmed this answer is correct.")
+    claude.script = [claude_message(claude_text("It's in Snowdonia, in the north.")),
+                     claude_message(claude_text('{"verdict": "correct", "why": "fine"}'))]
+    r = run(brain.handle("Where is the mountain you just said, exactly, which region is it in please?", conv))
+    assert r.text == "It's in Snowdonia, in the north."
+    check = str(claude.requests[1]["messages"])
+    assert "Snowdon, at 1,085 metres." in check and "fact-checker confirmed" in check
+    assert "facts about the user's own life" in str(claude.requests[1]["system"])

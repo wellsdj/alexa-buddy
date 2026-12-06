@@ -96,6 +96,12 @@ FACT_QUESTION = re.compile(
     r"(?:who|what|what's|whats|when|where|which|why|how|is|are|was|were|does|do|did|can|could|will|would|has|have|"
     r"tell me|explain)\b", re.I)
 
+# Notes Buddy writes when an answer came from its own records rather than general knowledge.
+OWN_RECORD_NOTE = re.compile(r"saved timetable|school portal|their homework|my reminders|their settings", re.I)
+# Words that point back at what was just said.
+FOLLOW_ON = re.compile(r"\b(that|those|these|this|it|them|then|there|order|after|before|first|last|next|again)\b",
+                       re.I)
+
 THINK_OFFER = "That's a meaty one. It'll take a few more seconds, but want me to have a proper think about it?"
 
 
@@ -165,6 +171,21 @@ class Conversation:
         """The last few lines, as "Wells: ..." / "Buddy: ...", for quick checks that need the context."""
         return [f'{"Buddy" if m["role"] == "assistant" else (m.get("speaker") or "User")}: {m["content"][:200]}'
                 for m in self.history[-n:]]
+
+    def context_lines(self, n: int = 12) -> str:
+        """The last lines with Buddy's private notes (where an answer came from), for helpers like the fact-checker
+        that must see the conversation just as the main model does."""
+        return "\n".join(f'{"Buddy" if m["role"] == "assistant" else (m.get("speaker") or "User")}: {m["content"][:400]}'
+                         + (f' [Buddy\'s note: {m["note"][:400]}]' if m.get("note") else "")
+                         for m in self.history[-n:])
+
+    def leans_on_records(self, text: str, n: int = 4) -> bool:
+        """A follow-up ("in what order?", "and after that?") to an answer Buddy read from its own records
+        (their timetable, their school portal): nothing on the web can check it."""
+        recent = [m for m in self.history[-n:] if m["role"] == "assistant"]
+        if not any(OWN_RECORD_NOTE.search(m.get("note", "")) for m in recent):
+            return False
+        return len(text.split()) <= 8 or bool(FOLLOW_ON.search(text))
 
     def earlier_text(self, now: float | None = None) -> str:
         now = now or time.time()
@@ -648,8 +669,9 @@ class Brain:
                "study_progress", "wifi"} & set(ctx.get("tools", []))
         # Questions about the user's own life (their lessons, homework, plans) can't be checked on the web.
         personal = re.search(r"\b(i|i'm|i've|i'll|my|me|mine|we|our|us)\b", text.lower())
+        # A follow-up to an answer from those records ("what's that in order?") is about them too.
         if (reply.intent in ("llm", "llm_deep") and reply.text and self.settings["fact_check"] and not own
-                and not personal and FACT_QUESTION.search(text.strip())):
+                and not personal and FACT_QUESTION.search(text.strip()) and not conv.leans_on_records(text)):
             if reply.streamed:
                 ctx["check_later"] = True  # already being said: check it straight after (check_after)
             else:
@@ -1039,7 +1061,7 @@ class Brain:
         options = [_WORDS[i] for i in range(1, min(len(names), 9) + 1)]
         return f"Which alarm sound, {', '.join(options[:-1])} or {options[-1]}?"
 
-    async def _check(self, question: str, answer: str, ctx: dict) -> dict:
+    async def _check(self, question: str, answer: str, ctx: dict, conv: Conversation | None = None) -> dict:
         """A strict, separate fact-checker. Returns {"verdict": correct | not_factual | unsure | wrong, "why": ...}."""
         evidence = "\n".join(f'- Web search for "{q}": {r[:1200]}' for q, r in ctx.get("searched", [])) or "(none)"
         now = self.now()
@@ -1053,9 +1075,15 @@ class Brain:
                   "opening times, anything after your knowledge) and there is no evidence supporting it, or you "
                   "can't tell.\n"
                   "- wrong: it contradicts the evidence or well-established facts.\n"
+                  "You see the conversation so far, just as the assistant did. The question may follow on from it "
+                  "(\"in what order?\", \"and after that?\"). Earlier answers and the assistant's notes about where "
+                  "they came from (the user's saved timetable, their school portal, their reminders, things they "
+                  "said) are facts about the user's own life: never call an answer unsure or wrong because the web "
+                  "can't confirm them. An answer that only uses them is not_factual, unless it contradicts them.\n"
                   f"Today is {now.strftime('%A %d %B %Y')}. Be strict about specifics (names, numbers, dates).")
         msgs = [{"role": "system", "content": system},
-                {"role": "user", "content": f"Question: {question}\nAnswer: {answer}\nEvidence:\n{evidence}"}]
+                {"role": "user", "content": (f"Conversation so far:\n{conv.context_lines() or '(none)'}\n\n" if conv else "")
+                 + f"Question: {question}\nAnswer: {answer}\nEvidence:\n{evidence}"}]
         try:
             with timing.span("check"):
                 res = await asyncio.wait_for(self.llm.chat(msgs, tier="fast", json_mode=True, max_tokens=300),
@@ -1073,7 +1101,7 @@ class Brain:
         checking each time; if nothing holds up, say so honestly rather than guess."""
         if reply.text.rstrip().endswith("?") or reply.intent == "think_offer":
             return reply  # asking the user something: nothing to check
-        verdict = await self._check(text, reply.text, ctx)
+        verdict = await self._check(text, reply.text, ctx, conv)
         log.info("fact-check: %s (%s)", verdict.get("verdict"), verdict.get("why", ""))
         if verdict["verdict"] in ("correct", "not_factual"):
             ctx["checked"] = "correct" if verdict["verdict"] == "correct" else ""
@@ -1092,7 +1120,7 @@ class Brain:
                                     allow_think=False, note=note, force_search=True)
             if not retry.text:
                 continue
-            verdict = await self._check(text, retry.text, ctx)
+            verdict = await self._check(text, retry.text, ctx, conv)
             log.info("fact-check after %s: %s (%s)", attempt, verdict.get("verdict"), verdict.get("why", ""))
             if verdict["verdict"] in ("correct", "not_factual"):
                 ctx["checked"] = "correct" if verdict["verdict"] == "correct" else ""
