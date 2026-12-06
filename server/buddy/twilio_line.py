@@ -37,6 +37,10 @@ WHY = {
     30006: "that's a landline, or their network can't take texts",
     30007: "their network blocked it as spam",
     30008: "the network couldn't deliver it",
+    21215: "my phone line isn't allowed to call that country yet",
+    21216: "my phone line isn't allowed to call that number",
+    21217: "that isn't a real phone number",
+    21219: "my phone line is still on its free trial, so it can only call numbers verified in Twilio",
 }
 
 
@@ -100,6 +104,39 @@ class TwilioLine:
                                 "Auth Token on the Contacts page.")
             raise LineError("The message didn't go: " + (self.why(r.get("code")) or "Twilio wouldn't take it") + ".")
         return r.get("sid", "")
+
+    # ---------- calls ----------
+    async def call(self, to: str, twiml: str, ring_for_s: int = 45) -> str:
+        """Ask Twilio to ring a number and follow `twiml` when it's answered. Returns the call's id."""
+        try:
+            r = await self._request("POST", "Calls.json", data={
+                "To": e164(to), "From": e164(self.settings["twilio_number"]), "Twiml": twiml,
+                "Timeout": str(ring_for_s)})
+        except Exception as e:  # noqa: BLE001
+            log.warning("twilio call failed: %s", e)
+            raise LineError("I couldn't start the call: I couldn't reach my phone line. Check the internet.")
+        if r.get("http_error"):
+            log.warning("twilio refused the call: %s %s", r.get("code"), r.get("message"))
+            if r["http_error"] == 401:
+                raise LineError("I couldn't start the call: Twilio didn't accept my details. Check the Phone line "
+                                "tab in my settings.")
+            raise LineError("I couldn't start the call: " + (self.why(r.get("code")) or "Twilio wouldn't take it")
+                            + ".")
+        return r.get("sid", "")
+
+    async def call_status(self, sid: str) -> str:
+        """queued, ringing, in-progress, completed, busy, no-answer, failed or canceled ('' if Twilio can't say)."""
+        try:
+            return (await self._request("GET", f"Calls/{sid}.json")).get("status", "")
+        except Exception as e:  # noqa: BLE001
+            log.info("twilio call check failed: %s", e)
+            return ""
+
+    async def hang_up(self, sid: str) -> None:
+        try:
+            await self._request("POST", f"Calls/{sid}.json", data={"Status": "completed"})
+        except Exception as e:  # noqa: BLE001
+            log.info("twilio hang-up failed: %s", e)
 
     async def result(self, sid: str) -> tuple[bool | None, str]:
         """(delivered?, why not). None while it's still on its way."""

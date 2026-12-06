@@ -44,6 +44,7 @@ from .config import MAX_REQUEST_SECONDS, Settings
 from .contacts import ContactBook
 from .listening import ContextJudge, looks_like_answer
 from .messaging import Messenger
+from .calls import Calls
 from .twilio_line import TwilioLine
 from .memory import MemoryManager, MemoryStore
 from .alarm_sounds import AlarmSounds
@@ -223,6 +224,8 @@ class Session:
         self.ring_buf: list[np.ndarray] = []
         self.ring_speech = 0.0
         self.ring_quiet = 0.0
+        self.call = None  # the phone call this unit is on (calls.py), or None
+        self.call_seq, self.call_sent = -1, 0
         self.ring_busy = False
         self.level_db = -120.0
         self.last_level_push = 0.0
@@ -276,6 +279,34 @@ class Session:
         if time.time() - getattr(self, "wake_sounded_at", 0.0) > 20:
             self.wake_sounded_at = time.time()
             await self.wake_sound()
+
+    # ---------- a phone call's sound (calls.py) ----------
+    async def call_audio_start(self) -> None:
+        """The other phone answered: the speaker now plays the call (one long stream of sound)."""
+        if self.state == "speaking":
+            await self.stop_speaking()
+        await self._call_stream()
+
+    async def _call_stream(self) -> None:
+        self.seq = (self.seq + 1) % 256
+        self.call_seq, self.call_sent = self.seq, 0
+        await self.set_state("speaking", force=True)
+        await self.send_json({"type": "audio_start", "seq": self.seq, "rate": SR, "text": ""})
+
+    async def call_audio(self, pcm: bytes) -> None:
+        """A piece of the other person's voice. It arrives at talking speed, so it's passed straight on: the
+        desk unit's 1.5 s of speaker room smooths out Wi-Fi hiccups."""
+        if self.seq != self.call_seq:  # something else used the speaker (an alarm): take it back
+            await self._call_stream()
+        await self.send_audio(self.call_seq, pcm)
+        self.call_sent += len(pcm)
+
+    async def call_audio_end(self) -> None:
+        await self.send_json({"type": "stop_audio", "seq": self.call_seq})
+        self.seq = (self.seq + 1) % 256
+        self.call_seq = -1
+        self.quiet_until = time.time() + 1.0
+        await self.set_state("idle")
 
     async def play_sound(self, pcm: bytes) -> None:
         """A short sound effect through Buddy's speaker (follows the volume, doesn't change the light)."""
@@ -361,6 +392,8 @@ class Session:
 
     # ---------- audio in ----------
     def feed(self, pcm_bytes: bytes) -> None:
+        if self.call is not None:  # on a phone call: the mic goes to the other phone
+            self.call.mic(np.frombuffer(pcm_bytes[: len(pcm_bytes) - len(pcm_bytes) % 2], dtype=np.int16))
         if not self.hands_free and not self.ptt and self.state != "listening" and not self.mic_test:
             return
         pcm = np.frombuffer(pcm_bytes[: len(pcm_bytes) - len(pcm_bytes) % 2], dtype=np.int16)
@@ -422,6 +455,12 @@ class Session:
             await self.hub.broadcast_ui({"type": "event", "kind": "level", "session": self.id,
                                          "db": round(self.level_db, 1), "wake": round(score, 3)})
 
+        if self.call is not None:
+            # On a phone call Buddy doesn't listen in. A clear "hey buddy" hangs up.
+            if wake is not None and wake.confident and wake.score >= float(
+                    self.hub.settings.get("wake_sure_threshold", 0.8)):
+                await self.hub.calls.hang_up()
+            return
         if self.mic_test:
             await self._mic_test_audio(pcm, probs)
             return  # Buddy doesn't react while its mic is being tested
@@ -986,6 +1025,8 @@ class Session:
             self.hands_free = bool(msg.get("on"))
             if not self.hands_free and self.state == "listening" and not self.ptt:
                 self.state = "idle"
+        elif t in ("button", "stop_speaking") and self.hub.calls.current is not None:
+            await self.hub.calls.hang_up()  # the button (or Stop on the page) ends a phone call
         elif t == "ptt_start" or (t == "button" and self.state in ("idle",)):
             if self.state == "speaking":
                 await self.stop_speaking()
@@ -1050,6 +1091,7 @@ class Hub:
         self.brain.contacts = self.contacts
         self.line = TwilioLine(settings)
         self.brain.messenger = Messenger(settings, line=self.line)
+        self.calls = Calls(self, self.line)
         self.asked_for_me_at = 0.0
         self.spotify = Spotify(settings)
         self.brain.spotify = self.spotify
@@ -1129,6 +1171,7 @@ class Hub:
         self.tasks.append(asyncio.create_task(self._scheduler()))
         self.tasks.append(asyncio.create_task(self._housekeeping()))
         self.tasks.append(asyncio.create_task(self._inbox_loop()))
+        self.tasks.append(asyncio.create_task(self.calls.warm_up()))
         if hasattr(self.stt, "warm"):
             asyncio.create_task(asyncio.to_thread(self.stt.warm))
         asyncio.create_task(asyncio.to_thread(self.voiceid.warm))
@@ -1155,6 +1198,7 @@ class Hub:
 
     async def stop(self) -> None:
         await self.music.stop()
+        await self.calls.close()
         for t in self.tasks:
             t.cancel()
 
@@ -2365,6 +2409,8 @@ class Hub:
             await self.broadcast({"type": "volume", "level": act["level"]})
         elif kind == "sound":  # e.g. the "message sent" sound, played before Buddy says so
             await self.play_user_sound(s, act.get("name", ""))
+        elif kind == "call":  # ring them through Buddy's phone line; it says how it went
+            self._soon(self.calls.start(s, act.get("name", ""), act.get("phone", "")))
         elif kind == "sent_text":  # ask Buddy's phone line in a moment whether it arrived
             self._soon(self._check_sent(s, act.get("name", ""), act.get("phone", ""), time.time(),
                                         act.get("sid", "")))

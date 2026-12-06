@@ -1,12 +1,11 @@
-"""Sending for you: email (your Gmail), texts (Buddy's own phone line) and calls (FaceTime on the Mac).
+"""Sending for you: email (your Gmail) and texts (Buddy's own phone line). Calls are in calls.py.
 
 Nothing here decides anything: the brain reads the message back and only calls these after you say yes.
 - Email: Gmail over SMTP with an app password you make in your Google account and paste into Buddy's settings
   (Settings > Keys: GMAIL_APP_PASSWORD), sent from "email_address" in settings.
 - Texts: Buddy's phone line only (Twilio, see twilio_line.py). The Mac's Messages app is not used at all
   (Dec 2026: it hung on a newer macOS, needed Mac permissions, and couldn't say whether a text arrived).
-- Calls: FaceTime on the Mac rings them through your iPhone; you talk through the Mac, until calls move to
-  Buddy's phone line too.
+- Calls: Buddy's phone line too, through the desk unit's mic and speaker (calls.py). FaceTime is not used.
 """
 from __future__ import annotations
 
@@ -18,21 +17,6 @@ from email.message import EmailMessage
 
 log = logging.getLogger("buddy.messaging")
 
-# After "open tel:..." FaceTime shows a small "Call" button: press it, so the phone really rings.
-PRESS_CALL_SCRIPT = """tell application "System Events"
-  repeat 25 times
-    try
-      tell process "FaceTime"
-        click (first button of window 1 whose name is "Call")
-      end tell
-      return "pressed"
-    end try
-    delay 0.3
-  end repeat
-end tell
-return "not pressed"
-"""
-
 class SendError(Exception):
     """Said to the user as it is: what went wrong, in plain words."""
 
@@ -41,7 +25,7 @@ class Messenger:
     def __init__(self, settings, run=subprocess.run, smtp=smtplib.SMTP_SSL, line=None):
         self.settings = settings
         self.line = line     # Buddy's own phone line (Twilio), if set up: texts to one person go through it
-        self._run = run      # swapped in tests: nothing is ever really sent there
+        self._run = run      # no longer used: nothing is run on the Mac to send anything
         self._smtp = smtp
 
     # ---------- email ----------
@@ -88,24 +72,5 @@ class Messenger:
         except LineError as e:
             raise SendError(str(e))
 
-    # ---------- calls ----------
-    async def call(self, phone: str) -> bool:
-        """Start a call through the iPhone. True if it's ringing; False if the Mac is waiting for a click on Call."""
-        try:
-            r = await asyncio.to_thread(self._run, ["open", f"tel:{phone}"], capture_output=True, text=True,
-                                        timeout=15)
-        except Exception as e:  # noqa: BLE001
-            log.warning("call failed: %s", e)
-            raise SendError("I couldn't start the call on the Mac.")
-        if r.returncode != 0:
-            raise SendError("The Mac couldn't start the call. Check FaceTime is set up for calls from your iPhone.")
-        try:
-            p = await asyncio.to_thread(self._run, ["osascript", "-e", PRESS_CALL_SCRIPT], capture_output=True,
-                                        text=True, timeout=20)
-            pressed = p.returncode == 0 and (p.stdout or "").strip() == "pressed"
-            if not pressed:
-                log.info("couldn't press Call: %s %s", (p.stdout or "").strip(), (p.stderr or "").strip()[:200])
-            return pressed
-        except Exception as e:  # noqa: BLE001
-            log.info("couldn't press Call: %s", e)
-            return False
+    def line_ready(self) -> bool:
+        return self.line is not None and self.line.ready()

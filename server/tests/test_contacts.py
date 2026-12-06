@@ -114,34 +114,6 @@ def test_no_or_a_change_means_nothing_is_sent(settings, apis, claude, tmp_path):
     assert ran.calls == [] and brain.twilio.asked == []
 
 
-def test_calling_starts_facetime_after_a_yes(settings, apis, claude, tmp_path):
-    ran = Ran()
-    brain = brain_with(settings, apis, claude, tmp_path, ran)
-    conv = Conversation()
-    claude.script = [claude_message(claude_tool("contact_someone", {"how": "call", "who": "dad"}))]
-    assert run(brain.handle("call dad", conv)).text == "Call Dad now?"
-    assert run(brain.handle("yes", conv)).text == "Calling Dad on the Mac now."
-    assert ran.calls[0] == ["open", "tel:07700900123"]
-    assert ran.calls[1][0] == "osascript" and 'whose name is "Call"' in ran.calls[1][2]  # presses Call, so it rings
-
-
-def test_call_nokia_needs_no_claude_and_says_if_it_could_not_press_call(settings, apis, claude, tmp_path):
-    """Dec 2026: "can you call Nokia?" got "Calling Nokia now." and nothing happened: Claude never used the tool."""
-    class Stuck(Ran):
-        def __call__(self, args, **kw):
-            self.calls.append(args)
-            return types.SimpleNamespace(returncode=0, stderr="", stdout="not pressed\n")
-    ran = Stuck()
-    brain = brain_with(settings, apis, claude, tmp_path, ran)
-    brain.contacts.upsert({"name": "Nokia", "relation": "my nokia phone for testing", "phone": "07900 900999",
-                           "sms": True})
-    conv = Conversation()
-    assert run(brain.handle("Thank you. Now, um can you call Nokia?", conv)).text == "Call Nokia now?"
-    assert claude.requests == []
-    r = run(brain.handle("Yes.", conv))
-    assert "Press Call on the Mac" in r.text and ran.calls[0] == ["open", "tel:07900900999"]
-
-
 def test_saying_it_called_without_calling_is_caught(settings, apis, claude, tmp_path):
     brain = brain_with(settings, apis, claude, tmp_path)
     claude.script = [claude_message(claude_text("I've sent the message to Dad.")),
@@ -198,7 +170,8 @@ def test_sent_and_calling_play_their_sounds(settings, apis, claude, tmp_path):
     assert r.actions == [{"type": "sound", "name": "message_sent"},
                          {"type": "sent_text", "name": "Dad", "phone": "07700900123", "sid": "SM1"}]
     run(brain.handle("call dad", conv))
-    assert run(brain.handle("yes", conv)).actions == [{"type": "sound", "name": "calling"}]
+    assert run(brain.handle("yes", conv)).actions == [{"type": "sound", "name": "calling"},
+                                                       {"type": "call", "name": "Dad", "phone": "07700900123"}]
 
 
 def test_your_own_sounds_come_from_the_data_folder_and_fit_the_speaker(settings):

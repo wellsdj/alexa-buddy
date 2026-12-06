@@ -1274,12 +1274,13 @@ class Brain:
             return Reply("Sorry, I can't find that contact any more.", intent="send")
         try:
             if p["how"] == "call":
-                if await self.messenger.call(c.phone):
-                    return Reply(f"Calling {c.name} on the Mac now.", [{"type": "sound", "name": "calling"}],
+                if not self.messenger.line_ready():
+                    return Reply("Buddy's phone line isn't set up yet. In my settings, open the Phone line tab.",
                                  intent="send")
-                return Reply(f"I've got the call to {c.name} ready on the Mac, but I couldn't press Call myself. "
-                             "Press Call on the Mac. To let me do it next time, allow Buddy under System Settings, "
-                             "Privacy and Security, Accessibility.", intent="send")
+                # The hub rings them through Buddy's phone line; you talk through the desk unit.
+                return Reply(f"Calling {c.name}.", [{"type": "sound", "name": "calling"},
+                                                    {"type": "call", "name": c.name, "phone": c.phone}],
+                             intent="send")
             if p["how"] == "email":
                 await self.messenger.email(c.email, p.get("subject", ""), p["message"])
                 return Reply(f"Sent the email to {c.name}.", [{"type": "sound", "name": "message_sent"}],
