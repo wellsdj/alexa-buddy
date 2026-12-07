@@ -394,7 +394,9 @@ TOOLS = [
         "and comparing things across pages. Use when it needs clicking through a site, not just a quick fact "
         "(that's web_search). Put everything they said into task (what, where, when, who for, limits on price). "
         "They can name a site loosely (\"ClubSpark\", \"the tennis place\") or not at all: it finds it. "
-        "It asks them before anything final and reports back when done. For tennis courts (Pensford, ClubSpark) "
+        "It asks them before anything final and reports back when done. Several jobs can run at the same "
+        "time, each in its own tab: for separate jobs call go_online once for each, straight away, without waiting "
+        "for the first to finish (more than three are lined up and start by themselves). For tennis courts (Pensford, ClubSpark) "
         "also fill date, and from/until if they gave times, and book=true only if they asked to book (not just check). "
         "If they ask what's free without a time, first ask what time they're thinking of playing (one short "
         "question); 'any time' means leave from/until empty.",
@@ -885,7 +887,7 @@ class Brain:
         if p.get("intent") != "wifi_pass" and intents.wants_off(text):
             # "Off" always wins, whatever Buddy was waiting for: a job that wanted an answer stops too.
             if p.get("intent") == "online_answer" and self.online and self.online.waiting:
-                self.online.stop()
+                self.online.stop(asking=True)
             return Reply("", [{"type": "stop"}, {"type": "sleep"}], intent="off")
         if p.get("intent") == "wifi_pass":
             return await self._wifi_password(text, conv, p)
@@ -896,10 +898,23 @@ class Brain:
             if re.search(r"\b(no|nope|not now|later|nah)\b", text, re.I):
                 return Reply("No problem, just ask me when you want it.", intent="online")
             return None  # something else: answer that (they can ask how the job went any time)
+        if p.get("intent") == "online_checkin" and self.online:
+            # "Still working on it: keep going, or take a look?" The job never paused; only "stop" ends it.
+            if re.search(r"\b(keep going|carry on|continue|don'?t stop|go on|yes|yeah|yep|keep at it)\b", text, re.I):
+                return Reply("Okay, I'll keep going.", intent="online")
+            if re.search(r"\b(stop|cancel|forget it|never ?mind|abort|leave it)\b", text, re.I):
+                r = self.online.stop(job_id=p.get("job"))
+                return Reply("Okay, I've stopped the task. Nothing final was done." if r.startswith("stopped")
+                             else "That one had just finished.", intent="online")
+            if re.search(r"\b(look|see it|show me|watch)\b", text, re.I):
+                shown = await self.online.show(p.get("job"))
+                return Reply("It's up on the Mac's screen now, and I'm still going." if shown else
+                             "I can't put it on the screen right now, but I'm still going.", intent="online")
+            return None  # something else: answer that; the job carries on
         if p.get("intent") == "online_answer" and self.online and self.online.waiting:
             if re.search(r"\b(stop|cancel|forget it|never mind)\b", text, re.I) and not re.search(
                     r"\b(cancel(ling)? (the|my) (booking|order))\b", text, re.I):
-                self.online.stop()
+                self.online.stop(asking=True)
                 return Reply("Okay, I've stopped. Nothing final was done.", intent="online")
             self.online.answer(text)
             return Reply(random.choice(["Okay.", "Got it.", "Righto."]), intent="online")

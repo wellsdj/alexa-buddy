@@ -70,6 +70,10 @@ def convert_messages(messages: list[dict]) -> tuple[str | list[dict], list[dict]
         elif role == "tool":
             result = {"type": "tool_result", "tool_use_id": m.get("tool_call_id", ""),
                       "content": str(m.get("content") or "(no result)")}
+            if m.get("image"):  # a photo of a web page (online.py "see"): Claude looks at the picture itself
+                result["content"] = [{"type": "text", "text": result["content"]},
+                                     {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                                  "data": m["image"]}}]
             last = out[-1] if out else None
             if last and last["role"] == "user" and isinstance(last["content"], list) \
                     and last["content"] and last["content"][0].get("type") == "tool_result":

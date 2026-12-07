@@ -72,6 +72,9 @@ DEFAULTS: dict[str, Any] = {
     "fast_haiku": True,
     "online_on": True,  # Buddy can do jobs on websites (booking etc.), asking before anything final
     "online_show_browser": True,  # show the browser window on the Mac (so you can log in and watch)
+    # After this many seconds of work on a web job Buddy says it's still going and asks "keep going, or take a
+    # look?". It does NOT pause while it asks. 0 = never ask.
+    "online_checkin_s": 120,
     "school_portal_url": "https://www.bromcomvle.com/",  # their school's Bromcom login page
     "school_name": "",  # helps Buddy find the right Bromcom login
     "tennis_courts": "4, 5, 6",  # Pensford courts to pick first, in order (the rest only if these are taken)

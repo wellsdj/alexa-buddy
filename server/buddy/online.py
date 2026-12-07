@@ -8,11 +8,25 @@ Safety, enforced here in code (not just asked of Claude):
 - Anything final (book, pay, confirm, buy, submit, send...) needs a "yes" from you first, spoken.
 - Logins: it uses the ones saved on this Mac (per site, or your named accounts like "school email"),
   or asks you for them and saves them once signing in works. It never types card or bank details.
-- At most 60 steps and 15 minutes per job, and you can say "stop" at any time.
+- At most 150 steps and 30 minutes per job, and you can say "stop" at any time.
+
+Several jobs at once: each job gets its own tab (up to MAX_TABS running together); any more are lined up and
+start as soon as a tab is free. Only one job talks to you at a time.
+
+Small hurdles: when reading the page as text isn't enough, Claude can take a photo of the page (see), click or
+hover at a spot in it, and type or press keys, and keeps going. "I give up" is sent back twice before it's accepted.
+
+Slow jobs: after two minutes of work Buddy says it's still going and asks if you want it to carry on or to take a
+look. The job is NOT paused while it asks; "stop the task" cancels it.
+
+How it was done: every job that works is written down in data/online_howto.json (the steps and addresses, never a
+password), and the next job like it is given those notes first. That file is separate from Buddy's memory of you,
+so tidying or clearing memory never touches it, and nothing in here ever deletes from it.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -24,8 +38,16 @@ from pathlib import Path
 
 log = logging.getLogger("buddy.online")
 
-MAX_STEPS = 60
-MAX_SECONDS = 15 * 60  # well inside config.MAX_REQUEST_SECONDS (an hour), the limit for anything
+MAX_STEPS = 150
+MAX_SECONDS = 30 * 60  # well inside config.MAX_REQUEST_SECONDS (an hour), the limit for anything
+MAX_TABS = 3  # jobs running at the same time, each in its own tab; more than this are lined up
+CHECK_IN_S = 120  # after this much work: "still going: keep going, or take a look?" (settings: online_checkin_s)
+GIVE_UP_PUSHES = 2  # "I can't do it" is sent back this many times with other things to try
+HOWTO_SHOWN = 2  # notes from earlier jobs given to a new one
+VIEW = {"width": 1280, "height": 860}
+KEYS = {"enter": "Enter", "tab": "Tab", "escape": "Escape", "esc": "Escape", "backspace": "Backspace",
+        "delete": "Delete", "space": "Space", "up": "ArrowUp", "down": "ArrowDown", "left": "ArrowLeft",
+        "right": "ArrowRight", "pageup": "PageUp", "pagedown": "PageDown", "home": "Home", "end": "End"}
 PAGE_TEXT = 4500  # characters of page text Claude sees per look
 READ_TEXT = 15000  # characters kept when reading a whole page in one go (read_page)
 SIGN_IN_PAGE = re.compile(r"accounts\.google\.com|login\.microsoftonline|/account/log_?in|/log_?in\b|/signin|/sso\b", re.I)
@@ -74,6 +96,24 @@ SNAPSHOT_JS = r"""
 """
 
 
+DESCRIBE_JS = r"""
+(c) => {
+  if (!c || c === document.body || c === document.documentElement) return null;
+  c = c.closest('a, button, input, select, textarea, label, [role=button], [role=link], [contenteditable=true]') || c;
+  const tag = c.tagName.toLowerCase();
+  const press = tag === 'input' && /^(submit|button|image|reset)$/.test(c.type || '');
+  const label = (c.getAttribute('aria-label') || (tag === 'input' ? (press ? c.value : '') : c.innerText) ||
+                 c.placeholder || c.title || c.name || c.id || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return {label, kind: tag === 'input' ? 'input:' + (c.type || 'text') : (c.getAttribute('role') || tag),
+          meta: [c.type, c.name, c.id, c.autocomplete, c.placeholder].filter(Boolean).join(' ')};
+}
+"""
+UNDER_JS = "([x, y]) => (" + DESCRIBE_JS.strip() + ")(document.elementFromPoint(x, y))"
+FOCUS_JS = "() => (" + DESCRIBE_JS.strip() + ")(document.activeElement)"
+TICKS = ("input:checkbox", "input:radio", "checkbox", "radio", "select", "textarea", "input:text", "input:search",
+         "input:email", "input:date", "input:number", "input:password", "input:tel", "input:url")
+
+
 @dataclass
 class Job:
     task: str
@@ -95,70 +135,29 @@ class Job:
     tennis: object = None  # tennis.Want: a Pensford court job, done by Buddy's own steps first (tennis.py)
     answer: asyncio.Future | None = None
     task_handle: asyncio.Task | None = None
+    id: int = 0
+    today: str = ""
+    home: str = ""
+    browser: object = None  # which of Buddy's two browsers (school / home)
+    tab: object = None  # this job's own tab in it
+    photo: str = ""  # a photo of the page just taken, on its way to Claude
+    pushes: int = 0  # times "I can't do it" was sent back
+    may_give_up: bool = False  # you said no, or didn't answer: stopping is right
+    checked_in: bool = False
+
+    def short(self) -> str:
+        """The job in a few words, for saying out loud."""
+        line = (self.task or "").strip().split("\n")[0]
+        return line if len(line) <= 70 else line[:67].rsplit(" ", 1)[0] + "..."
 
 
-class Browser:
-    """One real browser, kept between jobs so logins are remembered (data/browser)."""
-
-    def __init__(self, profile: Path, visible: bool = True):
-        self.profile = profile
-        self.visible = visible
-        self._pw = None
-        self._ctx = None
-        self.page = None
-        self.items: dict[int, dict] = {}
-        self.chrome = False
+class Hands:
+    """Reading and working one page. Used by Browser (its first tab) and by Tab (each extra one)."""
+    page = None
+    items: dict
 
     async def start(self) -> None:
-        if self.page is not None and not self.page.is_closed():
-            return
-        try:
-            from playwright.async_api import async_playwright
-        except ImportError as e:
-            raise RuntimeError("the web browser part isn't installed yet: double-click Update Buddy") from e
-        if self._pw is None:
-            self._pw = await async_playwright().start()
-        if self._ctx is None:
-            self.profile.mkdir(parents=True, exist_ok=True)
-            # Your real Google Chrome (not a bare test browser), with Buddy's own profile: sign in to your
-            # Google account in it once and every site Buddy opens is signed in as you from then on.
-            # Without the "being controlled" flags, Google lets you sign in.
-            opts = dict(headless=not self.visible, viewport={"width": 1280, "height": 860},
-                        # On the Mac, drop --no-sandbox (it only puts up a warning bar); Linux needs it.
-                        ignore_default_args=["--enable-automation"] + (["--no-sandbox"] if sys.platform == "darwin" else []))
-            exe = os.environ.get("BUDDY_CHROMIUM")
-            try:
-                if exe:
-                    raise RuntimeError("test browser asked for")
-                self._ctx = await self._pw.chromium.launch_persistent_context(str(self.profile), channel="chrome",
-                                                                             **opts)
-                self.chrome = True
-            except Exception:  # noqa: BLE001 - Chrome not installed: the browser that came with Buddy
-                self._ctx = await self._pw.chromium.launch_persistent_context(str(self.profile),
-                                                                             executable_path=exe or None, **opts)
-                self.chrome = False
-        if not getattr(self, "_hid", False):
-            # Sites like Google refuse sign-in in a browser that says it's automated; this hides that
-            # without the warning bar a command-line flag puts up.
-            await self._ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
-            self._hid = True
-        self.page = self._ctx.pages[0] if self._ctx.pages else await self._ctx.new_page()
-
-    async def open_for_you(self, url: str = "https://accounts.google.com/") -> None:
-        """Open the browser window for you (to sign in to Google or a site). It stays signed in."""
-        self.visible = True
-        await self.start()
-        await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
-        await self.page.bring_to_front()
-
-    async def close(self) -> None:
-        try:
-            if self._ctx:
-                await self._ctx.close()
-            if self._pw:
-                await self._pw.stop()
-        finally:
-            self._ctx = self._pw = self.page = None
+        raise NotImplementedError
 
     async def open(self, url: str) -> None:
         await self.start()
@@ -181,8 +180,11 @@ class Browser:
         text = snap["text"]
         if len(text) > PAGE_TEXT:
             text = text[:PAGE_TEXT] + "\n... (more below: scroll to see it)"
+        hint = "" if len(lines) >= 3 else ("\n(Hardly anything here can be read as text: it may still be loading, or "
+                                           "be drawn as a picture. Wait and look again, or use see to take a photo "
+                                           "and click_at to click in it.)")
         return (f"Page: {snap['title']}\nAddress: {snap['url']}\n\nWhat's on the page:\n{text}\n\n"
-                f"Things you can click or type into:\n" + "\n".join(lines))
+                f"Things you can click or type into:\n" + "\n".join(lines) + hint)
 
     def item(self, n: int) -> dict | None:
         return self.items.get(int(n))
@@ -226,6 +228,128 @@ class Browser:
         await self.page.go_back(timeout=15000)
         await self._settle()
 
+    # ----- by sight: for pages the text reading can't get through -----
+    async def photo(self) -> str:
+        """A photo of what's showing, one picture dot per page dot so a spot in it is a spot to click."""
+        await self.start()
+        data = await self.page.screenshot(type="jpeg", quality=55, scale="css")
+        return base64.b64encode(data).decode()
+
+    async def under(self, x: float, y: float) -> dict | None:
+        return await self.page.evaluate(UNDER_JS, [x, y])
+
+    async def focused(self) -> dict | None:
+        return await self.page.evaluate(FOCUS_JS)
+
+    async def click_at(self, x: float, y: float) -> None:
+        await self.page.mouse.move(x, y, steps=4)
+        await self.page.mouse.click(x, y)
+        await self._settle()
+
+    async def hover_at(self, x: float, y: float) -> None:
+        await self.page.mouse.move(x, y, steps=6)
+        await asyncio.sleep(0.4)
+
+    async def type_keys(self, text: str, enter: bool = False) -> None:
+        await self.page.keyboard.type(text, delay=15)
+        if enter:
+            await self.page.keyboard.press("Enter")
+            await self._settle()
+
+    async def press(self, key: str) -> None:
+        await self.page.keyboard.press(key)
+        await self._settle()
+
+    async def to_front(self) -> None:
+        await self.page.bring_to_front()
+
+
+class Tab(Hands):
+    """An extra tab in one of Buddy's browsers, for a job that runs while another is still going."""
+
+    def __init__(self, browser: "Browser"):
+        self.browser = browser
+        self.page = None
+        self.items = {}
+
+    async def start(self) -> None:
+        if self.page is not None and not self.page.is_closed():
+            return
+        await self.browser.start()
+        self.page = await self.browser._ctx.new_page()
+
+    async def close(self) -> None:
+        try:
+            if self.page is not None and not self.page.is_closed():
+                await self.page.close()
+        except Exception:  # noqa: BLE001
+            pass
+        self.page = None
+
+
+class Browser(Hands):
+    """One real browser, kept between jobs so logins are remembered (data/browser)."""
+
+    def __init__(self, profile: Path, visible: bool = True):
+        self.profile = profile
+        self.visible = visible
+        self._pw = None
+        self._ctx = None
+        self.page = None
+        self.items: dict[int, dict] = {}
+        self.chrome = False
+
+    async def start(self) -> None:
+        if self.page is not None and not self.page.is_closed():
+            return
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as e:
+            raise RuntimeError("the web browser part isn't installed yet: double-click Update Buddy") from e
+        if self._pw is None:
+            self._pw = await async_playwright().start()
+        if self._ctx is None:
+            self.profile.mkdir(parents=True, exist_ok=True)
+            # Your real Google Chrome (not a bare test browser), with Buddy's own profile: sign in to your
+            # Google account in it once and every site Buddy opens is signed in as you from then on.
+            # Without the "being controlled" flags, Google lets you sign in.
+            opts = dict(headless=not self.visible, viewport=dict(VIEW),
+                        # On the Mac, drop --no-sandbox (it only puts up a warning bar); Linux needs it.
+                        ignore_default_args=["--enable-automation"] + (["--no-sandbox"] if sys.platform == "darwin" else []))
+            exe = os.environ.get("BUDDY_CHROMIUM")
+            try:
+                if exe:
+                    raise RuntimeError("test browser asked for")
+                self._ctx = await self._pw.chromium.launch_persistent_context(str(self.profile), channel="chrome",
+                                                                             **opts)
+                self.chrome = True
+            except Exception:  # noqa: BLE001 - Chrome not installed: the browser that came with Buddy
+                self._ctx = await self._pw.chromium.launch_persistent_context(str(self.profile),
+                                                                             executable_path=exe or None, **opts)
+                self.chrome = False
+        if not getattr(self, "_hid", False):
+            # Sites like Google refuse sign-in in a browser that says it's automated; this hides that
+            # without the warning bar a command-line flag puts up.
+            await self._ctx.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+            self._hid = True
+        self.page = self._ctx.pages[0] if self._ctx.pages else await self._ctx.new_page()
+
+    async def open_for_you(self, url: str = "https://accounts.google.com/") -> None:
+        """Open the browser window for you (to sign in to Google or a site). It stays signed in."""
+        self.visible = True
+        await self.start()
+        await self.page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        await self.page.bring_to_front()
+
+    async def close(self) -> None:
+        try:
+            if self._ctx:
+                await self._ctx.close()
+            if self._pw:
+                await self._pw.stop()
+        finally:
+            self._ctx = self._pw = self.page = None
+
 
 TOOLS = [
     {"type": "function", "function": {"name": "open_url", "description": "Go to a web address.",
@@ -254,6 +378,27 @@ TOOLS = [
      "parameters": {"type": "object", "properties": {"up": {"type": "boolean"}}}}},
     {"type": "function", "function": {"name": "go_back", "description": "The browser's back button.",
      "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "see", "description": "Take a photo of the page as it looks right now "
+     "and look at it. Use it whenever the text reading isn't enough: a button that isn't in the numbered list, a "
+     "pop-up or cookie banner in the way, a calendar or grid drawn as a picture, a click that seemed to do nothing.",
+     "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "click_at", "description": "Move the mouse to a spot in the latest "
+     "photo and click there. x and y are counted in dots from the top-left corner of the photo.",
+     "parameters": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+                    "required": ["x", "y"]}}},
+    {"type": "function", "function": {"name": "hover_at", "description": "Move the mouse to a spot in the latest "
+     "photo without clicking (opens menus that appear when pointed at).",
+     "parameters": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+                    "required": ["x", "y"]}}},
+    {"type": "function", "function": {"name": "type_keys", "description": "Type on the keyboard into whatever box "
+     "the cursor is in (click or click_at it first). For boxes type_text can't fill. enter=true presses Enter after.",
+     "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "enter": {"type": "boolean"}},
+                    "required": ["text"]}}},
+    {"type": "function", "function": {"name": "press_key", "description": "Press one key: enter, tab, escape, "
+     "backspace, delete, space, up, down, left, right, pageup, pagedown, home, end.",
+     "parameters": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}}},
+    {"type": "function", "function": {"name": "wait", "description": "Wait a few seconds for a slow page, then read "
+     "it again.", "parameters": {"type": "object", "properties": {"seconds": {"type": "number"}}}}},
     {"type": "function", "function": {"name": "ask_user", "description": "Ask the user something out loud and wait for "
      "their answer: a choice between options, a missing detail, asking them to log in on the Mac, or permission "
      "before anything final. For permission, set final=true and say exactly what will happen (what, when, where, "
@@ -262,9 +407,11 @@ TOOLS = [
                     "required": ["question"]}}},
     {"type": "function", "function": {"name": "finish", "description": "The job is done (or can't be done). summary: "
      "what you found or did, spoken, with the important details (a few sentences at most). topic: what it was "
-     "about in 2-4 words, e.g. \"your emails\" or \"the tennis courts\".",
+     "about in 2-4 words, e.g. \"your emails\" or \"the tennis courts\". how: when it worked, how you got there, "
+     "as a few short numbered steps with the exact addresses and button names that worked (never a password, a date "
+     "or anything else that changes each time). It's kept so the next job like this is quick.",
      "parameters": {"type": "object", "properties": {"summary": {"type": "string"}, "topic": {"type": "string"},
-                                                     "success": {"type": "boolean"}},
+                                                     "success": {"type": "boolean"}, "how": {"type": "string"}},
                     "required": ["summary"]}}},
 ]
 
@@ -307,8 +454,14 @@ ask_user for something you truly can't do without (a missing password, a real ch
 - Be quick: when you know the next few steps, do them in one go (e.g. type the email, type the password and click \
 next as three tool calls in the same turn).
 - Prefer the site's own buttons and forms. If something doesn't work, look again, scroll, or try another way.
-- Be persistent: keep going until the job is really done. Only finish without success after several genuinely \
-different attempts, and then say exactly what you tried and what stopped you.
+- Small hurdles are normal: a pop-up, a cookie banner, a slow page, a button that isn't in the list, a click \
+that did nothing. NEVER stop for one. Work like a person at the screen: take a photo (see), click_at what you \
+need, take another photo, move the mouse (hover_at), click, type_keys, press_key, wait and look again, scroll, go \
+back, open the address a different way. Keep doing that until you are where you need to be.
+- If you were given notes from the last time a job like this worked, follow them first: they are the quick way.
+- Be persistent: keep going until the job is really done. Only finish without success after many genuinely \
+different attempts (including by photo), and then say exactly what you tried and what stopped you. If the job \
+is answered but the answer is "no" (nothing free, not in stock), that IS success: finish and say so.
 - Choose sensible defaults from what the user said; ask_user only when a choice really matters to them \
 (e.g. which of several times) or something is missing.
 - Anything that commits them (booking, paying, ordering, sending, signing up, cancelling) needs ask_user with \
@@ -344,8 +497,9 @@ is Christ's School, Richmond (christs.richmond.sch.uk).
 chooser; this browser may already be signed in. If it asks for an email or password, use fill_login (it finds the \
 school account: {accounts}); never type a password yourself. If signing in fails once, finish and say so.
 - Don't ask the user anything unless something truly can't be done without them. Decide sensibly yourself.
-- Be quick: do several steps in one turn when you know them. If something doesn't work, look again, scroll, or \
-try another way; only give up after a few genuinely different tries.
+- Be quick: do several steps in one turn when you know them. If you were given notes from last time, follow them \
+first. If something doesn't work, look again, scroll, take a photo (see) and click_at what you need, wait, or try \
+another way; never stop at a small hurdle, and only give up after many genuinely different tries.
 - When finished, call finish with exactly the summary the job asks for.
 Today is {today}. Who asked: {who}. Home: {home}."""
 
@@ -370,35 +524,69 @@ class OnlineAgent:
             self.browsers = {"school": Browser(Path(settings.data_dir) / "browser", visible=visible),
                              "home": Browser(Path(settings.data_dir) / "browser-home", visible=visible)}
         self.browser = self.browsers["home"]
-        self.job: Job | None = None
+        self.job: Job | None = None  # the newest job
+        self.jobs: list[Job] = []  # running now, each in its own tab
+        self.queue: list[Job] = []  # lined up: they start as tabs come free
+        self._ids = 0
+        self._asking = asyncio.Lock()  # one question out loud at a time
+        self.check_in = None  # async (job): the hub says "still going" after two minutes
+        self.tick_s = 1.0
         self.say = None  # async (text, wait_for_answer: bool): the hub speaks it out loud
         self.logins = None  # LoginStore: saved website logins (passwords never go to Claude)
         self.report = None  # async (job): the hub offers the result when you're free
         self.on_busy = None  # (bool): a job started / ended (the board shows a slow pink light)
         self.history: list[Job] = []
 
+    def running(self) -> list[Job]:
+        return [j for j in self.jobs if j.status in ("working", "waiting")]
+
     @property
     def busy(self) -> bool:
-        return self.job is not None and self.job.status in ("working", "waiting")
+        return bool(self.running() or self.queue)
 
     @property
     def waiting(self) -> bool:
-        return self.job is not None and self.job.status == "waiting"
+        return self._asker() is not None
+
+    def _asker(self) -> Job | None:
+        return next((j for j in self.jobs if j.status == "waiting" and j.answer and not j.answer.done()), None)
 
     def start(self, task: str, who: str = "", today: str = "", home: str = "", kind: str = "",
               quiet: bool = False, tennis=None) -> str:
         if not self.settings.get("online_on", True):
             return "Going online to do things is switched off in Settings (online_on)."
-        if self.busy and self.job.quiet:
-            self.stop()  # your request comes first; the early-morning job runs again later
-        if self.busy:
-            return f"Already busy with: {self.job.task}. Say stop first if you want something else."
-        self.job = Job(task=task, who=who, kind=kind, quiet=quiet, tennis=tennis)
-        self.browser = self.browsers["school" if kind.startswith("school") else "home"]
-        self.job.task_handle = asyncio.create_task(self._run(self.job, today, home))
-        if self.on_busy and not quiet:
-            self.on_busy(True)
+        if quiet and self.busy:
+            return "Already busy: Buddy's own check waits for your jobs."
+        after = []
+        for j in self.running():
+            if j.quiet:  # your request comes first; the early-morning job runs again later
+                self._stop_job(j)
+                after.append(j.task_handle)
+        same = " ".join(task.lower().split())
+        if any(" ".join(j.task.lower().split()) == same for j in self.running() + self.queue):
+            return "Already doing exactly that job: it's still going."
+        self._ids += 1
+        job = Job(task=task, who=who, kind=kind, quiet=quiet, tennis=tennis, id=self._ids, today=today, home=home)
+        job.browser = self.browsers["school" if kind.startswith("school") else "home"]
+        self.job = job
+        if len(self.running()) >= MAX_TABS:
+            job.status = "queued"
+            self.queue.append(job)
+            return (f"lined up: {MAX_TABS} jobs are running, so this one starts by itself as soon as one of them "
+                    "finishes. Tell them it's lined up.")
+        self._launch(job, after)
         return "started"
+
+    def _launch(self, job: Job, after=()) -> None:
+        job.status, job.started = "working", time.time()
+        self.jobs.append(job)
+        job.task_handle = asyncio.create_task(self._run(job, [h for h in after if h]))
+        if self.on_busy and not job.quiet:
+            self.on_busy(True)
+
+    def _next(self) -> None:
+        while self.queue and len(self.running()) < MAX_TABS:
+            self._launch(self.queue.pop(0))
 
     async def read_page(self, url: str, which: str = "school", wait_s: float = 4.0) -> str | None:
         """Open one page out of sight in Buddy's own signed-in browser and give back all its text, with no
@@ -428,35 +616,65 @@ class OnlineAgent:
                 pass
 
     def answer(self, text: str) -> None:
-        """The user's spoken answer to the question the job asked."""
-        j = self.job
-        if j and j.answer and not j.answer.done():
+        """The user's spoken answer to the question a job asked."""
+        j = self._asker()
+        if j:
             j.answer.set_result(text)
 
-    def stop(self) -> str:
-        j = self.job
-        if not self.busy:
-            return "nothing running"
+    def _stop_job(self, j: Job) -> None:
+        if j in self.queue:
+            self.queue.remove(j)
         j.status = "stopped"
         j.stopped_by_user = True  # they know: never report this one back to them
         if j.answer and not j.answer.done():
             j.answer.cancel()
         if j.task_handle:
             j.task_handle.cancel()
-        return f"stopped: {j.task}"
 
-    def status(self) -> str:
-        j = self.job
-        if not j:
-            return "Nothing done online yet."
+    def stop(self, job_id: int | None = None, asking: bool = False) -> str:
+        """Stop everything going on online. job_id: just that job. asking: just the job waiting for an answer."""
+        live = self.running() + list(self.queue)
+        if job_id is not None:
+            live = [j for j in live if j.id == job_id]
+        elif asking and self._asker() is not None:
+            live = [self._asker()]
+        if not live:
+            return "nothing running"
+        for j in live:
+            self._stop_job(j)
+        return "stopped: " + "; ".join(j.short() for j in live)
+
+    async def show(self, job_id: int | None = None) -> bool:
+        """Bring a job's tab to the front on the Mac, so you can take a look. It keeps working."""
+        j = next((x for x in self.running() if job_id is None or x.id == job_id), None)
+        if j is None or j.tab is None or j.tab.page is None or not getattr(j.browser, "visible", True):
+            return False
+        try:
+            await j.tab.to_front()
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _status_of(self, j: Job) -> str:
         last = "; ".join(j.steps[-4:])
         mins = int((time.time() - j.started) / 60)
-        s = f"Job: {j.task}. Status: {j.status}, {len(j.steps)} steps, {mins} min. Latest: {last}."
+        if j.status == "queued":
+            return f"Job: {j.short()}. Lined up, not started yet."
+        s = f"Job: {j.short()}. Status: {j.status}, {len(j.steps)} steps, {mins} min. Latest: {last}."
         if j.status == "waiting":
             s += f" Waiting for the user to answer: {j.question}"
         if j.result:
             s += f" Result: {j.result}"
         return s
+
+    def status(self) -> str:
+        live = self.running() + list(self.queue)
+        if len(live) > 1:
+            return f"{len(live)} jobs. " + " | ".join(self._status_of(j) for j in live)
+        j = live[0] if live else self.job
+        if not j:
+            return "Nothing done online yet."
+        return self._status_of(j)
 
     async def _speak(self, text: str, listen: bool = False) -> None:
         if self.job is not None and self.job.quiet:
@@ -467,48 +685,101 @@ class OnlineAgent:
     async def _ask(self, job: Job, question: str) -> str:
         if job.quiet:
             return ""  # nobody's up at 5am: carry on without, or finish and say what was missing
-        job.status, job.question = "waiting", question
-        job.answer = asyncio.get_running_loop().create_future()
-        await self._speak(question, True)
-        try:
-            return await asyncio.wait_for(job.answer, timeout=10 * 60)
-        except asyncio.TimeoutError:
-            return ""
-        finally:
-            job.status, job.question = "working", ""
+        async with self._asking:  # another job may be asking: wait for its answer first
+            if job.status != "working":
+                return ""
+            job.status, job.question = "waiting", question
+            job.answer = asyncio.get_running_loop().create_future()
+            if len(self.running()) > 1:
+                question = f"About {job.short()}: {question}"
+            await self._speak(question, True)
+            try:
+                return await asyncio.wait_for(job.answer, timeout=10 * 60)
+            except asyncio.TimeoutError:
+                return ""
+            finally:
+                job.question = ""
+                if job.status == "waiting":
+                    job.status = "working"
 
-    async def _run(self, job: Job, today: str, home: str) -> None:
+    async def _watch(self, job: Job) -> None:
+        """After two minutes of work (time spent waiting for your answer doesn't count): say it's still going.
+        The job carries on while Buddy asks."""
+        after = float(self.settings.get("online_checkin_s", CHECK_IN_S) or 0)
+        if after <= 0 or job.quiet or self.check_in is None:
+            return
+        worked = 0.0
+        while job.status in ("working", "waiting"):
+            await asyncio.sleep(self.tick_s)
+            if job.status == "working":
+                worked += self.tick_s
+            if worked >= after:
+                job.checked_in = True
+                job.steps.append("said it's still going")
+                try:
+                    await self.check_in(job)
+                except Exception:  # noqa: BLE001 - never let the asking break the job
+                    log.exception("check-in")
+                return
+
+    async def _open_tab(self, job: Job):
+        """This job's tab: the browser's first tab if it's free, else a new one beside it."""
+        b = job.browser or self.browser
+        others = [j for j in self.jobs if j is not job and j.browser is b]
         # Buddy's own background checks run out of sight (no window popping up); your jobs are shown.
         want = (not job.quiet) and bool(self.settings.get("online_show_browser", True))
-        if self.browser._ctx is not None and self.browser.visible != want:
-            await self.browser.close()
-        self.browser.visible = want
+        if not others:
+            if b._ctx is not None and b.visible != want:
+                await b.close()
+            b.visible = want
+        self.browser = b
+        return b if not any(j.tab is b for j in others) else Tab(b)
+
+    async def _run(self, job: Job, after=()) -> None:
+        watcher = None
         try:
-            await asyncio.wait_for(self._loop(job, today, home), timeout=MAX_SECONDS)
+            if after:
+                await asyncio.wait(after)  # a job that was just stopped finishes closing its browser first
+            job.browser = job.browser or self.browser
+            job.tab = await self._open_tab(job)
+            watcher = asyncio.create_task(self._watch(job))
+            await asyncio.wait_for(self._loop(job, job.today, job.home), timeout=MAX_SECONDS)
         except asyncio.CancelledError:
             job.status = "stopped"
         except asyncio.TimeoutError:
             job.status, job.result = "failed", "it was taking too long"
-            try:
-                await self.browser.close()  # stopped completely: nothing left half-done in an open page
-            except Exception:  # noqa: BLE001
-                pass
-            await self._speak(f"Sorry, I gave up on {job.task}: it was taking too long. Nothing was booked or paid.")
+            await self._shut(job, always=True)  # stopped completely: nothing left half-done in an open page
+            await self._speak(f"Sorry, I gave up on {job.short()}: it was taking too long. Nothing was booked or paid.")
         except Exception as e:  # noqa: BLE001
             log.exception("online job failed")
             job.status, job.result = "failed", str(e)
             await self._speak(f"Sorry, something went wrong online, so I stopped: {str(e)[:120]}")
         finally:
+            if watcher:
+                watcher.cancel()
             self.history = (self.history + [job])[-20:]
-            if job.quiet:
-                try:
-                    await self.browser.close()  # leave nothing open (and free the profile for your next job)
-                except Exception:  # noqa: BLE001
-                    pass
-            if self.on_busy and not job.quiet:
+            if job in self.jobs:
+                self.jobs.remove(job)
+            await self._shut(job, always=job.quiet)  # quiet: leave nothing open (and free it for your next job)
+            if self.on_busy and not job.quiet and not [j for j in self.running() + self.queue if not j.quiet]:
                 self.on_busy(False)
+            self._next()
+
+    async def _shut(self, job: Job, always: bool = False) -> None:
+        """Close an extra tab when its job ends; the browser's first tab stays (so you can see where it got to)
+        unless always, and never while another job is still using that browser."""
+        try:
+            if isinstance(job.tab, Tab):
+                await job.tab.close()
+            elif always and job.browser is not None and not [j for j in self.jobs if j is not job
+                                                              and j.browser is job.browser]:
+                await job.browser.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     async def _loop(self, job: Job, today: str, home: str) -> None:
+        if job.tab is None:
+            job.tab = job.browser = job.browser or self.browser
         accts = self.logins.account_list() if self.logins else []
         known = ", ".join(f"{a['label']} ({a['email']}, " + ("ONLY for school sites" if self.logins.is_school(a['label'], a)
                           else "for everything that isn't school") + ")" for a in accts) or "none yet"
@@ -524,11 +795,14 @@ class OnlineAgent:
             note = await self._tennis(job)
             if note is None:
                 return  # answered (or failed) without needing Claude to drive the browser
-            start += f"\n\n{note}\n\nThe page now:\n{await self.browser.look()}"
+            start += f"\n\n{note}\n\nThe page now:\n{await job.tab.look()}"
         shortcut = None if job.tennis is not None else (self.shortcuts().get(job.kind) if job.kind else None)
         if shortcut:
             start += (f"\n\nLast time a job like this ended up at {shortcut}: open that first (you're probably "
                       "still signed in), and only go the long way round if it doesn't work.")
+        for h in self.recall_how(job):
+            start += (f"\n\nNotes from when this worked before (\"{h.get('task', '')}\"). Follow them, they're the "
+                      f"quick way; only work it out afresh if they no longer fit:\n{h.get('how', '')}")
         # The rule book is the same on every step of a job: marked "cache" so Claude keeps it ready and it
         # costs about a tenth as much from the second step on (see claude.convert_messages).
         messages: list[dict] = [{"role": "system", "content": system, "cache": True}, {"role": "user", "content": start}]
@@ -546,18 +820,22 @@ class OnlineAgent:
             for call in res.tool_calls:
                 name, a = call["function"]["name"], _args(call)
                 result = await self._tool(job, name, a)
-                if job.status in ("done", "stopped"):
-                    if job.status == "done" and job.kind and self.browser.page is not None:
-                        self.save_shortcut(job.kind, self.browser.page.url)
+                if job.status in ("done", "stopped", "failed"):  # failed: it said it can't, and that was accepted
+                    if job.status == "done" and job.kind and job.tab.page is not None:
+                        self.save_shortcut(job.kind, job.tab.page.url)
                     return
-                if result.startswith(("That didn't work", "No such number", "Nothing saved", "unknown tool")):
+                if result.startswith(("That didn't work", "No such number", "Nothing saved", "unknown tool",
+                                      "Don't give up")):
                     stuck += 1
                     if stuck >= 3 and tier == "fast":
                         tier = "smart"
-                messages.append({"role": "tool", "tool_call_id": call.get("id", name), "content": result})
+                msg = {"role": "tool", "tool_call_id": call.get("id", name), "content": result}
+                if job.photo:
+                    msg["image"], job.photo = job.photo, ""  # the photo goes to Claude with this result
+                messages.append(msg)
             self._trim(messages)
         job.status, job.result = "failed", "too many steps"
-        await self._speak(f"I couldn't finish {job.task}: it needed too many steps. Nothing was booked or paid.")
+        await self._speak(f"I couldn't finish {job.short()}: it needed too many steps. Nothing was booked or paid.")
 
     async def _tennis(self, job: Job) -> str | None:
         """Pensford tennis, by Buddy's own fixed steps (tennis.py): sign in, read the grid, pick the court. None if
@@ -566,7 +844,7 @@ class OnlineAgent:
 
         from . import tennis
         want = job.tennis
-        cs = tennis.ClubSpark(self.browser, self.logins, self.settings)
+        cs = tennis.ClubSpark(job.tab, self.logins, self.settings)
         job.steps.append(f"opened the Pensford booking sheet for {want.day}")
         try:
             grid = await cs.open_day(want.day)
@@ -578,7 +856,7 @@ class OnlineAgent:
             return f"Buddy's own ClubSpark steps stopped here: {e}. Carry on from this page."
         if not grid["seen"]:
             job.steps.append("tennis: couldn't make out the grid")
-            log.warning("tennis: no booking grid found on %s: %s", self.browser.page.url, grid.get("text", "")[:200])
+            log.warning("tennis: no booking grid found on %s: %s", job.tab.page.url, grid.get("text", "")[:200])
             return ("Buddy is signed in, but its own reader couldn't make out the court grid (ClubSpark may have "
                     "changed the page). Read the booking sheet yourself: look, wait a moment and look again if it's "
                     "still loading, and scroll to see every court.")
@@ -631,9 +909,74 @@ class OnlineAgent:
     def _shortcut_path(self) -> Path:
         return Path(self.settings.data_dir) / "online_shortcuts.json"
 
+    # ----- how it was done, kept for next time (never tidied away) -----
+    def _howto_path(self) -> Path:
+        return Path(self.settings.data_dir) / "online_howto.json"
+
+    def howto(self) -> list[dict]:
+        try:
+            data = json.loads(self._howto_path().read_text())
+            return data if isinstance(data, list) else []
+        except (OSError, json.JSONDecodeError, TypeError, AttributeError):
+            return []
+
+    @staticmethod
+    def _words(task: str) -> set[str]:
+        """The words that say what kind of job it is: not the day, the time or the small words."""
+        first = (task or "").split("\n\n")[0].lower()
+        return {w for w in re.findall(r"[a-z][a-z']+", first) if len(w) > 2 and w not in HOW_SKIP}
+
+    def remember_how(self, job: Job, how: str = "", url: str = "") -> None:
+        """A job worked: write down how. One note per kind of job; a newer way that worked replaces the older."""
+        words = sorted(self._words(job.task))
+        if not words:
+            return
+        how = (how or "").strip() or "\n".join(f"{i}. {st}" for i, st in enumerate(job.steps[-25:], 1))
+        for secret in (job.typed_password,):
+            if secret:
+                how = how.replace(secret, "(the saved password)")
+        note = {"key": f"{job.kind}:{' '.join(words)}", "kind": job.kind, "task": job.short(), "words": words,
+                "how": how[:1500], "url": url if url.startswith("http") else "",
+                "when": time.strftime("%Y-%m-%d"), "times": 1}
+        data = self.howto()
+        for i, old in enumerate(data):
+            if old.get("key") == note["key"]:
+                note["times"] = int(old.get("times", 1)) + 1
+                data[i] = note
+                break
+        else:
+            data.append(note)
+        try:
+            path = self._howto_path()
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2))
+            tmp.replace(path)
+        except (OSError, TypeError, AttributeError):
+            pass
+
+    def recall_how(self, job: Job) -> list[dict]:
+        """Notes from earlier jobs like this one, best match first."""
+        mine = self._words(job.task)
+        scored = []
+        for h in self.howto():
+            theirs = set(h.get("words") or [])
+            if not mine or not theirs:
+                continue
+            score = len(mine & theirs) / len(mine | theirs) + (0.3 if job.kind and h.get("kind") == job.kind else 0)
+            if score >= 0.5:
+                scored.append((score, h))
+        return [h for _, h in sorted(scored, key=lambda x: -x[0])[:HOWTO_SHOWN]]
+
     @staticmethod
     def _trim(messages: list[dict]) -> None:
-        """Old page readings are long: keep only the last few in full."""
+        """Old page readings are long: keep only the last few in full, and only the last two photos."""
+        photos = 0
+        for m in reversed(messages):
+            if m.get("role") == "tool" and m.get("image"):
+                photos += 1
+                if photos > 2:
+                    del m["image"]
+                    m["content"] = "(an older photo of the page, no longer kept)"
         seen = 0
         for m in reversed(messages):
             if m.get("role") == "tool" and len(m.get("content", "")) > 1500:
@@ -643,10 +986,10 @@ class OnlineAgent:
 
     async def _tool(self, job: Job, name: str, a: dict) -> str:
         result = await self._tool_inner(job, name, a)
-        if self.browser.page is not None and result.startswith("Page:"):
+        if job.tab.page is not None and result.startswith("Page:"):
             steps = await self._autopilot(job)
             if steps:
-                result = f"(Signed in by myself: {', '.join(steps)}.)\n" + await self.browser.look()
+                result = f"(Signed in by myself: {', '.join(steps)}.)\n" + await job.tab.look()
             if job.signin_failed:
                 result = ("SIGN-IN FAILED: the saved password was refused. Don't try again or reopen the page: call finish "
                           "now (success false) saying the saved password for this account didn't work and they can "
@@ -656,7 +999,7 @@ class OnlineAgent:
     async def _autopilot(self, job: Job) -> list[str]:
         """Google's sign-in steps, done straight away in code (no thinking needed): pick the saved account,
         type its email or password, press Continue / Allow. Much quicker than a step at a time."""
-        b, done = self.browser, []
+        b, done = job.tab, []
         if not self.logins:
             return done
         accts = self.logins.accounts()
@@ -726,9 +1069,64 @@ class OnlineAgent:
             job.steps.append("signed in: " + ", ".join(done))
         return done
 
+    @staticmethod
+    def _needs_yes(job: Job, it: dict) -> str:
+        """A click that finishes something for real needs your yes first. "" when it's fine to click."""
+        if it["kind"] in TICKS or not FINAL.search(it["label"]):
+            return ""
+        if job.allowed_final <= 0:
+            return (f'"{it["label"]}" looks like it finishes something for real. First use ask_user with '
+                    "final=true saying exactly what will happen, and only click after they say yes.")
+        job.allowed_final -= 1
+        return ""
+
     async def _tool_inner(self, job: Job, name: str, a: dict) -> str:
-        b = self.browser
+        b = job.tab
         try:
+            if name == "see":
+                job.photo = await b.photo()
+                job.steps.append("took a photo of the page")
+                return (f"Photo: this is the page right now ({VIEW['width']} dots wide, {VIEW['height']} high). To "
+                        "click something in it, use click_at with x and y counted from the top-left corner.")
+            if name in ("click_at", "hover_at"):
+                x, y = float(a.get("x", 0)), float(a.get("y", 0))
+                if not (0 <= x <= VIEW["width"] and 0 <= y <= VIEW["height"]):
+                    return f"That spot is off the page ({VIEW['width']} by {VIEW['height']}): see again and pick a spot in it."
+                if name == "hover_at":
+                    await b.hover_at(x, y)
+                    return await b.look()
+                it = await b.under(x, y) or {"label": "", "kind": "", "meta": ""}
+                no = self._needs_yes(job, it)
+                if no:
+                    return no
+                job.steps.append(f"clicked {it['label'][:40] or f'the spot {x:.0f}, {y:.0f}'}")
+                await b.click_at(x, y)
+                return await b.look()
+            if name == "type_keys":
+                it = await b.focused()
+                if not it:
+                    return "The cursor isn't in a box: click or click_at the box first, then type_keys."
+                if CARD.search(f"{it['label']} {it['meta']}"):
+                    return ("Never type card or bank details. Use ask_user to ask them to fill those in themselves "
+                            "in the browser window, then look again.")
+                text = str(a.get("text", ""))
+                if "password" in f"{it['kind']} {it['meta']}".lower():
+                    job.typed_password = text  # kept for save_login; never shown in the steps or logs
+                    job.steps.append("typed the password")
+                else:
+                    job.steps.append(f"typed into {it['label'][:30] or 'a box'}")
+                await b.type_keys(text, bool(a.get("enter")))
+                return await b.look()
+            if name == "press_key":
+                key = KEYS.get(str(a.get("key", "")).lower().replace(" ", "").replace("arrow", ""))
+                if not key:
+                    return "No such key. Use one of: " + ", ".join(sorted(set(KEYS))) + "."
+                job.steps.append(f"pressed {key}")
+                await b.press(key)
+                return await b.look()
+            if name == "wait":
+                await asyncio.sleep(max(0.5, min(10.0, float(a.get("seconds", 3) or 3))))
+                return await b.look()
             if name == "open_url":
                 job.steps.append(f"opened {a.get('url', '')}")
                 await b.open(a.get("url", ""))
@@ -745,13 +1143,9 @@ class OnlineAgent:
                 it = b.item(a.get("n", 0))
                 if not it:
                     return "No such number on the page: look again."
-                ticks = it["kind"] in ("input:checkbox", "input:radio", "checkbox", "radio", "select", "textarea",
-                                       "input:text", "input:search", "input:email", "input:date", "input:number")
-                if not ticks and FINAL.search(it["label"]):
-                    if job.allowed_final <= 0:
-                        return (f'"{it["label"]}" looks like it finishes something for real. First use ask_user with '
-                                "final=true saying exactly what will happen, and only click after they say yes.")
-                    job.allowed_final -= 1
+                no = self._needs_yes(job, it)
+                if no:
+                    return no
                 job.steps.append(f"clicked {it['label'][:40]}")
                 await b.click(it["n"])
                 return await b.look()
@@ -849,16 +1243,25 @@ class OnlineAgent:
                     job.steps.append("stopped by the user")
                     return "stopped"
                 if not reply:
+                    job.may_give_up = True
                     return "No answer (they may have walked away). Don't do anything final; finish and say so."
                 if a.get("final") and YES.search(reply) and not NO.search(reply):
                     job.allowed_final += 1
                     return f'They said: "{reply}". That\'s a yes: go ahead with that one final step.'
                 if a.get("final"):
+                    job.may_give_up = True
                     return f'They said: "{reply}". That is NOT a yes: don\'t do the final step. Adjust or finish.'
                 return f'They said: "{reply}"'
             if name == "finish":
                 if job.status == "stopped":
                     return "ok"  # stopped while this step was running: nothing to report
+                ok = bool(a.get("success", True))
+                if not ok and not (job.may_give_up or job.signin_failed) and job.pushes < GIVE_UP_PUSHES:
+                    job.pushes += 1
+                    job.steps.append("wanted to give up; sent back to try another way")
+                    return GIVE_UP_PUSH
+                if ok:
+                    self.remember_how(job, str(a.get("how", "")), (b.page.url if b.page is not None else "") or "")
                 job.result = str(a.get("summary", "")).strip() or "Done."
                 job.status = "done" if a.get("success", True) else "failed"
                 job.steps.append("finished")
@@ -872,6 +1275,17 @@ class OnlineAgent:
             return f"That didn't work: {str(e).splitlines()[0][:200]}. Look again and try another way."
         return f"unknown tool {name}"
 
+
+GIVE_UP_PUSH = ("Don't give up yet: that was a hurdle, not the end. (If the job is actually answered, e.g. nothing is "
+                "free, call finish again with success true and say that.) Otherwise carry on like a person at the "
+                "screen: see (a photo of the page), click_at what you need in it, see again, hover_at, type_keys, "
+                "press_key, wait, scroll, go_back, or reach the page by a different address or a search. Try at least "
+                "three things you haven't tried yet before finishing.")
+HOW_SKIP = set("""the and for you your can could would please buddy hey that this with from have has what when where
+which will want need get got about into onto some any out are was not but just then than them they there here
+today tomorrow tonight morning afternoon evening night week weekend next this monday tuesday wednesday thursday
+friday saturday sunday january february march april may june july august september october november december
+half past quarter oclock o'clock one two three four five six seven eight nine ten eleven twelve""".split())
 
 YES = re.compile(r"\b(yes|yeah|yep|yup|sure|go ahead|do it|please do|ok|okay|book it|confirm|correct|that's right|"
                  r"sounds good|perfect|done|go for it)\b", re.I)

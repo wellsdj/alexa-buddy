@@ -291,3 +291,45 @@ def test_the_rule_book_is_cached_for_every_step(tmp_path):
     assert llm.messages[0]["role"] == "system" and llm.messages[0].get("cache") is True
     system, _ = convert_messages(llm.messages)
     assert system[0]["cache_control"] == {"type": "ephemeral"} and "hands on the web" in system[0]["text"]
+
+
+SPOTS = """<html><title>Spots</title><body style="margin:0">
+<div onclick="document.getElementById('m').innerText='opened the calendar'"
+     style="position:absolute;left:100px;top:100px;width:200px;height:60px;background:#48c"></div>
+<button onclick="document.getElementById('m').innerText='BOOKED'"
+        style="position:absolute;left:100px;top:300px;width:200px;height:60px">Book now</button>
+<input id=box style="position:absolute;left:100px;top:500px;width:200px;height:30px">
+<p id=m style="position:absolute;top:600px"></p></body></html>"""
+
+
+def test_by_sight_a_photo_then_clicking_a_spot_and_typing_on_the_keyboard(tmp_path):
+    """A real page: something with no words on it (a drawn calendar, an icon) is clicked by where it is in a photo,
+    a box is typed into with the keyboard, and a Book button clicked by position still needs a yes first."""
+    site = tmp_path / "spots.html"
+    site.write_text(SPOTS)
+    llm = Script([("open_url", {"url": site.as_uri()}), ("see", {}), ("click_at", {"x": 200, "y": 130}),
+                  ("click_at", {"x": 200, "y": 330}), ("click_at", {"x": 200, "y": 515}),
+                  ("type_keys", {"text": "hello"}), ("finish", {"summary": "done"})])
+    agent = OnlineAgent({"online_on": True, "online_show_browser": False}, llm, Browser(tmp_path / "profile", visible=False))
+
+    async def go():
+        try:
+            await agent.browser.start()
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"no browser here: {str(e)[:80]}")
+        agent.start("open the calendar")
+        await agent.job.task_handle
+        photo = await agent.browser.photo()
+        got = (await agent.browser.page.inner_text("#m", timeout=2000),
+               await agent.browser.page.input_value("#box", timeout=2000), photo)
+        await agent.browser.close()
+        return got
+    msg, box, photo = asyncio.run(go())
+    assert msg == "opened the calendar"  # the spot was clicked; "Book now" was not
+    assert box == "hello" and len(photo) > 1000
+    assert any("finishes something for real" in s for s in llm.seen)
+    import base64
+    raw = base64.b64decode(photo)
+    assert raw[:2] == b"\xff\xd8"  # a JPEG
+    i = raw.index(b"\xff\xc0")  # its size: the same as the page, so a spot in the photo is a spot to click
+    assert (int.from_bytes(raw[i + 7:i + 9], "big"), int.from_bytes(raw[i + 5:i + 7], "big")) == (1280, 860)

@@ -1126,6 +1126,7 @@ class Hub:
         self.online = OnlineAgent(settings, self.brain.llm)
         self.online.say = self.online_say
         self.online.report = self.online_report
+        self.online.check_in = self.online_checkin
         from .logins import LoginStore
         self.logins = LoginStore(settings.data_dir)
         self.online.logins = self.logins
@@ -1709,6 +1710,27 @@ class Hub:
         self.conv.add("assistant", text, "(said while doing a job online)")
         await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": text})
         await s.speak(text, then_listen=listen)
+
+    async def online_checkin(self, job) -> None:
+        """A web job has been going two minutes. Say so and ask; the job is NOT paused and carries on whatever
+        the answer (or no answer), unless they say stop."""
+        targets = self.devices() or [x for x in self.sessions.values() if x.role == "ui"]
+        if not targets:
+            return
+        s = targets[0]
+        await self._until_awake()
+        for _ in range(200):  # don't talk over a conversation: wait until Buddy's free (up to a minute)
+            if s.state == "idle" and not s.turn_running and not self.conv.pending:
+                break
+            await asyncio.sleep(0.3)
+        if job.status != "working":
+            return  # it finished, or it's asking you something itself: nothing to add
+        line = (f"I'm still working on this one: {job.short().rstrip('.')}. Do you want me to keep going, or do you "
+                "want to take a look? Say stop the task to cancel it.")
+        self.conv.pending = {"intent": "online_checkin", "job": job.id}
+        self.conv.add("assistant", line, "(said while still doing the job online; it carries on meanwhile)")
+        await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": line})
+        await s.speak(line, then_listen=True)
 
     # ---------- every morning at 5: homework, weather and term dates, ready before you ask ----------
     def _morning_state(self) -> dict:
