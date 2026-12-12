@@ -19,12 +19,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import intents, timing
+from . import intents, loudness, timing
 from .alarms import DAY_NAMES, AlarmStore, human_duration, ordinal, spoken_time
 from .config import Settings
 from .llm import LLMError, parse_json_loose
 from .memory import MemoryManager, MemoryStore
-from .spotify import SpotifyError as SpotifySetupError
+from .music import MusicError
 from .timeparse import find_clock, find_date, find_repeat, resolve_clock, words_to_digits
 from .weather import WMO, Weather
 
@@ -53,7 +53,7 @@ QUICK_FAIL = re.compile(r"\b(couldn'?t|can'?t|didn'?t|could not|cannot) (find|se
                         r"hasn'?t started|not sure how|no results|nothing (came up|found)", re.I)
 # ...but not setup problems, which another try won't fix.
 SETUP_PROBLEM = re.compile(r"isn'?t (set up|connected)|premium|my speaker|update buddy|settings|api key|"
-                           r"spotify (open|isn'?t letting)|switched off", re.I)
+                           r"music folder'?s empty|switched off", re.I)
 
 
 _WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
@@ -336,16 +336,21 @@ TOOLS = [
         "name": "clear_memory", "description": "Erase all memories. Only after the user explicitly confirmed.",
         "parameters": {"type": "object", "properties": {"confirmed": {"type": "boolean"}}, "required": ["confirmed"]}}},
     {"type": "function", "function": {
-        "name": "set_volume", "description": "Speaker volume 0-10, absolute or relative.",
+        "name": "set_volume", "description": "Speaker volume 0-30, absolute or relative (normal is 5-15; over 20 is very loud and Buddy "
+                                             "asks them first).",
         "parameters": {"type": "object", "properties": {
             "level": {"type": "integer"}, "change": {"type": "integer"}}}}},
     {"type": "function", "function": {
-        "name": "music", "description": "Control Spotify. action: play (query = song, artist, album or playlist "
-                                        "to search for; for moods use a playlist-style query like 'upbeat bangers'), "
-                                        "pause, resume, next, previous, volume (volume_percent 0-100), now_playing.",
+        "name": "music", "description": "Play the tracks in the user's own music folder. action: play (query = a song, artist, "
+                                        "album, style or playlist that's in the folder; no query = a mix of everything), "
+                                        "pause, resume, next, previous, volume (volume_percent 0-100), now_playing, list "
+                                        "(what's in the folder: use it for moods like 'something chill', then play the "
+                                        "closest thing there), download (gets free, legal tracks of one style: query = "
+                                        "the style, count = how many, up to 200; only when they ask). There's no Spotify.",
         "parameters": {"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["play", "pause", "resume", "next", "previous", "volume", "now_playing"]},
-            "query": {"type": "string"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]},
+            "action": {"type": "string", "enum": ["play", "pause", "resume", "next", "previous", "volume", "now_playing",
+                                                    "list", "download"]},
+            "query": {"type": "string"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]},
             "volume_percent": {"type": "integer"}}, "required": ["action"]}}},
     {"type": "function", "function": {
         "name": "go_quiet", "description": "The user wants you to stop, shut up, go away or turn off ENTIRELY "
@@ -479,8 +484,12 @@ Now: {now}. Home: {place}.
 What you remember about the user (numbers are ids for editing):
 {memories}
 Rules:
-- Use tools for alarms, timers, reminders, weather, memory, volume, music (Spotify) and changing your voice. Times are 24h HH:MM local.
-- If a time or detail is missing or ambiguous, ask one short question.
+- Use tools for alarms, timers, reminders, weather, memory, volume, music and changing your voice. Times are 24h HH:MM local.
+- Music: you can't use Spotify any more (or any streaming site). You play the tracks in their music folder on the Mac.
+- Their words come through speech-to-text and are often wrong: work out the likeliest thing they meant from how it \
+sounds ("set a lemon for seven" is an alarm) and do it. Assume the obvious rather than ask, unless a wrong guess would \
+send, book, pay for or delete something.
+- If a time or detail is really missing, ask one short question.
 - "Remember ..." means use remember. To forget or change a memory, use forget or update_memory with its id.
 - Before clear_memory, ask the user to confirm; only call it with confirmed=true after they say yes.
 - For news, sport, prices, opening hours or anything recent, use web_search. (You've already said "one sec, \
@@ -512,7 +521,9 @@ set for 7." No follow-up offers.
 - Say times like "7:30 AM" and temperatures like "12 degrees".
 What you can do (you really can do all of these, so do them confidently; never say you can't):
 - Alarms, timers and reminders (with their own sounds); weather anywhere; remembering things about people.
-- Volume, music on Spotify, switching between your saved voices.
+- Volume (0-30), playing the music in their music folder, switching between your saved voices.
+- Music: you can't use Spotify any more (or any streaming site, even online). You play their music folder on the \
+Mac; a song that isn't there, they can add.
 - Search the web for anything current (web_search).
 - Go online and do jobs on real websites: open pages, click through, fill in forms, find things, book (go_online). \
 It runs in the background and asks before anything final.
@@ -544,7 +555,7 @@ quietly check, then just give the answer.
 Be persistent: if one way doesn't work, try another (a different search, another site, a different tool) before \
 saying you couldn't, and then say what you tried.
 Tools:
-- Use them for alarms, timers, reminders, weather, memory, volume, music (Spotify) and changing your voice. Times are 24h \
+- Use them for alarms, timers, reminders, weather, memory, volume, music and changing your voice. Times are 24h \
 HH:MM local.
 - Going online: call go_online straight away with what they said. They don't need to give an exact address: a \
 name like "ClubSpark" or "a tennis court booking site near me" is enough, it finds the site itself.
@@ -564,10 +575,12 @@ with change_setting only when they ask or say yes to your offer; say what change
 - When you use a tool, you may say a brief sentence first. If no tool can do what they asked, say so instead of \
 guessing. Do not include internal or system XML tags in your response.
 Hearing:
-- What the user says reaches you through speech-to-text, which often gets words wrong. Read it by how it would \
-sound and what you've been talking about, and answer what they meant: talking about logins, "display the \
-Lockhart" means "display the login"; "set a lemon for seven" means an alarm. Don't mention the mistake; only ask \
-if you really can't tell.
+- What the user says reaches you through speech-to-text, which often gets words wrong. If a word is odd or \
+the sentence doesn't quite make sense, work out the likeliest thing they said from how it sounds, what you've been \
+talking about and what you can do: talking about logins, "display the Lockhart" means "display the login"; "set a \
+lemon for seven" means an alarm; "play some low five" means lofi.
+- Assume more: go with the likely meaning and fill small gaps the obvious way, without mentioning it or asking "did \
+you mean?". Only ask if you really can't choose, or a wrong guess would send, book, pay for or delete something.
 Context:
 - "[[note ...]]" lines are your own private notes about earlier turns: use them, never read them out. Trust \
 your earlier answers, above all fact-checked ones, unless the user shows they were wrong.
@@ -657,7 +670,8 @@ class Brain:
         self.memory = memory
         self.memory_mgr = memory_mgr
         self.weather = weather
-        self.volume = int(settings["volume"])
+        self.volume = loudness.clamp(settings["volume"])
+        self.music = None  # the MusicPlayer (the hub sets it)
         self.sounds = None  # AlarmSounds, set by the hub
         self.missed: list[str] = []  # alarms and reminders nobody heard, to mention next time ("your 7 AM alarm")
         self.on_missed = None  # the hub: called when that list changes (the desk unit's missed light)
@@ -920,6 +934,13 @@ class Brain:
             return Reply(random.choice(["Okay.", "Got it.", "Righto."]), intent="online")
         if p.get("intent") == "send":
             return await self._send_pending(text, p)
+        if p.get("intent") == "loud":  # "that's the danger zone: are you sure?"
+            if NO.search(text):
+                return Reply(f"Okay, staying at {self.volume}.", intent="volume")
+            if YES.search(text) or re.search(r"\bi'?m sure\b", text, re.I):
+                said, acts = self._set_volume(p["level"], conv, sure=True)
+                return Reply(said, acts, intent="volume")
+            return None  # something else: the volume stays where it was
         if p.get("intent") == "for_me":  # "Are you talking to me?"
             if NO.search(text) and len(text.split()) <= 6:
                 return Reply(random.choice(["Okay, sorry.", "No problem, carry on."]), intent="for_me")
@@ -959,6 +980,8 @@ class Brain:
         a = it.args
         now = self.now()
         n = it.name
+        if n in ("off", "stop") and not ctx.get("ringing"):
+            self._music_off()  # "stop" over music means the music
         if n == "off":
             acts = [{"type": "stop"}, {"type": "sleep"}]  # quietly: no words, just off
             if ctx.get("ringing"):
@@ -996,11 +1019,8 @@ class Brain:
         if n == "music":
             return Reply(await self._music(a), intent=n)
         if n == "volume":
-            level = a["level"] if "level" in a else self.volume + a.get("delta", 0)
-            self.volume = max(0, min(10, level))
-            self.settings.update({"volume": self.volume})
-            return Reply(f"Volume {self.volume}." if self.volume else "",
-                         [{"type": "volume", "level": self.volume}], intent=n)
+            said, acts = self._set_volume(a["level"] if "level" in a else self.volume + a.get("delta", 0), conv)
+            return Reply(said, acts, intent=n, follow_up=not acts)
         if n == "time":
             return Reply(f"It's {spoken_time(now)}.", intent=n)
         if n == "date":
@@ -1506,34 +1526,56 @@ class Brain:
             return reply
         return out
 
+    def _set_volume(self, level: int, conv: Conversation, sure: bool = False) -> tuple[str, list[dict]]:
+        """(what to say, what to do). Going up into the danger zone isn't done until they say yes."""
+        level = loudness.clamp(level)
+        if loudness.dangerous(level, self.volume) and not sure:
+            conv.pending = {"intent": "loud", "level": level}
+            return (f"{level} is in the danger zone, it'll be really loud unless your radio's turned down. "
+                    "Are you sure?"), []
+        self.volume = level
+        self.settings.update({"volume": level})
+        return f"Volume {level}." if level else "", [{"type": "volume", "level": level}]
+
+    def _music_off(self) -> None:
+        if self.music is not None and self.music.active:
+            self.music.pause()
+
     async def _music(self, a: dict) -> str:
-        """Spotify. Returns what to say ("" for pause and skip: the music says it all)."""
-        sp = getattr(self, "spotify", None)
-        if sp is None or not sp.connected:
-            return "Spotify isn't connected yet. You can set it up in Controls, under Settings."
+        """The music folder. Returns what to say ("" for pause and skip: the music says it all)."""
+        mu = self.music
+        if mu is None:
+            return "My music isn't set up yet."
         try:
             act = a.get("action", "play")
             if act == "play":
-                return await sp.play(a.get("query", ""), a.get("kind", ""))
+                query = re.sub(r"\s*\b(on|from|off|using|with) spotify\b", "", a.get("query") or "", flags=re.I).strip()
+                asked = bool(a.get("spotify")) or query != (a.get("query") or "").strip()
+                said = await mu.play(query, a.get("kind", ""))
+                return f"I can't use Spotify any more. {said}".strip() if asked else said
             if act == "resume":
-                return await sp.play()
+                said = await mu.play()
+                return f"I can't use Spotify any more. {said}".strip() if a.get("spotify") else said
             if act == "pause":
-                return await sp.pause()
+                return mu.pause()
             if act in ("next", "previous"):
-                return await sp.skip(back=act == "previous")
+                return mu.skip(back=act == "previous")
             if act == "volume":
-                return await sp.set_volume(a.get("volume_percent", 50))
+                return mu.set_volume(a.get("volume_percent", 50))
             if act == "now_playing":
-                return await sp.now_playing()
-            return "I'm not sure how to do that with Spotify."
-        except SpotifySetupError as e:
-            if str(e) == "NO_DEVICE":
-                return "Spotify says there's nothing to play on just now. Give the Spotify app a tap and try again."
+                return mu.now_playing()
+            if act == "list":
+                await mu.scan(if_older_s=5)
+                return mu.library.summary()
+            if act == "download":
+                return mu.free.start(a.get("query", ""), a.get("count") or 25)
+            return "I'm not sure how to do that with the music."
+        except MusicError as e:
             return str(e)
         except Exception as e:  # noqa: BLE001 - say what happened instead of a vague "something went wrong"
-            log.exception("Spotify request failed")
-            sp.last_error = f"{type(e).__name__}: {e}"[:200]
-            return f"Spotify tripped up there ({type(e).__name__}). Want me to have another go?"
+            log.exception("music request failed")
+            mu.error = f"{type(e).__name__}: {e}"[:200]
+            return "Sorry, the music tripped up there. Give it another go?"
 
     def _switch_voice(self, a: dict) -> Reply:
         voices = [v for v in (self.settings["voices"] or []) if isinstance(v, dict) and (v.get("id") or "").strip()]
@@ -1757,6 +1799,7 @@ class Brain:
                 except json.JSONDecodeError:
                     args = {}
                 if name == "go_quiet":  # turn off without a word, like "off"
+                    self._music_off()
                     return Reply("", actions + [{"type": "stop"}, {"type": "sleep"}], model=model, intent="off")
                 if name == "drop_topic":
                     topic = str(args.get("topic", "")).strip()[:80]
@@ -1857,9 +1900,9 @@ class Brain:
             if name == "set_volume":
                 level = a.get("level")
                 level = self.volume + int(a.get("change", 0)) if level is None else int(level)
-                self.volume = max(0, min(10, level))
-                self.settings.update({"volume": self.volume})
-                return f"volume {self.volume}", f"Volume {self.volume}.", [{"type": "volume", "level": self.volume}]
+                said, acts = self._set_volume(level, conv)
+                return (f"volume {self.volume}" if acts else f"not changed yet, they must say yes first: {said}"), \
+                    said or "Muted.", acts
             if name == "wifi":
                 return await self._wifi_tool(a, conv)
             if name == "get_settings":
@@ -1868,15 +1911,18 @@ class Brain:
                 return f"How you're doing:\n{info}\n\nYour settings:\n{describe(self.settings)}", "", []
             if name == "change_setting":
                 from .tuning import change
+                if a.get("name") == "volume":  # the same way as set_volume, so the danger zone always asks
+                    return await self._run_tool("set_volume", {"level": int(float(a.get("value", self.volume)))},
+                                                conv, ctx)
                 changed, note = change(self.settings, a.get("name", ""), a.get("value", ""))
-                if changed and a.get("name") == "volume":
-                    self.volume = int(self.settings["volume"])
-                    return note, "", [{"type": "volume", "level": self.volume}]
                 return note, "", []
             if name == "music":
                 said = await self._music(a)
+                if a.get("action") == "list":
+                    return said, "", []
                 if quick_failed(said):
-                    return said + " (Try a different search, or web_search to find the exact name.)", "", []
+                    return said + (" (Maybe it was misheard: call music with action list to see what's there and play "
+                                   "the closest match. If nothing's close, say it isn't in the folder.)"), "", []
                 return said or "done", said, []
             if name == "switch_voice":
                 args = {k: a[k] for k in ("number", "name") if a.get(k)} or {"step": int(a.get("step") or 1)}

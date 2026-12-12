@@ -19,7 +19,7 @@ def settings(tmp_path):
     s.set_secret("ANTHROPIC_API_KEY", "sk-ant-test")
     s.set_secret("ELEVENLABS_API_KEY", "el_test")
     s.update({"room_listening_on": True, "reword_replies": False, "fact_check": False,  # exact replies in asserts
-              "music_on_buddy": False})  # never start the real librespot: with no saved login it opens Spotify's login page in the browser
+              "music_folder": str(tmp_path / "Buddy Music")})  # never the real music folder
     # Sounds mustn't depend on what time the tests are run: the evening quiet hours are off unless a test sets them.
     s.update({"evening_quiet_from": 0, "evening_quiet_until": 0})
     return s

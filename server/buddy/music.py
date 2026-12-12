@@ -1,20 +1,24 @@
-"""Music through Buddy's own speaker (the radio), via Spotify Connect.
+"""Music through Buddy's own speaker (the radio), from a folder of tracks on this computer.
 
-librespot (a free, open-source Spotify Connect speaker, installed with Homebrew) runs on this
-computer and shows up in Spotify as a speaker called "Buddy". Whatever plays on it comes out of
-librespot as raw audio; this module turns it into the desk unit's format and streams it to the
-board, which plays it on the radio. Buddy pauses the music while it listens and talks.
-
-librespot isn't made by Spotify (it's technically outside Spotify's terms) and needs Premium.
+Dec 2026: this replaced Spotify. Put songs in the music folder ("Buddy Music" in your home folder) and Buddy can
+play them by name, artist, album, style or playlist, with no account and no internet:
+  - each folder inside it is a playlist ("play my gym playlist"), and so is a .m3u playlist file
+  - titles and artists come from the file's own tags, else from a name like "Artist - Title.mp3"
+Tracks are decoded here on the Mac and streamed to the desk unit exactly as the Spotify sound was, so the board's
+software didn't change. Music waits by itself while Buddy listens, talks or rings, and carries on after.
+free_music.py can fill the folder with free, legal tracks.
 """
 from __future__ import annotations
 
 import asyncio
+import difflib
+import json
 import logging
-import os
+import random
 import re
-import shutil
 import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 import numpy as np
 
@@ -22,210 +26,453 @@ from .config import Settings
 
 log = logging.getLogger("buddy.music")
 
-IN_RATE = 44100  # librespot's pipe output: 44.1 kHz, stereo, 16-bit
-IN_BYTES_PER_S = IN_RATE * 4
-SEARCH_PATHS = ("/opt/homebrew/bin/librespot", "/usr/local/bin/librespot")
+AUDIO = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".aif", ".aiff", ".ogg", ".oga", ".opus", ".wma"}
+LISTS = {".m3u", ".m3u8"}
+MAX_TRACKS = 20000
+AHEAD_S = 0.6  # how far ahead of the board to keep
+SETTLE_S = 0.7  # Buddy must have been quiet this long before music starts again (it dips to idle between steps)
+CHUNK = 3200
+GENERIC = {"music", "some music", "something", "anything", "a song", "some songs", "songs", "tunes", "some tunes",
+           "something good", "my music", "my songs", "my favourites", "my favorites", "something nice", "a tune",
+           "everything", "all my music", "all my songs", "shuffle", "a mix", "some bangers", "bangers"}
+_FILLER = re.compile(r"^(?:(?:me|us|some|a bit of|a little|a few|my|the|songs? by|music by|anything by|something by|"
+                     r"album|playlist)\s+)+|\s+(?:playlist|album|music|songs|tunes|please)$")
 
 
-def find_librespot() -> str | None:
-    return shutil.which("librespot") or next((p for p in SEARCH_PATHS if os.path.exists(p)), None)
+class MusicError(Exception):
+    """Something to say out loud instead of playing."""
 
 
-class Resampler:
-    """44.1 kHz stereo -> mono at the board's rate. Uses soxr (high quality, streaming) when
-    installed, otherwise a simple linear resampler."""
+@dataclass
+class Track:
+    path: str
+    title: str
+    artist: str = ""
+    album: str = ""
+    genre: str = ""
+    playlists: list[str] = field(default_factory=list)
+    mtime: float = 0.0
 
-    def __init__(self, out_rate: int):
-        self.out_rate = out_rate
-        self.stream = None
+    def spoken(self) -> str:
+        return f"{self.title} by {self.artist}" if self.artist else self.title
+
+
+def norm(s: str) -> str:
+    s = (s or "").lower().replace("&", " and ").replace("'", "").replace("’", "")
+    return " ".join(re.findall(r"\w+", s))
+
+
+def from_name(path: Path) -> tuple[str, str]:
+    """"03 - Daft Punk - One More Time.mp3" -> (title, artist)."""
+    stem = re.sub(r"^\d{1,3}\s*[-._)]\s*|^\d{2}\s+(?=\D)", "", path.stem.replace("_", " ")).strip() or path.stem
+    artist, dash, title = stem.partition(" - ")
+    return (title.strip(), artist.strip()) if dash and title.strip() else (stem, "")
+
+
+def read_tags(path: Path) -> Track:
+    """Title and artist from the file. Raises if it isn't sound Buddy can open (e.g. a locked download)."""
+    import av
+    with av.open(str(path)) as f:
+        if not f.streams.audio or f.streams.audio[0].codec_context is None:
+            raise ValueError("no sound in it that can be opened")
+        tags = {k.lower(): str(v).strip() for k, v in {**f.streams.audio[0].metadata, **f.metadata}.items()}
+    title, artist = from_name(path)
+    if tags.get("title"):
+        title, artist = tags["title"], tags.get("artist") or artist
+    else:
+        artist = tags.get("artist") or artist
+    return Track(str(path), title, artist, tags.get("album", ""), tags.get("genre", ""))
+
+
+class Library:
+    """The music folder, and finding things in it by how they were said."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.index = settings.data_dir / "music_index.json"
+        self.tracks: list[Track] = []
+        self.bad: dict[str, float] = {}  # files that won't open -> when they were changed
+        self.scanned_at = 0.0
+
+    @property
+    def folder(self) -> Path:
+        chosen = (self.settings["music_folder"] or "").strip()
+        return Path(chosen).expanduser() if chosen else Path.home() / "Buddy Music"
+
+    def scan(self) -> int:
+        """Look through the folder. Only new or changed files are opened, so this is quick after the first time."""
+        folder = self.folder
         try:
-            import soxr
-            self.stream = soxr.ResampleStream(IN_RATE, out_rate, 1, dtype="float32", quality="HQ")
-        except Exception:  # noqa: BLE001 - soxr missing: fall back
-            self.pos = 0.0
-            self.last = 0.0
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise MusicError("I can't open the music folder. Have a look at it in Controls, under Music.") from e
+        known = {t.path: t for t in self.tracks} or self._load()
+        tracks, lists, bad = [], [], {}
+        for p in sorted(folder.rglob("*")):
+            if p.name.startswith(".") or len(tracks) >= MAX_TRACKS:
+                continue
+            ext = p.suffix.lower()
+            if ext in LISTS:
+                lists.append(p)
+            if ext not in AUDIO:
+                continue
+            try:
+                mtime = p.stat().st_mtime
+            except OSError:
+                continue
+            t = known.get(str(p))
+            if t is None or t.mtime != mtime:
+                if self.bad.get(str(p)) == mtime:
+                    bad[str(p)] = mtime
+                    continue
+                try:
+                    t = read_tags(p)
+                except Exception as e:  # noqa: BLE001 - one broken file mustn't hide the rest
+                    log.info("music: can't open %s: %s", p.name, e)
+                    bad[str(p)] = mtime
+                    continue
+                t.mtime = mtime
+            t.playlists = list(p.relative_to(folder).parts[:-1])
+            tracks.append(t)
+        self._read_lists(lists, tracks)
+        self.tracks, self.bad, self.scanned_at = tracks, bad, time.monotonic()
+        try:
+            self.index.write_text(json.dumps([asdict(t) for t in tracks]))
+        except OSError:
+            pass
+        return len(tracks)
 
-    def process(self, pcm: bytes, last: bool = False) -> bytes:
-        x = np.frombuffer(pcm[: len(pcm) - len(pcm) % 4], dtype="<i2").astype(np.float32)
-        mono = (x[0::2] + x[1::2]) * 0.5 / 32768.0
-        if self.stream is not None:
-            y = self.stream.resample_chunk(mono, last=last)
-        else:
-            step = IN_RATE / self.out_rate
-            src = np.concatenate([[self.last], mono])
-            idx = np.arange(self.pos, len(src) - 1, step)
-            y = np.interp(idx, np.arange(len(src)), src) if len(idx) else np.zeros(0, np.float32)
-            self.pos = (idx[-1] + step - (len(src) - 1)) if len(idx) else self.pos - (len(src) - 1)
-            self.last = src[-1]
-        return (np.clip(y, -1.0, 1.0) * 32000).astype("<i2").tobytes()
+    def _load(self) -> dict[str, Track]:
+        try:
+            return {d["path"]: Track(**d) for d in json.loads(self.index.read_text())}
+        except (OSError, ValueError, TypeError, KeyError):
+            return {}
+
+    @staticmethod
+    def _read_lists(lists: list[Path], tracks: list[Track]) -> None:
+        """.m3u playlists. Files are matched by name, so a playlist made on another computer still works."""
+        by_file = {Path(t.path).name.lower(): t for t in tracks}
+        by_stem = {norm(Path(t.path).stem): t for t in tracks} | {norm(f"{t.artist} {t.title}"): t for t in tracks}
+        for p in lists:
+            try:
+                lines = p.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                line = line.strip()
+                if line.upper().startswith("#EXTINF:"):
+                    t = by_stem.get(norm(line.partition(",")[2]))
+                elif line and not line.startswith("#"):
+                    name = re.split(r"[\\/]", line)[-1]
+                    t = by_file.get(name.lower()) or by_stem.get(norm(Path(name).stem))
+                else:
+                    continue
+                if t and p.stem not in t.playlists:
+                    t.playlists.append(p.stem)
+
+    def playlists(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for t in self.tracks:
+            for name in t.playlists:
+                out[name] = out.get(name, 0) + 1
+        return out
+
+    def summary(self) -> str:
+        """What's there, for Claude to choose from ("something chill for studying")."""
+        def top(values, n):
+            counts: dict[str, int] = {}
+            for v in values:
+                if v:
+                    counts[v] = counts.get(v, 0) + 1
+            return ", ".join(f"{k} ({c})" for k, c in sorted(counts.items(), key=lambda x: -x[1])[:n]) or "none"
+        return (f"{len(self.tracks)} tracks. Playlists: {top((p for t in self.tracks for p in t.playlists), 30)}. "
+                f"Artists: {top((t.artist for t in self.tracks), 40)}. Styles: {top((t.genre for t in self.tracks), 20)}.")
+
+    def find(self, query: str, kind: str = "") -> tuple[str, str, list[Track]] | None:
+        """(what it matched, its name, the tracks). The whole name wins, then all the words, then nearly right
+        (Buddy may have misheard a letter or two)."""
+        q = norm(query)
+        short = norm(_FILLER.sub("", q)) or q
+        song, by, artist = short.rpartition(" by ")
+        if by and kind in ("", "track"):
+            hits = [t for t in self.tracks if _close(song, norm(t.title)) and _close(artist, norm(t.artist))]
+            if hits:
+                return "track", hits[0].title, hits[:1]
+        groups: list[tuple[str, dict[str, list[Track]]]] = []
+        for k, names in (("playlist", lambda t: t.playlists), ("artist", lambda t: [t.artist]),
+                         ("track", lambda t: [t.title]), ("album", lambda t: [t.album]),
+                         ("style", lambda t: [t.genre])):
+            if kind in ("track", "artist", "album", "playlist") and k != kind and not (
+                    kind == "playlist" and k == "style"):
+                continue
+            g: dict[str, list[Track]] = {}
+            for t in self.tracks:
+                for name in names(t):
+                    if norm(name):
+                        g.setdefault(name, []).append(t)
+            groups.append((k, g))
+
+        def hit(k, name, tracks):
+            return k, name, tracks[:1] if k == "track" else tracks
+        for want in dict.fromkeys((q, short)):
+            for k, g in groups:
+                for name, tracks in g.items():
+                    if norm(name) == want:
+                        return hit(k, name, tracks)
+        words = set(short.split())
+        if words:
+            for k, g in groups:
+                for name, tracks in sorted(g.items(), key=lambda x: len(x[0])):
+                    if words <= set(norm(name).split()):
+                        return hit(k, name, tracks)
+            # "bohemian rhapsody queen": the words spread over the title and the artist
+            for t in self.tracks:
+                if len(words) > 1 and words <= set(norm(f"{t.title} {t.artist}").split()):
+                    return "track", t.title, [t]
+        best = (0.0, None)
+        for k, g in groups:
+            for name, tracks in g.items():
+                r = difflib.SequenceMatcher(None, short, norm(name)).ratio()
+                if r > best[0]:
+                    best = (r, hit(k, name, tracks))
+        return best[1] if best[0] >= 0.8 else None
+
+
+def _close(a: str, b: str) -> bool:
+    return bool(a and b) and (a == b or set(a.split()) <= set(b.split())
+                              or difflib.SequenceMatcher(None, a, b).ratio() >= 0.8)
+
+
+class Decoder:
+    """One track as mono 16-bit sound at the board's rate, evened out so quiet and loud songs match."""
+
+    def __init__(self, path: str, rate: int, start_s: float = 0.0):
+        import av
+        self.file = av.open(path)
+        self.stream = self.file.streams.audio[0]
+        if start_s > 0.5:
+            self.file.seek(int(start_s * 1_000_000))  # in millionths of a second
+        self.frames = self.file.decode(self.stream)
+        g = self.graph = av.filter.Graph()
+        g.link_nodes(g.add_abuffer(template=self.stream), g.add("loudnorm", "I=-16:TP=-1.5:LRA=11"),
+                     g.add("aresample", str(rate)), g.add("aformat", f"sample_fmts=s16:channel_layouts=mono:"
+                                                                     f"sample_rates={rate}"),
+                     g.add("abuffersink")).configure()
+        self.ended = False
+
+    def read(self) -> bytes:
+        """The next bit (about a tenth of a second or more), or b"" at the end."""
+        import av
+        out: list[np.ndarray] = []
+        got = 0
+        while got < CHUNK:
+            try:
+                f = self.graph.pull()
+                out.append(f.to_ndarray().reshape(-1))
+                got += out[-1].size
+                continue
+            except (BlockingIOError, EOFError, av.error.EOFError):
+                if self.ended:
+                    break
+            frame = None
+            while frame is None:
+                try:
+                    frame = next(self.frames)
+                except StopIteration:
+                    break
+                except av.error.InvalidDataError:
+                    continue  # a damaged bit in the middle: skip it
+            if frame is None:
+                self.ended = True
+            self.graph.push(frame)  # None = that's all: lets the last bit out
+        return np.concatenate(out).astype("<i2").tobytes() if out else b""
+
+    def close(self) -> None:
+        self.file.close()
 
 
 class MusicPlayer:
-    """Runs librespot and streams what it plays to the desk unit(s)."""
+    """Plays a queue of tracks on the desk unit(s)."""
 
     def __init__(self, settings: Settings, hub):
         self.settings = settings
         self.hub = hub
-        self.proc: asyncio.subprocess.Process | None = None
-        self.task: asyncio.Task | None = None
+        self.library = Library(settings)
+        self.queue: list[Track] = []
+        self.at = 0  # where in the queue
+        self.pos = 0.0  # seconds into the track
+        self.paused = True
         self.playing = False  # sound is coming out right now
         self.error = ""
-        self.binary = find_librespot()
-        self.login_url = ""  # Spotify login page for librespot, while it waits to be logged in
-        self._oauth_unsupported = False  # older librespot without --enable-oauth
-        # Where the sound got to, for the Activity tab: in from librespot, out to the board.
-        self.bytes_in = 0
-        self.bytes_out = 0
-        self.busy_drops = 0  # bits dropped because Buddy was listening or talking
-        self.no_unit_drops = 0  # bits dropped because no desk unit was connected
         self.rate = 0
-        from collections import deque
-        self.log_tail: deque = deque(maxlen=6)
+        self.bytes_out = 0
+        self.task: asyncio.Task | None = None
+        self._jump = False  # skipped or changed: drop what's being decoded
+        self._scanning = asyncio.Lock()
+        self._idle_since: float | None = None
+        from .free_music import FreeMusic
+        self.free = FreeMusic(self.library)
 
-    @property
-    def name(self) -> str:
-        return (self.settings["assistant_name"] or "Buddy").strip()
-
-    def status(self) -> dict:
-        return {"enabled": bool(self.settings["music_on_buddy"]), "installed": bool(self.binary),
-                "running": self.proc is not None and self.proc.returncode is None,
-                "playing": self.playing, "name": self.name, "error": self.error,
-                "kb_in": self.bytes_in // 1024, "kb_out": self.bytes_out // 1024, "rate": self.rate,
-                "busy_drops": self.busy_drops, "no_unit_drops": self.no_unit_drops,
-                "librespot_log": list(self.log_tail), "logged_in": self.logged_in,
-                "login_url": "" if self.logged_in else self.login_url}
-
-    @property
-    def logged_in(self) -> bool:
-        return (self.settings.data_dir / "librespot" / "credentials.json").exists()
-
+    # ---------- starting up ----------
     async def start(self) -> None:
-        if not self.settings["music_on_buddy"]:
-            return
-        self.binary = find_librespot()
-        if not self.binary:
-            self.error = "librespot isn't installed (Update Buddy installs it if Homebrew is on this Mac)."
-            log.info(self.error)
-            return
-        cache = self.settings.data_dir / "librespot"
-        cache.mkdir(parents=True, exist_ok=True)
-        args = [self.binary, "--name", self.name, "--backend", "pipe", "--format", "S16",
-                "--bitrate", "320", "--device-type", "speaker", "--initial-volume", "80",
-                "--enable-volume-normalisation", "--cache", str(cache), "--disable-audio-cache"]
-        # Not logged in yet: use Spotify's own login page (works everywhere; finding the speaker
-        # from the Spotify app doesn't always work on a Mac). Once done, the login is kept in the cache.
-        self.login_url = ""
-        if not (cache / "credentials.json").exists() and not self._oauth_unsupported:
-            args.append("--enable-oauth")
-        try:
-            self.proc = await asyncio.create_subprocess_exec(
-                *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        except OSError as e:
-            self.error = f"couldn't start librespot: {e}"
-            log.warning(self.error)
-            return
-        self.error = ""
-        log.info("music: %s is available as a Spotify speaker", self.name)
         self.task = asyncio.create_task(self._pump())
-        asyncio.create_task(self._log_stderr())
+        try:
+            n = await self.scan()
+            log.info("music: %d tracks in %s", n, self.library.folder)
+        except MusicError as e:
+            self.error = str(e)
 
     async def stop(self) -> None:
+        self.free.stop()
         if self.task:
             self.task.cancel()
-        if self.proc and self.proc.returncode is None:
-            self.proc.terminate()
-            try:
-                await asyncio.wait_for(self.proc.wait(), 5)
-            except asyncio.TimeoutError:
-                self.proc.kill()
-        self.proc = None
+            self.task = None
 
-    async def restart(self) -> None:
-        await self.stop()
-        await self.start()
+    async def scan(self, if_older_s: float = 0.0) -> int:
+        async with self._scanning:
+            if not self.library.scanned_at or time.monotonic() - self.library.scanned_at > if_older_s:
+                await asyncio.to_thread(self.library.scan)
+            return len(self.library.tracks)
 
-    async def _log_stderr(self) -> None:
-        assert self.proc and self.proc.stderr
-        async for line in self.proc.stderr:
-            text = line.decode(errors="ignore").strip()
-            if text:
-                self.log_tail.append(text[-200:])
-                log.info("librespot: %s", text[:300])
-                m = re.search(r"https://accounts\.spotify\.com/\S+", text)
-                if m:
-                    self.login_url = m.group(0)
-                if "credentials" in text.lower() and ("saved" in text.lower() or "authenticated" in text.lower()):
-                    self.login_url = ""
-                if "enable-oauth" in text and ("unexpected" in text.lower() or "unrecognized" in text.lower()):
-                    self._oauth_unsupported = True
-                    asyncio.create_task(self.restart())  # older librespot: start without it
+    @property
+    def now(self) -> Track | None:
+        return self.queue[self.at] if self.at < len(self.queue) else None
+
+    @property
+    def active(self) -> bool:
+        """Music is on (even if it's waiting while Buddy talks)."""
+        return not self.paused and self.now is not None
+
+    def status(self) -> dict:
+        lib = self.library
+        return {"folder": str(lib.folder), "tracks": len(lib.tracks), "playlists": lib.playlists(),
+                "cant_open": [Path(p).name for p in list(lib.bad)[:10]], "cant_open_count": len(lib.bad),
+                "playing": self.playing, "now": self.now.spoken() if self.active else "", "error": self.error,
+                "rate": self.rate, "kb_out": self.bytes_out // 1024, "free": self.free.status()}
+
+    # ---------- what Buddy can do (each returns what to say; "" = the music says it) ----------
+    async def play(self, query: str = "", kind: str = "") -> str:
+        query = (query or "").strip()
+        if not query and self.now is not None:
+            self.paused = False
+            return ""
+        n = await self.scan(if_older_s=5)
+        if not n:
+            locked = f" There are {len(self.library.bad)} files there, but they're locked or damaged." \
+                if self.library.bad else ""
+            return ("My music folder's empty, so there's nothing to play yet." + locked + " Put some songs in "
+                    f"{self.library.folder.name} on the Mac, or ask me to download some free music.")
+        if not any(x.role == "device" for x in self.hub.sessions.values()):
+            return "My speaker's switched off at the moment, so I can't play music."
+        if not query or norm(query) in GENERIC:
+            self._set(random.sample(self.library.tracks, n))
+            return "Here's a mix of your music."
+        found = self.library.find(query, kind)
+        if not found:
+            return f"I couldn't find {query} in your music folder."
+        what, name, tracks = found
+        if what == "track":
+            # the song asked for, then carry on with the rest, mixed up
+            rest = [t for t in self.library.tracks if t.path != tracks[0].path]
+            self._set(tracks + random.sample(rest, len(rest)))
+            return f"Playing {tracks[0].spoken()}."
+        self._set(random.sample(tracks, len(tracks)))
+        return f"Playing {name}."
+
+    def _set(self, tracks: list[Track]) -> None:
+        self.queue, self.at, self.pos = list(tracks), 0, 0.0
+        self.paused, self._jump, self.error = False, True, ""
+
+    def pause(self) -> str:
+        self.paused = True
+        return ""
+
+    def skip(self, back: bool = False) -> str:
+        if self.now is None:
+            return "Nothing's playing right now."
+        self.at = max(0, self.at - 1) if back else self.at + 1
+        self.pos, self._jump = 0.0, True
+        if self.now is None:
+            self.paused = True
+            return "That was the last one."
+        self.paused = False
+        return ""
+
+    def set_volume(self, percent: int) -> str:
+        percent = max(0, min(100, int(percent)))
+        self.settings.update({"music_volume": percent})
+        return f"Music at {percent} percent."
+
+    def now_playing(self) -> str:
+        return f"This is {self.now.spoken()}." if self.active else "Nothing's playing right now."
+
+    # ---------- sending it to the board ----------
+    def _targets(self) -> list:
+        """The desk units free to play music: everything waits while Buddy listens, talks, rings or is on a call."""
+        devices = [s for s in self.hub.sessions.values() if s.role == "device"]
+        calls = getattr(self.hub, "calls", None)
+        free = [s for s in devices if s.state == "idle" and not s.ringing]
+        if not free or getattr(calls, "current", None):
+            self._idle_since = None
+            return []
+        now = time.monotonic()
+        if self._idle_since is None:
+            self._idle_since = now
+        return free if now - self._idle_since >= SETTLE_S else []
 
     async def _pump(self) -> None:
-        """Read librespot's audio at real time and send it on. A gap of half a second (paused,
-        between songs) ends the stream; the next sound starts a new one."""
-        assert self.proc and self.proc.stdout
-        out = self.proc.stdout
-        stream = None  # (sessions, seq per session, resampler, started_at, bytes_sent, rate)
-        chunk = IN_BYTES_PER_S // 20  # 50 ms
+        dec = stream = None
+        misses = 0  # tracks in a row that wouldn't play
         while True:
             try:
-                data = await asyncio.wait_for(out.read(chunk), timeout=0.5)
-            except asyncio.TimeoutError:
-                data = None
-            if data == b"":  # librespot quit
-                self.playing = False
-                if stream:
+                if self._jump and dec:
+                    dec.close()
+                    dec = None
+                jumped, self._jump = self._jump, False
+                targets = self._targets() if self.active else []
+                if stream and (jumped or not targets or {s.id for s in stream["to"]} != {s.id for s in targets}):
+                    # The board drops what it hadn't played yet: carry on from what was really heard.
+                    if not jumped:
+                        unheard = max(0.0, stream["sent"] / (stream["rate"] * 2) - (time.monotonic() - stream["from"]))
+                        self.pos = max(0.0, self.pos - unheard)
+                        if dec:
+                            dec.close()
+                            dec = None
                     await self._end(stream)
-                self.error = "librespot stopped"
-                log.warning("music: librespot stopped")
-                return
-            if data is None:
-                if stream:
-                    await self._end(stream)
-                    stream = None
-                self.playing = False
-                continue
-            if not self.logged_in and b"accounts.spotify.com" in data:
-                # librespot prints its login link on the same output as the sound: pick it out.
-                m = re.search(rb"https://accounts\.spotify\.com/\S+", data)
-                if m:
-                    self.login_url = m.group(0).decode(errors="ignore")
-                    log.info("music: Spotify login link for the speaker is ready")
-                continue
-            self.bytes_in += len(data)
-            devices = self.hub.devices()
-            targets = [s for s in devices if s.state == "idle"]
-            if not targets:
-                if devices:
-                    self.busy_drops += 1
-                else:
-                    self.no_unit_drops += 1
-                # Buddy is listening or talking (the music should be paused), or no desk unit:
-                # drop this bit rather than talk over each other.
-                if stream:
-                    await self._end(stream)
-                    stream = None
-                continue
-            if stream is None or {s.id for s in stream[0]} != {s.id for s in targets}:
-                if stream:
-                    await self._end(stream)
-                stream = await self._begin(targets)
-            sessions, seqs, rs, started, sent, rate = stream
-            pcm = rs.process(data)
-            if not pcm:
-                continue
-            bytes_per_s = rate * 2
-            ahead = sent / bytes_per_s - (time.monotonic() - started)
-            if ahead > 0.6:
-                await asyncio.sleep(ahead - 0.6)  # keep about 0.6 s ahead of the board
-            for s in sessions:
-                for i in range(0, len(pcm), 3200):
-                    await s.send_audio(seqs[s.id], pcm[i:i + 3200])
-            self.bytes_out += len(pcm)
-            stream = (sessions, seqs, rs, started, sent + len(pcm), rate)
-            self.playing = True
+                    stream, self.playing = None, False
+                if not targets:
+                    self.playing = False
+                    await asyncio.sleep(0.1)
+                    continue
+                if stream is None:
+                    stream = await self._begin(targets)
+                if dec is None:
+                    dec = await asyncio.to_thread(Decoder, self.now.path, stream["rate"], self.pos)
+                    log.info("music: playing %s", self.now.spoken())
+                pcm = await asyncio.to_thread(dec.read)
+                if self._jump or not self.active:
+                    continue
+                if not pcm:  # the end: straight on to the next one
+                    dec.close()
+                    dec, self.pos, self.at = None, 0.0, self.at + 1
+                    if self.now is None:
+                        self.paused = True
+                    continue
+                misses = 0
+                await self._send(stream, pcm)
+            except asyncio.CancelledError:
+                if dec:
+                    dec.close()
+                raise
+            except Exception as e:  # noqa: BLE001 - one bad file (or a board that vanished) mustn't end the music
+                log.warning("music: couldn't play %s: %s", self.now.title if self.now else "?", e)
+                self.error = f"couldn't play {self.now.title if self.now else 'that'}: {e}"[:200]
+                dec, self.pos, self.at, misses = None, 0.0, self.at + 1, misses + 1
+                if self.now is None or misses >= 5:
+                    self.paused = True
+                await asyncio.sleep(0.2)
 
-    async def _begin(self, sessions):
+    async def _begin(self, sessions) -> dict:
         # Newer board software plays music at 32 kHz; older plays everything at 16 kHz.
         rate = 32000 if all(_fw(s) >= (1, 2) for s in sessions) else 16000
         seqs = {}
@@ -234,13 +481,33 @@ class MusicPlayer:
             seqs[s.id] = s.seq
             await s.send_json({"type": "audio_start", "seq": s.seq, "rate": rate, "text": "", "music": True})
         self.rate = rate
-        log.info("music: streaming to %d desk unit(s) at %d Hz", len(sessions), rate)
-        return (sessions, seqs, Resampler(rate), time.monotonic(), 0, rate)
+        return {"to": sessions, "seq": seqs, "from": time.monotonic(), "sent": 0, "rate": rate}
 
-    async def _end(self, stream) -> None:
-        sessions, seqs, _rs, _st, sent, _rate = stream
-        for s in sessions:
-            await s.send_json({"type": "audio_end", "seq": seqs[s.id], "bytes": sent})
+    async def _send(self, stream: dict, pcm: bytes) -> None:
+        volume = int(self.settings["music_volume"])
+        if volume < 100:  # squared: sounds like an even turn of the knob
+            pcm = (np.frombuffer(pcm, "<i2") * (volume / 100) ** 2).astype("<i2").tobytes()
+        per_s = stream["rate"] * 2
+        for i in range(0, len(pcm), CHUNK):
+            played = time.monotonic() - stream["from"]
+            ahead = stream["sent"] / per_s - played
+            if ahead < 0:  # fell behind (a new file opening): the board had a gap, so count from now
+                stream["from"] += -ahead
+            elif ahead > AHEAD_S:
+                await asyncio.sleep(ahead - AHEAD_S)
+            if self._jump or self.paused or any(s.state != "idle" or s.ringing for s in stream["to"]):
+                return
+            part = pcm[i:i + CHUNK]
+            for s in stream["to"]:
+                await s.send_audio(stream["seq"][s.id], part)
+            stream["sent"] += len(part)
+            self.bytes_out += len(part)
+            self.pos += len(part) / per_s
+            self.playing = True
+
+    async def _end(self, stream: dict) -> None:
+        for s in stream["to"]:
+            await s.send_json({"type": "audio_end", "seq": stream["seq"][s.id], "bytes": stream["sent"]})
 
 
 def _fw(session) -> tuple[int, ...]:

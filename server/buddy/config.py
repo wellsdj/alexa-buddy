@@ -37,9 +37,8 @@ DEFAULTS: dict[str, Any] = {
     "claude_judge_model": "claude-sonnet-5-5",  # "was that said to me?": Haiku got it wrong both ways (Dec 2026)
     "tts_engine": "auto",  # auto | elevenlabs | piper | browser
     "elevenlabs_voice_id": "JBFqnCBsd6RMkjVDRZzb",  # the voice in use; "George": warm British male
-    "spotify_client_id": "",  # from your own app at developer.spotify.com (no secret needed)
-    "music_on_buddy": True,  # Spotify plays through Buddy's own speaker (librespot), not your phone or Mac
-    "spotify_device": "",  # part of the name of the Spotify app/speaker to play on; empty = whichever is active
+    "music_folder": "",  # the tracks Buddy plays (music.py); empty = "Buddy Music" in your home folder
+    "music_volume": 100,  # music on its own, 0-100, on top of Buddy's volume
     "alarm_sounds_folder": "",  # empty = look for a "sounds for buddy alarm" folder (Desktop, Documents...)
     "default_alarm_sound": 1,  # used when you don't pick one (0 = the desk unit's beeps)
     "strip_leds": 15,  # LEDs on the strip behind the grille (count them after cutting)
@@ -93,7 +92,7 @@ DEFAULTS: dict[str, Any] = {
     "max_listen_s": 15,
     "snooze_minutes": 9,
     "morning_briefing": True,
-    "volume": 6,
+    "volume": 6,  # 0-30. 1-10 is done on the board; above that this Mac makes the sound louder (loudness.py)
     "device_mic_shift": 14,  # desk unit mic loudness: lower = louder (each step doubles it)
     "device_token": "",
 }

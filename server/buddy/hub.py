@@ -49,8 +49,8 @@ from .twilio_line import TwilioLine
 from .memory import MemoryManager, MemoryStore
 from .alarm_sounds import AlarmSounds
 from .study import StudyStore, StudyWorker
+from .loudness import Booster, clamp
 from .music import MusicPlayer
-from .spotify import Spotify
 from .speech import LiveVoice, SpeechStream
 from .stt import LocalSTT, STTError
 from .tts import ElevenLabsTTS, TTSRouter, TTSUnavailable
@@ -68,7 +68,8 @@ AS_I_WAS_SAYING = ["Sorry about that! As I was saying,", "Oh sorry, where was I?
                    "Sorry about that. Anyway, as I was saying,"]
 YOU_WERE_SAYING = ["Oh sorry, you were saying?", "Sorry about that! What were you saying?", "Sorry! Go on, you were saying?"]
 QUIET_INTENTS = ("off", "stop", "empty", "snooze", "error", "llm_error", "repeat", "carry_on", "more_memory")
-STILL_WORKING_AFTER_S = 1.0
+STILL_WORKING_AFTER_S = 0.5  # half what it was (Dec 2026): a silence feels longer than it is
+STILL_WORKING_CHECKING_S = 1.5  # ...while it's still checking the words were meant for Buddy
 ASK_IF_FOR_ME_WITHIN_S = 90  # two "not for me" lines this close together: ask rather than ignore again
 STILL_WORKING = ["One sec.", "Hmm, one sec.", "Just a sec."]
 _ASKING = re.compile(r"\?\s*$|^\W*(who|what|when|where|which|why|how|is|are|was|were|does|do|did)\b", re.I)
@@ -77,7 +78,7 @@ _TELLING = re.compile(r"^\W*(can you|could you|will you|would you|please|set|pla
 
 
 def heard_you(text: str) -> str:
-    """A little word so they know Buddy heard, when the answer's taking over a second: "Hmm." to a question,
+    """A little word so they know Buddy heard, when the answer's taking over half a second: "Hmm." to a question,
     "Okay." to something to do, "One sec." otherwise."""
     t = intents.strip_wake(text).strip()
     if _TELLING.search(t):
@@ -237,6 +238,7 @@ class Session:
         self.last_level_push = 0.0
         self.info: dict = {}
         self.verify_times: collections.deque = collections.deque(maxlen=200)
+        self.booster = Booster()
 
     # ---------- sending ----------
     async def send_json(self, msg: dict) -> None:
@@ -247,6 +249,8 @@ class Session:
             pass
 
     async def send_audio(self, seq: int, pcm: bytes) -> None:
+        if self.role == "device":  # volume 11-30: louder than the board can go by itself
+            pcm = self.booster.process(pcm, self.hub.brain.volume)
         async with self.send_lock:
             await self.ws.send_bytes(bytes([seq]) + pcm)
 
@@ -254,11 +258,6 @@ class Session:
         if state == self.state and not force:
             return
         self.state = state
-        if self.role == "device":  # music down while Buddy listens and talks, back up after
-            if state in ("listening", "thinking", "speaking"):
-                self.hub._soon(self.hub.spotify.duck())
-            elif state == "idle":
-                self.hub._soon(self.hub.spotify.unduck())
         await self.send_json({"type": "state", "state": state})
         await self.hub.broadcast_ui({"type": "event", "kind": "state", "session": self.id,
                                      "role": self.role, "state": state}, exclude=self)
@@ -1107,10 +1106,8 @@ class Hub:
         self.brain.messenger = Messenger(settings, line=self.line)
         self.calls = Calls(self, self.line)
         self.asked_for_me_at = 0.0
-        self.spotify = Spotify(settings)
-        self.brain.spotify = self.spotify
-        self.music = MusicPlayer(settings, self)  # Spotify through Buddy's own speaker
-        self.spotify.music = self.music
+        self.music = MusicPlayer(settings, self)  # the music folder, through Buddy's own speaker
+        self.brain.music = self.music
         self.sounds = AlarmSounds(settings)  # your own alarm sounds
         self.study = StudyStore(d)  # Study Buddy: lessons, notes and questions per person
         self.study_worker = StudyWorker(self.study, self.stt, self.llm)
@@ -1163,11 +1160,11 @@ class Hub:
     def _settings_changed(self, changes: dict) -> None:
         if "timezone" in changes:
             self.alarms.set_timezone(changes["timezone"])
-        if {"music_on_buddy", "assistant_name"} & changes.keys():
-            self._soon(self.music.restart())
+        if "music_folder" in changes:
+            self._soon(self.music.scan())
         if "volume" in changes:
-            self.brain.volume = int(changes["volume"])
-            self._soon(self.broadcast({"type": "volume", "level": int(changes["volume"])}, role="device"))
+            self.brain.volume = clamp(changes["volume"])
+            self._soon(self.broadcast({"type": "volume", "level": self.brain.volume}, role="device"))
         if {"strip_leds", "strip_brightness"} & changes.keys():
             self._soon(self.broadcast({"type": "strip", "leds": int(self.settings["strip_leds"]),
                                        "brightness": int(self.settings["strip_brightness"])}, role="device"))
@@ -1294,7 +1291,7 @@ class Hub:
 
     async def warm_up_day(self, s: Session) -> dict:
         """Get everything ready while the light fades yellow: the weather (today's report, and the whole
-        forecast cached), and the connections to Claude, the voice and Spotify. Then the first questions of
+        forecast cached), and the connections to Claude and the voice. Then the first questions of
         the day are answered quickly. Takes as long as it needs, up to WARM_UP_MAX_S."""
         self.warming = True
         start = time.monotonic()
@@ -1321,13 +1318,8 @@ class Hub:
                 await eleven.refresh_quota()
                 return eleven.quota_status == 200
 
-            async def spotify() -> bool:
-                if not self.spotify.connected:
-                    return True
-                return bool(await self.spotify._token())
-
             await asyncio.gather(step("weather", weather()), step("claude", self.llm.warm()),
-                                 step("voice", voice()), step("spotify", spotify()))
+                                 step("voice", voice()))
             left = WARM_UP_MIN_S - (time.monotonic() - start)
             if left > 0:
                 await asyncio.sleep(left)  # at least one slow fade, so it doesn't just flicker
@@ -2055,10 +2047,11 @@ class Hub:
         work = asyncio.create_task(self.brain.handle(text, self.conv, ctx))
         s.reply_task = work
         try:
-            # Nothing to say yet after a second (and no "one sec" yet)? Say "one sec" rather than leave a silence;
-            # a quick answer is just said. (Dec 2026: was 3.5 s.) While the "was it for me?" check runs, wait
+            # Nothing to say yet after half a second (and no "one sec" yet)? Say "one sec" rather than leave a silence;
+            # a quick answer is just said. (Dec 2026: was 3.5 s, then 1 s.) While the "was it for me?" check runs, wait
             # longer: a "one sec" to talk meant for someone else would be odd.
-            done, _ = await asyncio.wait({work}, timeout=STILL_WORKING_AFTER_S if judge is None else 3.0)
+            done, _ = await asyncio.wait({work}, timeout=STILL_WORKING_AFTER_S if judge is None
+                                         else STILL_WORKING_CHECKING_S)
             if not done and not ctx.get("said_while") and not (speech and speech.started):
                 ctx["said_while"] = True
                 await s.interim(heard_you(text))
@@ -2791,7 +2784,6 @@ class Hub:
             "tts": self.tts.status(),
             "memory": {"count": len(self.memory), "status": self.memory_mgr.last_status},
             "weather_error": self.weather.last_error,
-            "spotify": self.spotify.status(),
             "music": self.music.status(),
             "alarm_sounds": self.sounds.status(),
             "voiceid": self.voiceid.status(float(self.settings["voice_trust_seconds"])),

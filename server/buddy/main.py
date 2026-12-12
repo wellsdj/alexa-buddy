@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import socket
+import sys
 import time
 from contextlib import asynccontextmanager
 
@@ -17,7 +18,7 @@ from .audio import pcm_to_wav
 from .config import DATA_DIR, SECRET_KEYS, WEB_DIR, Settings
 from .hub import Hub, Session
 from .memory import CATEGORIES
-from .spotify import SpotifyError
+from .music import MusicError
 from .tts import TTSUnavailable
 
 log = logging.getLogger("buddy")
@@ -165,31 +166,6 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
             hub.record("disconnect", session=s.id, role=s.role)
             await hub.broadcast_ui({"type": "event", "kind": "sessions"})
 
-    # ---------- Spotify login ----------
-    def spotify_redirect() -> str:
-        return f"http://127.0.0.1:{PORT}/spotify/callback"  # add exactly this in your Spotify app
-
-    @app.get("/spotify/login")
-    async def spotify_login():
-        try:
-            return RedirectResponse(hub.spotify.login_url(spotify_redirect()))
-        except SpotifyError as e:
-            return HTMLResponse(_page("Spotify", str(e)), status_code=400)
-
-    @app.get("/spotify/callback")
-    async def spotify_callback(code: str = "", state: str = "", error: str = ""):
-        if error or not code:
-            return HTMLResponse(_page("Spotify", f"Spotify didn't connect ({error or 'no code'}). "
-                                                 "Close this tab and press Connect Spotify again."))
-        try:
-            await hub.spotify.finish_login(code, state, spotify_redirect())
-        except SpotifyError as e:
-            return HTMLResponse(_page("Spotify", str(e)), status_code=400)
-        await hub.broadcast_ui({"type": "event", "kind": "settings"})
-        who = hub.spotify.state.get("account")
-        return HTMLResponse(_page("Spotify connected", f"Connected{' as ' + who if who else ''}. "
-                                                       "You can close this tab and ask Buddy to play something."))
-
     @app.post("/api/update")
     async def update_buddy():
         """The Update Buddy button, from the web page: runs the same installer, detached, because it
@@ -203,10 +179,35 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         hub.record("update_started")
         return {"ok": True}
 
-    @app.post("/api/spotify/disconnect")
-    async def spotify_disconnect():
-        hub.spotify.disconnect()
-        return {"ok": True}
+    # ---------- music: the folder of tracks (music.py) ----------
+    @app.post("/api/music/scan")
+    async def music_scan():
+        """Look in the music folder again, for songs just added."""
+        try:
+            await hub.music.scan()
+        except MusicError as e:
+            raise HTTPException(400, str(e)) from e
+        return hub.music.status()
+
+    @app.post("/api/music/free")
+    async def music_free(request: Request):
+        """Download free, legal tracks of one style into the folder (free_music.py)."""
+        body = await request.json()
+        try:
+            count = int(body.get("count") or 25)
+        except (TypeError, ValueError):
+            count = 25
+        return {"said": hub.music.free.start(str(body.get("style") or ""), count), **hub.music.free.status()}
+
+    @app.post("/api/music/open_folder")
+    async def music_open_folder():
+        """Show the music folder in Finder, on the Mac Buddy runs on."""
+        import subprocess
+        folder = hub.music.library.folder
+        folder.mkdir(parents=True, exist_ok=True)
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(folder)])
+        return {"folder": str(folder)}
 
     # ---------- Study Buddy (its own sign-in: a profile and a PIN) ----------
     from .study import MAX_UPLOAD_BYTES, StudyError

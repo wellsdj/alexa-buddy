@@ -733,21 +733,14 @@ async function loadStatus() {
     el("option", { value: "me" }, "this browser"));
   vs.value = [...vs.options].some((o) => o.value === vcur) ? vcur : (devices[0]?.id || "me");
   showKeys(st.keys);
-  const sp = st.spotify || {};
-  $("spotify-status").textContent = sp.connected
-    ? `Connected as ${sp.account || "?"}${sp.email ? " (" + sp.email + ")" : ""}. Spotify says this account is: ${sp.plan || "unknown, press Connect again"}.`
-      + (sp.last_error ? ` Last Spotify error: ${sp.last_error}.` : "")
-    : sp.client_id ? "Client ID saved. Press Connect Spotify." : "Not connected.";
-  $("spotify-disconnect").hidden = !sp.connected;
-  $("music-login-row").hidden = !(st.music && st.music.login_url);
-  if (st.music && st.music.login_url) $("music-login").href = st.music.login_url;
-  const mu = st.music || {};
-  $("music-status").textContent = !mu.enabled ? ""
-    : !mu.installed ? "Needs librespot: run Update Buddy (it installs it if Homebrew is on this Mac, from brew.sh)."
-    : mu.running && !mu.logged_in ? (mu.login_url ? "One last step: press the button below and log in to Spotify (once only)."
-                                                    : "Starting the Spotify login… (refresh this in a few seconds)")
-    : mu.running ? `Ready: “${mu.name}” is your Spotify speaker${mu.playing ? ", playing now" : ""}.`
-    : `Not running${mu.error ? ": " + mu.error : ""}.`;
+  const mu = st.music || {}, lists = Object.entries(mu.playlists || {});
+  $("music-status").textContent = `${mu.tracks || 0} songs in ${mu.folder || "the music folder"}.`
+    + (lists.length ? ` Playlists: ${lists.map(([n, c]) => `${n} (${c})`).join(", ")}.` : "")
+    + (mu.now ? ` Playing now: ${mu.now}.` : "")
+    + (mu.cant_open_count ? ` ${mu.cant_open_count} won't open (locked or damaged): ${mu.cant_open.join(", ")}.` : "");
+  const fr = mu.free || {};
+  $("free-status").textContent = !fr.style ? "" : fr.busy ? `Downloading ${fr.style}: ${fr.got} of ${fr.want}…`
+    : `Downloaded ${fr.got} ${fr.style} tracks.${fr.error ? " (" + fr.error + ")" : ""}`;
   const q = st.tts.elevenlabs.quota;
   $("eleven-quota").textContent = q && q.limit ? `ElevenLabs credits used this month: ${q.used.toLocaleString()} of ${q.limit.toLocaleString()} (${q.tier})` : "";
   const stats = [
@@ -759,7 +752,7 @@ async function loadStatus() {
     ["Memory", `${st.memory.count} items`],
     ["Connected", st.sessions.map((s) => `${s.role}:${s.state}`).join(", ") || "–"],
   ];
-  stats.push(["Buddy's volume", `${S.settings.volume ?? "?"} of 10`]);
+  stats.push(["Buddy's volume", `${S.settings.volume ?? "?"} of 30${S.settings.volume > 20 ? " (danger zone)" : ""}`]);
   const dev = devices[0]?.info || {};
   if (dev.rssi) stats.push(["Desk unit Wi-Fi", `${dev.rssi} dBm${dev.rssi < -75 ? " (weak)" : ""} · heap ${Math.round((dev.heap || 0) / 1024)} KB`]);
   if (dev.fw) stats.push(["Desk unit software", `${dev.fw}` + (dev.sd === undefined ? " (older: can't record lessons)"
@@ -769,11 +762,7 @@ async function loadStatus() {
   const snd = st.alarm_sounds || {};
   stats.push(["Alarm sounds", snd.folder ? (snd.sounds.length ? snd.sounds.map((n, i) => `${i + 1}: ${n}`).join(", ")
     : `no sound files in ${snd.folder}`) : "no “sounds for buddy alarm” folder found (Desktop, Documents or Downloads)"]);
-  const mus = st.music || {};
-  if (mus.enabled) stats.push(["Music to Buddy's speaker",
-    `${mus.running ? "librespot running" : "librespot NOT running"} · in ${mus.kb_in} KB · out ${mus.kb_out} KB` +
-    `${mus.rate ? " · " + mus.rate + " Hz" : ""} · dropped (busy ${mus.busy_drops}, no unit ${mus.no_unit_drops})` +
-    `${mus.error ? " · " + mus.error : ""}${(mus.librespot_log || []).length ? " · last: " + mus.librespot_log.slice(-1)[0] : ""}`]);
+  stats.push(["Music", `${mu.tracks || 0} songs${mu.now ? " · playing " + mu.now : ""}${mu.error ? " · " + mu.error : ""}`]);
   if (st.llm.last_error) stats.push(["Last model error", st.llm.last_error.slice(0, 140)]);
   if (st.weather_error) stats.push(["Weather error", st.weather_error.slice(0, 140)]);
   $("status-grid").replaceChildren(...stats.map(([k, v]) => el("div", { class: "stat" }, el("b", {}, k), el("span", {}, v))));
@@ -1195,11 +1184,24 @@ function init() {
       if (!results.length) list.replaceChildren(el("li", { class: "note" }, "No matches."));
     } catch (err) { list.replaceChildren(el("li", { class: "note" }, err.message)); }
   };
-  $("spotify-disconnect").onclick = async () => {
-    try { await api("/api/spotify/disconnect", { method: "POST" }); toast("Spotify disconnected"); loadStatus(); }
+  $("music-open").onclick = async () => {
+    try { const r = await api("/api/music/open_folder", { method: "POST" }); toast("Opened " + r.folder); }
     catch (err) { toast("Couldn't: " + err.message); }
   };
-  $("spotify-redirect").textContent = `http://127.0.0.1:${location.port || 80}/spotify/callback`;
+  $("music-scan").onclick = async () => {
+    try { const r = await api("/api/music/scan", { method: "POST" }); toast(`${r.tracks} songs`); loadStatus(); }
+    catch (err) { toast("Couldn't: " + err.message); }
+  };
+  $("free-go").onclick = async () => {
+    try {
+      const r = await api("/api/music/free", { method: "POST", body: { style: $("free-style").value, count: $("free-count").value } });
+      toast(r.said);
+      const watch = setInterval(async () => {  // keep the count fresh while it downloads
+        await loadStatus();
+        if (!/…$/.test($("free-status").textContent)) clearInterval(watch);
+      }, 4000);
+    } catch (err) { toast("Couldn't: " + err.message); }
+  };
   $("mt-start").onclick = () => micTest(!S.micTest);
   $("vid-install").onclick = async () => { try { await api("/api/voiceid/install", { method: "POST" }); } catch (err) { toast(err.message); } loadVoiceID(); };
   $("vid-upload").onclick = vidUpload;

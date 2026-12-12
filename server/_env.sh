@@ -72,25 +72,6 @@ buddy_env() {
   fi
   # The board button only needs esptool, not the ears or the backup voice.
   [ -n "$BUDDY_SKIP_MODELS" ] || "$VENV_PY" "$dir/setup_models.py" || return 1
-  [ -n "$BUDDY_SKIP_MODELS" ] || _buddy_librespot
-}
-
-# librespot: lets Spotify play through Buddy's own speaker. Optional; installed with Homebrew.
-_buddy_librespot() {
-  [ "$(uname)" = "Darwin" ] || return 0
-  if command -v librespot >/dev/null 2>&1 || [ -x /opt/homebrew/bin/librespot ] || [ -x /usr/local/bin/librespot ]; then
-    return 0
-  fi
-  local brew
-  brew="$(command -v brew || ls /opt/homebrew/bin/brew /usr/local/bin/brew 2>/dev/null | head -1)"
-  if [ -z "$brew" ]; then
-    echo "Note: to play Spotify through Buddy's speaker, install Homebrew (brew.sh), then run Update Buddy again."
-    return 0
-  fi
-  echo "Installing librespot so Spotify can play through Buddy's speaker (one-off, a few minutes)..."
-  "$brew" install librespot >/dev/null 2>&1 && echo "librespot installed." \
-    || echo "Couldn't install librespot right now; music will play on your Spotify app instead."
-  return 0
 }
 
 # Stops any Buddy already running on this computer, so the newest version can start.
@@ -101,9 +82,12 @@ buddy_stop_old() {
   _buddy_port_busy || return 0
   echo "Stopping the Buddy that's already running, so the newest version starts..."
   [ -f "$plist" ] && launchctl unload "$plist" >/dev/null 2>&1
-  pkill -if 'python[0-9.]* -m buddy$' >/dev/null 2>&1
+  # On a Mac pkill skips its own parents, and the web page's Update button runs under Buddy itself: -a includes it.
+  local all=""
+  [ "$(uname)" = "Darwin" ] && all="-a"
+  pkill $all -if 'python[0-9.]* -m buddy$' >/dev/null 2>&1
   for _ in 1 2 3 4 5 6 7 8 9 10; do _buddy_port_busy || return 0; sleep 1; done
-  pkill -9 -if 'python[0-9.]* -m buddy$' >/dev/null 2>&1
+  pkill -9 $all -if 'python[0-9.]* -m buddy$' >/dev/null 2>&1
   sleep 1
   _buddy_port_busy && { echo "Something else is using port $port. Restart the Mac, then try again."; return 1; }
   return 0

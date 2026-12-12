@@ -195,12 +195,14 @@ def test_buddy_knows_someone_else_is_there_when_asked(settings, apis, claude):
     assert "Watch for another person in the room" in __import__("buddy.listening").listening.ADDRESSED_PROMPT
 
 
-def test_one_sec_after_a_second_but_not_for_a_quick_answer(settings, monkeypatch):
-    """Dec 2026: "one sec" straight away when it's slow (over a second), nothing extra when the answer's quick."""
+def test_one_sec_after_half_a_second_but_not_for_a_quick_answer(settings, monkeypatch):
+    """Dec 2026: "one sec" straight away when it's slow (over half a second, was one), nothing extra when the answer's quick."""
     from buddy import hub as hub_mod
     from buddy.brain import Reply
-    monkeypatch.setattr(hub_mod, "STILL_WORKING_AFTER_S", 1.0)
-    for delay, expect in ((0.2, False), (1.3, True)):
+    source = open(hub_mod.__file__).read()  # (conftest gives the other tests a much longer wait)
+    assert "\nSTILL_WORKING_AFTER_S = 0.5 " in source and "\nSTILL_WORKING_CHECKING_S = 1.5 " in source
+    monkeypatch.setattr(hub_mod, "STILL_WORKING_AFTER_S", 0.5)
+    for delay, expect in ((0.1, False), (0.9, True)):
         hub, s, ws, spoken = setup(settings, "")
         said = []
 

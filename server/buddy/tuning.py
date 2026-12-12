@@ -1,7 +1,7 @@
 """Buddy looking at, and changing, its own settings (the get_settings / change_setting tools).
 
 Only the settings below can be seen or changed this way, each with a safe range. API keys, the
-access token, Spotify and location aren't here, so Buddy can never read them out or break them.
+access token and location aren't here, so Buddy can never read them out or break them.
 """
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any
 
 # name: (kind, range or choices, what it means in plain words)
 SETTABLE: dict[str, tuple[str, Any, str]] = {
-    "volume": ("int", (0, 10), "speaker volume"),
+    "volume": ("int", (0, 30), "speaker volume (over 20 is the danger zone: they must say yes first)"),
     "voice_speed": ("float", (0.7, 1.2), "how fast you talk (1.0 is normal)"),
     "end_of_speech_ms": ("int", (300, 2000), "how long a pause means they've finished talking, in ms (longer: "
                                              "fewer cut-offs but slower answers)"),

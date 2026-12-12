@@ -36,7 +36,6 @@ def _hub(settings, weather_fails=False, slow_s=0.0):
     hub.prepare_weather = prepare_weather
     hub.llm = types.SimpleNamespace(warm=warm)
     hub.tts = types.SimpleNamespace(eleven=None)
-    hub.spotify = types.SimpleNamespace(connected=False)
     hub.calls = calls
     return hub
 

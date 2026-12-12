@@ -177,6 +177,10 @@ just describe what you see and ask what it means.
 
 **Memory.** Buddy learns from your chats in the background and tidies its memory once a day. It merges duplicates and drops trivia, but never anything you asked it to remember. You can see and edit everything on the web page's **Memory** tab.
 
+**Music.** Put songs (mp3, m4a, wav, flac) in the "Buddy Music" folder in your home folder; each folder inside it is a playlist. Say "play some lofi", "play my gym playlist", "skip", "stop". "Download some free jazz" fetches free, legal tracks from the Internet Archive. There's no Spotify.
+
+**Volume** goes 0-30. Turn Buddy up and the radio down: the radio's own hiss drops with it. Over 20 Buddy asks "are you sure?" first.
+
 **Alarms without the laptop.** The desk unit stores the next 8 days of alarms, so they still ring if the laptop is asleep or off.
 
 ## Free plans and what happens at the limits

@@ -165,5 +165,6 @@ def test_quick_prompt_is_short_and_split_for_caching(settings, apis, claude):
     assert system[0]["cache_control"] == {"type": "ephemeral"} and "Now:" not in system[0]["text"]
     assert "Now:" in system[1]["text"] and "#1 Allergic to peanuts." in system[1]["text"]
     # The unchanging part is cached, so a list of skills is cheap. 6500 since Dec 2026: rules for using the whole
-    # conversation (never re-asking, guessing past mishearings) were worth the extra.
-    assert len(system[0]["text"]) < 6500
+    # conversation (never re-asking, guessing past mishearings) were worth the extra. 6900: guessing harder at misheard
+    # words, and knowing there's no Spotify.
+    assert len(system[0]["text"]) < 6900

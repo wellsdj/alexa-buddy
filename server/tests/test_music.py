@@ -1,0 +1,250 @@
+"""Dec 2026: Spotify is gone. Buddy plays a folder of tracks on the Mac instead, and can fill it with free, legal ones."""
+import asyncio
+import json
+import time
+import wave
+from types import SimpleNamespace
+
+import httpx
+import numpy as np
+import pytest
+
+from buddy import intents, music
+from buddy.brain import Conversation, quick_failed
+from buddy.free_music import FreeMusic, pick, safe, seconds
+from buddy.music import Library, MusicPlayer, Track, from_name
+from tests.test_llm_brain import make_brain, run
+
+
+def tone(path, seconds=1.0, hz=440, rate=44100):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    x = (np.sin(2 * np.pi * hz * np.arange(int(rate * seconds)) / rate) * 8000).astype("<i2")
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(np.repeat(x, 2).tobytes())
+
+
+class Board:
+    role, id, state, ringing = "device", "d1", "idle", None
+
+    def __init__(self):
+        self.seq, self.info, self.sent, self.got = 0, {"fw": "1.8.9"}, [], 0
+
+    async def send_json(self, m):
+        self.sent.append(m)
+
+    async def send_audio(self, seq, pcm):
+        assert seq == self.seq and len(pcm) <= 3200 and len(pcm) % 2 == 0
+        self.got += len(pcm)
+
+
+def player(settings, *boards):
+    hub = SimpleNamespace(sessions={b.id: b for b in boards}, calls=SimpleNamespace(current=None))
+    return MusicPlayer(settings, hub)
+
+
+def lib(*tracks):
+    out = Library.__new__(Library)
+    out.tracks = [Track(str(i), *t) if isinstance(t, tuple) else t for i, t in enumerate(tracks)]
+    return out
+
+
+def test_names_tags_folders_and_playlist_files(settings, tmp_path):
+    assert from_name(tmp_path / "03 - Daft Punk - One More Time.mp3") == ("One More Time", "Daft Punk")
+    assert from_name(tmp_path / "99 Problems.mp3")[0] in ("99 Problems", "Problems")
+    library = Library(settings)
+    f = library.folder
+    tone(f / "gym" / "Daft Punk - One More Time.wav")
+    tone(f / "Blur - Song 2.wav")
+    (f / "broken.mp3").write_bytes(b"not music")
+    (f / "notes.txt").write_text("hi")
+    (f / "Party.m3u").write_text("#EXTM3U\n#EXTINF:200,Daft Punk - One More Time\nC:\\music\\Blur - Song 2.mp3\n")
+    assert library.scan() == 2
+    assert library.playlists() == {"gym": 1, "Party": 2}
+    assert [p.rsplit("/")[-1] for p in library.bad] == ["broken.mp3"]
+    # the second look opens nothing again, even after a restart
+    again = Library(settings)
+    real, music.read_tags = music.read_tags, None
+    try:
+        assert library.scan() == 2
+        (f / "broken.mp3").unlink()
+        assert again.scan() == 2
+    finally:
+        music.read_tags = real
+
+
+@pytest.mark.parametrize("query, what, name", [
+    ("one more time", "track", "One More Time"),
+    ("some daft punk", "artist", "Daft Punk"),
+    ("one more time by daft punk", "track", "One More Time"),
+    ("my gym playlist", "playlist", "gym"),
+    ("daft bunk", "artist", "Daft Punk"),  # misheard
+    ("parklife blur", "track", "Parklife"),
+    ("discovery", "album", "Discovery"),
+])
+def test_finding_what_was_asked_for(query, what, name):
+    l = lib(Track("a", "One More Time", "Daft Punk", "Discovery", "House", ["gym"]), ("Parklife", "Blur"))
+    assert l.find(query)[:2] == (what, name)
+    assert l.find("stairway to heaven") is None
+
+
+def test_plays_through_the_board_waits_while_buddy_talks_and_moves_on(settings, monkeypatch):
+    monkeypatch.setattr(music, "SETTLE_S", 0.05)
+
+    async def go():
+        board = Board()
+        p = player(settings, board)
+        tone(p.library.folder / "A - First.wav", 1.2)
+        tone(p.library.folder / "B - Second.wav", 1.2, 300)
+        assert await p.play("first") == "Playing First by A."
+        pump = asyncio.create_task(p._pump())
+        await asyncio.sleep(0.5)
+        assert p.playing and p.now.title == "First" and board.got > 10000
+        assert board.sent[0]["type"] == "audio_start" and board.sent[0]["rate"] == 32000 and board.sent[0]["music"]
+        assert p.now_playing() == "This is First by A."
+        board.state = "listening"  # "hey buddy"
+        await asyncio.sleep(0.3)
+        got, at = board.got, p.pos
+        assert not p.playing and p.active and board.sent[-1]["type"] == "audio_end"
+        assert at < got / 64000  # goes back to what was really heard, not what was sent ahead
+        await asyncio.sleep(0.3)
+        assert board.got == got
+        board.state = "idle"
+        for _ in range(60):
+            await asyncio.sleep(0.1)
+            if not p.active:
+                break
+        assert not p.active and p.error == ""  # both played to the end, then stopped
+        assert board.got >= 2 * 1.1 * 64000
+        assert p.skip() == "Nothing's playing right now."
+        pump.cancel()
+    asyncio.run(go())
+
+
+def test_quiet_and_loud_files_decode_to_the_boards_format(settings, tmp_path):
+    tone(tmp_path / "x.wav", 2.0)
+    d = music.Decoder(str(tmp_path / "x.wav"), 32000)
+    n = 0
+    while b := d.read():
+        n += len(b)
+    assert abs(n - 2.0 * 64000) < 4000
+    d = music.Decoder(str(tmp_path / "x.wav"), 32000, start_s=1.5)
+    n = 0
+    while b := d.read():
+        n += len(b)
+    assert n < 1.0 * 64000
+
+
+def test_pause_volume_a_bad_file_and_an_empty_folder(settings, monkeypatch):
+    monkeypatch.setattr(music, "SETTLE_S", 0.0)
+
+    async def go():
+        board = Board()
+        p = player(settings, board)
+        said = await p.play("anything")
+        assert "empty" in said and not quick_failed(said)
+        assert p.set_volume(150) == "Music at 100 percent." and settings["music_volume"] == 100
+        tone(p.library.folder / "Good.wav", 5)
+        await p.scan()
+        p._set([Track("/nowhere.mp3", "Gone"), p.library.tracks[0]])
+        pump = asyncio.create_task(p._pump())
+        await asyncio.sleep(0.8)
+        assert p.now.title == "Good" and p.playing and "Gone" in p.error
+        p.pause()
+        await asyncio.sleep(0.2)
+        got = board.got
+        await asyncio.sleep(0.2)
+        assert board.got == got and not p.active
+        assert await p.play() == "" and p.active and p.pos > 0  # "play": carries on where it was
+        pump.cancel()
+    asyncio.run(go())
+
+
+# ---------- Buddy knows it has no Spotify ----------
+def test_no_spotify_anywhere_and_buddy_says_so(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    assert not {"spotify_client_id", "spotify_device", "music_on_buddy"} & settings.all().keys()
+    played = []
+
+    class FakePlayer:
+        active = True
+
+        async def play(self, query="", kind=""):
+            played.append(query)
+            return f"Playing {query}."
+
+        def pause(self):
+            played.append("paused")
+            return ""
+    brain.music = FakePlayer()
+    r = run(brain.handle("play parklife on spotify", Conversation()))
+    assert r.text == "I can't use Spotify any more. Playing parklife." and played == ["parklife"]
+    assert run(brain.handle("play parklife", Conversation())).text == "Playing parklife."
+    assert run(brain.handle("play spotify", Conversation())).text.startswith("I can't use Spotify any more.")
+    run(brain.handle("stop", Conversation()))
+    assert played[-1] == "paused"  # "stop" over music stops the music, rather than it coming back
+    from tests.fakes import claude_message, claude_text
+    claude.script = [claude_message(claude_text("I can't use Spotify any more."))]
+    run(brain.handle("can you connect to my spotify account please mate", Conversation()))
+    req = claude.requests[-1]
+    assert "can't use Spotify any more" in " ".join(b["text"] for b in req["system"])
+    tool = next(t for t in req["tools"] if t["name"] == "music")
+    assert "There's no Spotify" in tool["description"]
+
+
+def test_music_words():
+    from datetime import datetime
+    assert intents.match("play some lofi", datetime.now()).args == {"action": "play", "query": "some lofi"}
+    assert intents.match("stop the music", datetime.now()).args == {"action": "pause"}
+
+
+# ---------- free tracks ----------
+ALBUM = {"metadata": {"licenseurl": "http://creativecommons.org/licenses/by/3.0/", "creator": "The Band"}, "files": [
+    {"name": "01.mp3", "title": "One", "format": "VBR MP3", "length": "03:05", "size": "1000", "creator": "Solo"},
+    {"name": "01_64kb.mp3", "title": "One", "format": "64Kbps MP3", "length": "03:05", "size": "500"},
+    {"name": "02.mp3", "title": "../../Two", "format": "VBR MP3", "length": "200.5", "size": "1000"},
+    {"name": "mix.mp3", "title": "Mix", "format": "VBR MP3", "length": "59:00", "size": "1000"},
+    {"name": "01.flac", "title": "One", "format": "Flac", "length": "185", "size": "1000"}]}
+
+
+def test_only_proper_songs_that_are_free_to_share():
+    assert seconds("08:05") == 485 and seconds("1:00:00") == 3600 and seconds("x") == 0
+    assert [(t["artist"], t["title"]) for t in pick(ALBUM)] == [("Solo", "One"), ("The Band", "Two")]
+    assert pick({**ALBUM, "metadata": {"licenseurl": "http://example.com"}}) == []
+    assert "/" not in safe("../../etc/passwd") and not safe("../x").startswith(".")
+
+
+def test_downloads_into_a_playlist_with_the_credits(settings, monkeypatch):
+    asked = []
+
+    def server(req):
+        asked.append(str(req.url))
+        assert req.url.host == "archive.org"
+        if "advancedsearch" in req.url.path:
+            return httpx.Response(200, json={"response": {"docs": [{"identifier": "gone"}, {"identifier": "alb"}]}})
+        if req.url.path == "/metadata/gone":
+            return httpx.Response(500)
+        if req.url.path == "/metadata/alb":
+            return httpx.Response(200, text=json.dumps(ALBUM))
+        return httpx.Response(200, content=b"sound") if "01" in req.url.path else httpx.Response(404)
+
+    async def go():
+        library = Library(settings)
+        monkeypatch.setattr(library, "scan", lambda: 1)
+        free = FreeMusic(library, httpx.AsyncClient(transport=httpx.MockTransport(server)))
+        assert "What style" in free.start("some free music")
+        assert "downloading 5 free lofi tracks" in free.start("some lofi", 5)
+        assert "still downloading" in free.start("jazz")
+        await free.task
+        assert free.got == 1 and not free.busy
+        assert sorted(p.name for p in (library.folder / "Lofi").iterdir()) == [
+            "Solo - One.mp3", "Where these came from.txt"]  # no half-finished files
+        assert "by/3.0" in (library.folder / "Lofi" / "Where these came from.txt").read_text()
+        # nearly full: stop rather than fill the Mac
+        monkeypatch.setattr("buddy.free_music.KEEP_FREE", 10 ** 18)
+        free.start("jazz", 5)
+        await free.task
+        assert free.got == 0 and "nearly full" in free.error
+    asyncio.run(go())

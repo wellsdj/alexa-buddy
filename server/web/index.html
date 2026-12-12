@@ -196,7 +196,7 @@
         <button type="button" class="set-row" data-open="usbsetup"><span><b>Set up the desk unit by USB</b><small>Wi-Fi and this Mac's address through the cable, and the SD card test</small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
         <button type="button" class="set-row" data-open="listening"><span><b>Listening &amp; mic</b><small>How easily Buddy wakes, mic boost, follow-ups, morning briefing</small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
         <button type="button" class="set-row" data-open="light"><span><b>Light</b><small>How many lights and how bright</small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
-        <button type="button" class="set-row" data-open="music"><span><b>Music</b><small>Connect Spotify and choose where music plays</small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+        <button type="button" class="set-row" data-open="music"><span><b>Music</b><small>The songs Buddy can play, and free ones to download</small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
         <button type="button" class="set-row" data-open="studyweb"><span><b>Study website</b><small>Connect Buddy to Study Buddy online, so lesson recordings go there</small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
         <button type="button" class="set-row" data-open="timetable"><span><b>Timetable</b><small>Your Week A and Week B, from photos</small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
         <button type="button" class="set-row" data-open="logins"><span><b>Website logins</b><small>Logins Buddy can use when it does things online for you</small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
@@ -241,21 +241,16 @@
       </fieldset>
       <fieldset data-section="music" hidden>
         <legend>Music</legend>
-        <p class="note">Needs Spotify Premium. Music plays on your Spotify app or speaker; Buddy picks what and turns it down while it talks.</p>
-        <ol class="steps">
-          <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a>, log in and press <i>Create app</i>.</li>
-          <li>Name it <b>Buddy</b> (any description). Under <i>Redirect URIs</i> add exactly <code id="spotify-redirect">http://127.0.0.1:8000/spotify/callback</code>, tick <i>Web API</i>, then <i>Save</i>.</li>
-          <li>Copy the app's <b>Client ID</b> into the box below.</li>
-          <li>Press <b>Connect Spotify</b> and say yes on Spotify's page.</li>
-        </ol>
-        <label>Client ID <input data-setting="spotify_client_id" type="text" placeholder="32 letters and numbers" spellcheck="false"></label>
-        <span class="row"><a class="btn primary small" id="spotify-connect" href="/spotify/login" target="_blank" rel="noopener">Connect Spotify</a><button class="btn small" id="spotify-disconnect" type="button">Disconnect</button></span>
-        <p class="note" id="spotify-status">Not connected.</p>
-        <label class="check"><input data-setting="music_on_buddy" type="checkbox"> Play music through Buddy's own speaker (the radio)</label>
+        <p class="note">Buddy plays the songs in a folder on this Mac, through its own speaker. Drop songs in (mp3, m4a, wav, flac), and put them in folders to make playlists: a folder called “gym” plays when you say “play gym”. Songs downloaded inside the Spotify or Apple Music apps are locked and won't play.</p>
         <p class="note" id="music-status"></p>
-        <span class="row" id="music-login-row" hidden><a class="btn primary small" id="music-login" href="#" target="_blank" rel="noopener">Log in Buddy's speaker</a></span>
-        <label>Play on instead <span class="note">optional: part of another device's name, e.g. “MacBook” or “iPhone”. Empty = Buddy's speaker (or whichever Spotify app is active).</span>
-          <input data-setting="spotify_device" type="text" placeholder="whichever is active"></label>
+        <span class="row"><button class="btn primary small" id="music-open" type="button">Open the music folder</button><button class="btn small" id="music-scan" type="button">Look for new songs</button></span>
+        <label>Download free music <span class="note">legal, from artists who share it for free: lofi, house, jazz, ambient, hip hop…</span>
+          <input id="free-style" type="text" placeholder="lofi" spellcheck="false"></label>
+        <label>How many tracks <input id="free-count" type="number" min="1" max="200" value="25"></label>
+        <span class="row"><button class="btn small" id="free-go" type="button">Download</button></span>
+        <p class="note" id="free-status"></p>
+        <label>Music folder <span class="note">optional. Empty = “Buddy Music” in your home folder.</span>
+          <input data-setting="music_folder" type="text" placeholder="Buddy Music" spellcheck="false"></label>
       </fieldset>
       <fieldset data-section="studyweb" hidden>
         <legend>Study website</legend>

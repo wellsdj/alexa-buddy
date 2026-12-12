@@ -269,13 +269,13 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
 
 
 def _music(t: str) -> Intent | None:
-    """Spotify: the quick ones. Anything fancier ("play something chill for studying") goes to Claude."""
+    """The music folder: the quick ones. Anything fancier ("play something chill for studying") goes to Claude."""
     t = re.sub(r"^(buddy|ok|okay|hey)[ ,]+", "", t)
     if re.fullmatch(r"(pause|stop|turn off|kill|mute)( the)? (music|song|spotify|tune)s?|pause( it| that)?|music off", t):
         return Intent("music", {"action": "pause"})
     if re.fullmatch(r"(resume|unpause|carry on|continue|play|start|put on|turn on)( the)? (music|song|spotify|tunes)"
                     r"( again)?|resume( it)?|unpause( it)?|music on", t):
-        return Intent("music", {"action": "resume"})
+        return Intent("music", {"action": "resume", **({"spotify": True} if "spotify" in t else {})})
     if re.fullmatch(r"(skip|next)( (this|it|that))?( (song|track|tune|one))?( please)?|next( song| track| tune)?"
                     r"( please)?|skip (this|the) (song|track|tune)", t):
         return Intent("music", {"action": "next"})
@@ -287,7 +287,7 @@ def _music(t: str) -> Intent | None:
         return Intent("music", {"action": "now_playing"})
     m = re.fullmatch(r"(play|put on|stick on|chuck on)( me)? (.+?)( on spotify)?( please)?", t)
     if m and m.group(3) not in ("it", "that", "the music", "a game"):
-        return Intent("music", {"action": "play", "query": m.group(3)})
+        return Intent("music", {"action": "play", "query": m.group(3), **({"spotify": True} if m.group(4) else {})})
     return None
 
 
@@ -317,14 +317,14 @@ def _volume(t: str) -> Intent | None:
         return Intent("volume", {"delta": 2})
     if re.fullmatch(r"(turn (it|the volume) down|volume down|quieter|softer|lower( the)? volume|decrease( the)? volume|a bit quieter)", t):
         return Intent("volume", {"delta": -2})
+    if re.fullmatch(r"(turn (it|the volume) (all the way up|up (to )?(the )?(full|max|maximum))|"
+                    r"(full|max|maximum) volume|(set )?(the )?volume (to |at )?(the )?(full|max|maximum|highest))", t):
+        return Intent("volume", {"level": 30})
     if re.fullmatch(r"(mute|mute (yourself|the volume))", t):
         return Intent("volume", {"level": 0})
-    m = re.fullmatch(r"(set )?(the )?volume (to |at )?(level )?(\w+)( out of 10)?", t)
+    m = re.fullmatch(r"(set )?(the )?volume (to |at )?(level )?(\d+)( out of (?:10|30))?", words_to_digits(t))
     if m:
-        v = m.group(5)
-        level = int(v) if v.isdigit() else NUMBER_WORDS.get(v)
-        if level is not None:
-            return Intent("volume", {"level": max(0, min(10, level))})
+        return Intent("volume", {"level": min(30, int(m.group(5)))})
     return None
 
 
