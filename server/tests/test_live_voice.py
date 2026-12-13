@@ -63,6 +63,7 @@ def test_thanks_ends_it(settings, apis, claude):
     brain = make_brain(settings, apis, claude)
     r = asyncio.run(brain.handle("thanks", Conversation(last_reply="Timer set.")))
     assert r.intent == "thanks" and not r.follow_up
+    assert r.text in ("You're welcome.", "Any time.", "No problem.", "My pleasure.")  # it still says it back
 
 
 def test_two_confirmations_read_as_one_sentence():
