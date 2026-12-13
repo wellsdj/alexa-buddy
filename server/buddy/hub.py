@@ -76,13 +76,13 @@ STILL_WORKING_AFTER_S = 3.0
 _CORRECTING = re.compile(r"^\W*(no|nope|actually|i meant|that's (wrong|not)|not that|shorter|slower|quieter|louder|"
                          r"too (long|loud|fast|quiet)|a bit)\b", re.I)
 # How sure the wake word must be to cut Buddy off mid-sentence (its own voice comes back through the mic).
-CUT_IN_SCORE = 0.6
+CUT_IN_SCORE = 0.7
 STUCK_THINKING_S = 150  # "thinking" for this long means something has gone wrong: give up and say so
 # A morning alarm (or one with things to tell) that nobody answers rings again, this many times in all.
 ALARM_TRIES, ALARM_AGAIN_MIN = 3, 5
 # Kept on disk (data/events.jsonl), so "what happened at 8?" can be answered later. No conversation turns.
 KEPT_EVENTS = {"alarm_fired", "alarm_stopped", "alarm_missed", "alarm_again", "reminder_missed", "paused_for_alarm",
-               "resumed_after_alarm", "error", "stuck", "check_ran"}
+               "resumed_after_alarm", "error", "stuck", "check_ran", "interrupted"}
 FINISHED_AFTER_MS = 450  # a plainly finished question or command: answer after this much quiet, not the full pause
 A_DAY_S = 24 * 3600  # how long a job's question or result waits for a good moment
 ASK_IF_FOR_ME_WITHIN_S = 90  # two "not for me" lines this close together: ask rather than ignore again
@@ -436,6 +436,7 @@ class Session(Mouth):
                 await self.hub.broadcast_ui({"type": "event", "kind": "wake", "session": self.id,
                                              "score": round(wake.score, 3), "confident": True})
                 if self.state == "speaking":
+                    log.info("cut off: heard \"hey buddy\" while talking (score %.2f)", wake.score)
                     await self.stop_speaking()
                 if self.ringing:
                     await self.send_json({"type": "alarm_stop"})
@@ -540,10 +541,19 @@ class Session(Mouth):
     async def _barge_check(self, audio: np.ndarray) -> None:
         try:
             who = await self.hub.who_spoke(audio)
+            sure = float(who.get("score", 0)) >= float(self.hub.settings["voice_id_threshold"]) + 0.05
+            words = None
+            if who.get("name") and sure and self.state == "speaking":
+                # A voice it knows isn't enough (Dec 2026: it still cut itself off with nobody talking): the words too.
+                try:
+                    words = await self.hub.stt.transcribe(audio, "", len(audio) / SR)
+                except Exception as e:  # noqa: BLE001
+                    log.info("couldn't check the words said over me: %s", e)
         finally:
             self.barge_checking = False
-        sure = float(who.get("score", 0)) >= float(self.hub.settings["voice_id_threshold"]) + 0.05
-        if who.get("name") and sure and self.state == "speaking":
+        real = words is None or intents.says_something_new(words, self.speaking_text)
+        if who.get("name") and sure and real and self.state == "speaking":
+            log.info("cut off: %s talked over me (score %.2f): %r", who["name"], who.get("score", 0), words)
             self.hub.record("interrupted", session=self.id, by=who["name"], score=who.get("score"))
             await self.stop_speaking()
             # Listen from a moment ago, so the words they said over Buddy are kept.

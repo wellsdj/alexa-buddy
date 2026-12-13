@@ -317,3 +317,25 @@ def test_a_sound_on_the_web_is_decoded_but_can_never_reach_a_file(settings, tmp_
         assert asyncio.run(p.play_url("file:///etc/hosts", "no")).startswith("error:")
     finally:
         server.shutdown()
+
+
+@pytest.mark.parametrize("heard, cuts", [("", False), ("um", False), ("the capital of France", False),
+                                         ("of France is Paris", False), ("stop", True), ("hang on what about Spain", True)])
+def test_only_real_new_words_cut_it_off(settings, heard, cuts):
+    from buddy.hub import Session
+    done = []
+
+    async def who_spoke(audio):
+        return {"name": "someone", "score": 0.9}
+
+    async def transcribe(audio, prompt, speech_s):
+        return heard
+
+    async def act(*a, **k):
+        done.append(1)
+    me = SimpleNamespace(hub=SimpleNamespace(settings=settings, who_spoke=who_spoke, record=lambda *a, **k: None,
+                                             stt=SimpleNamespace(transcribe=transcribe)),
+                         id="x", state="speaking", barge_checking=True, barge_voiced=1.0,
+                         speaking_text="The capital of France is Paris.", stop_speaking=act, start_listening=act)
+    asyncio.run(Session._barge_check(me, [0] * 16000))
+    assert bool(done) is cuts

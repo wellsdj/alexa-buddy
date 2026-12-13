@@ -270,6 +270,10 @@ def test_talking_over_buddy_stops_it_and_listens(settings, monkeypatch):
         return {"name": "Wells", "score": 0.7}
     hub.who_spoke = who
 
+    async def words(audio, prompt, speech_s):
+        return "hang on a second"
+    hub.stt.transcribe = words
+
     async def run():
         async def long_answer():
             await asyncio.sleep(30)

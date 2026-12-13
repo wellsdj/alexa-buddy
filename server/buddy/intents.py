@@ -48,6 +48,18 @@ def is_echo(heard: str, spoken: str) -> bool:
     return same >= 0.7 * len(h)
 
 
+_HALT = {"stop", "wait", "quiet", "pause", "shush", "shh", "enough", "buddy", "no"}
+
+
+def says_something_new(heard: str, spoken: str) -> bool:
+    """Is that someone talking over Buddy? Not a cough, a bump, or Buddy's own words coming back through the mic:
+    it takes "stop" or the like, or at least two words Buddy isn't saying itself."""
+    words = re.findall(r"[a-z0-9']+", (heard or "").lower())
+    said = set(re.findall(r"[a-z0-9']+", (spoken or "").lower()))
+    new = [w for w in words if w not in said]
+    return bool(_HALT & set(new)) or (len(new) >= 2 and len(new) * 2 >= len(words))
+
+
 def strip_echo(heard: str, spoken: str) -> str:
     """Remove Buddy's own words from the start of what was heard after cutting in on it
     ("Little more of it. But hold on..." -> "But hold on...")."""
