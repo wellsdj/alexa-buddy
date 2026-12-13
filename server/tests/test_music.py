@@ -171,7 +171,7 @@ def test_no_spotify_anywhere_and_buddy_says_so(settings, apis, claude):
     class FakePlayer:
         active = True
 
-        async def play(self, query="", kind=""):
+        async def play(self, query="", kind="", shuffle=False):
             played.append(query)
             return f"Playing {query}."
 
@@ -198,6 +198,51 @@ def test_music_words():
     from datetime import datetime
     assert intents.match("play some lofi", datetime.now()).args == {"action": "play", "query": "some lofi"}
     assert intents.match("stop the music", datetime.now()).args == {"action": "pause"}
+
+
+def test_a_playlist_plays_in_order_and_shuffles_when_asked(settings):
+    """Dec 2026: playlists were always shuffled, whatever order the songs were meant to be in."""
+    async def go():
+        p = player(settings, Board())
+        names = ["Afterglow", "Through The Night", "Ascend", "How I Feel", "Sleepless"]
+        for n, name in zip((1, 2, 3, 5, 10), names):  # (10 comes after 2, and a missing number is fine)
+            tone(p.library.folder / "Afterglow" / f"{n} - Lynnic - {name}.wav", 0.1)
+        titles = lambda: [t.title for t in p.queue]  # noqa: E731
+        assert await p.play("my afterglow playlist") == "Playing Afterglow." and titles() == names
+        assert p.skip() == "" and p.now.title == "Through The Night"
+        assert p.skip(back=True) == "" and p.now.title == "Afterglow"
+        p.skip()
+        music.random.seed(3)
+        assert await p.shuffle() == "Shuffled."
+        assert p.now.title == "Through The Night" and titles() != names and sorted(titles()) == sorted(names)
+        assert await p.shuffle(False) == "Back in order."
+        assert p.now.title == "Through The Night" and titles() == names
+        p.skip()
+        assert p.now.title == "Ascend"
+        music.random.seed(3)
+        assert await p.play("afterglow", shuffle=True) == "Shuffling Afterglow." and titles() != names
+        assert (await p.play("afterglow", "track")).startswith("Playing Afterglow by") and p.now.title == "Afterglow"
+        (p.library.folder / "Mine.m3u").write_text("10 - Lynnic - Sleepless.wav\n3 - Lynnic - Ascend.wav\n")
+        await p.scan()
+        await p.play("mine")
+        assert titles() == ["Sleepless", "Ascend"]
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("said, args", [
+    ("shuffle my afterglow playlist", {"action": "play", "query": "my afterglow playlist", "shuffle": True}),
+    ("play afterglow on shuffle", {"action": "play", "query": "afterglow", "shuffle": True}),
+    ("shuffle the music", {"action": "shuffle"}), ("turn on shuffle", {"action": "shuffle"}),
+    ("shuffle", {"action": "shuffle"}), ("turn shuffle off", {"action": "unshuffle"}),
+    ("play it in order", {"action": "unshuffle"}),
+    ("play the song afterglow", {"action": "play", "query": "afterglow", "kind": "track"}),
+    ("play my afterglow playlist", {"action": "play", "query": "my afterglow playlist"}),
+    ("skip", {"action": "next"}), ("next song", {"action": "next"}),
+])
+def test_shuffle_words(said, args):
+    from datetime import datetime
+    hit = intents.match(said, datetime.now())
+    assert (hit.args if hit and hit.name == "music" else None) == args
 
 
 # ---------- free tracks ----------

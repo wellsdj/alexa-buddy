@@ -342,15 +342,17 @@ TOOLS = [
             "level": {"type": "integer"}, "change": {"type": "integer"}}}}},
     {"type": "function", "function": {
         "name": "music", "description": "Play the tracks in the user's own music folder. action: play (query = a song, artist, "
-                                        "album, style or playlist that's in the folder; no query = a mix of everything), "
+                                        "album, style or playlist that's in the folder; no query = a mix of everything; "
+                                        "playlists and albums play in order, shuffle = true for a random order), shuffle "
+                                        "and unshuffle (what's playing now), "
                                         "pause, resume, next, previous, volume (volume_percent 0-100), now_playing, list "
                                         "(what's in the folder: use it for moods like 'something chill', then play the "
                                         "closest thing there), download (gets free, legal tracks of one style: query = "
                                         "the style, count = how many, up to 200; only when they ask). There's no Spotify.",
         "parameters": {"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["play", "pause", "resume", "next", "previous", "volume", "now_playing",
+            "action": {"type": "string", "enum": ["play", "shuffle", "unshuffle", "pause", "resume", "next", "previous", "volume", "now_playing",
                                                     "list", "download"]},
-            "query": {"type": "string"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]},
+            "query": {"type": "string"}, "shuffle": {"type": "boolean"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]},
             "volume_percent": {"type": "integer"}}, "required": ["action"]}}},
     {"type": "function", "function": {
         "name": "go_quiet", "description": "The user wants you to stop, shut up, go away or turn off ENTIRELY "
@@ -1559,11 +1561,13 @@ class Brain:
             if act == "play":
                 query = re.sub(r"\s*\b(on|from|off|using|with) spotify\b", "", a.get("query") or "", flags=re.I).strip()
                 asked = bool(a.get("spotify")) or query != (a.get("query") or "").strip()
-                said = await mu.play(query, a.get("kind", ""))
+                said = await mu.play(query, a.get("kind", ""), shuffle=bool(a.get("shuffle")))
                 return f"I can't use Spotify any more. {said}".strip() if asked else said
             if act == "resume":
                 said = await mu.play()
                 return f"I can't use Spotify any more. {said}".strip() if a.get("spotify") else said
+            if act in ("shuffle", "unshuffle"):
+                return await mu.shuffle(act == "shuffle")
             if act == "pause":
                 return mu.pause()
             if act in ("next", "previous"):

@@ -3,6 +3,8 @@
 Dec 2026: this replaced Spotify. Put songs in the music folder ("Buddy Music" in your home folder) and Buddy can
 play them by name, artist, album, style or playlist, with no account and no internet:
   - each folder inside it is a playlist ("play my gym playlist"), and so is a .m3u playlist file
+  - playlists and albums play in order (by file name, "01 - Artist - Title.mp3"; or as listed in the .m3u) unless
+    they ask for shuffle
   - titles and artists come from the file's own tags, else from a name like "Artist - Title.mp3"
 Tracks are decoded here on the Mac and streamed to the desk unit exactly as the Spotify sound was, so the board's
 software didn't change. Music waits by itself while Buddy listens, talks or rings, and carries on after.
@@ -62,6 +64,12 @@ def norm(s: str) -> str:
     return " ".join(re.findall(r"\w+", s))
 
 
+def in_order(path: Path) -> list:
+    """For sorting by name the way people number things: "2 - x" before "10 - y"."""
+    return [[(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.split(r"(\d+)", part.lower()) if x]
+            for part in path.parts]
+
+
 def from_name(path: Path) -> tuple[str, str]:
     """"03 - Daft Punk - One More Time.mp3" -> (title, artist)."""
     stem = re.sub(r"^\d{1,3}\s*[-._)]\s*|^\d{2}\s+(?=\D)", "", path.stem.replace("_", " ")).strip() or path.stem
@@ -86,6 +94,7 @@ def read_tags(path: Path) -> Track:
 
 class Library:
     """The music folder, and finding things in it by how they were said."""
+    listed: dict[str, list[str]] = {}  # .m3u playlists: the files in the order they're listed
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -108,7 +117,7 @@ class Library:
             raise MusicError("I can't open the music folder. Have a look at it in Controls, under Music.") from e
         known = {t.path: t for t in self.tracks} or self._load()
         tracks, lists, bad = [], [], {}
-        for p in sorted(folder.rglob("*")):
+        for p in sorted(folder.rglob("*"), key=in_order):
             if p.name.startswith(".") or len(tracks) >= MAX_TRACKS:
                 continue
             ext = p.suffix.lower()
@@ -134,7 +143,7 @@ class Library:
                 t.mtime = mtime
             t.playlists = list(p.relative_to(folder).parts[:-1])
             tracks.append(t)
-        self._read_lists(lists, tracks)
+        self.listed = self._read_lists(lists, tracks)
         self.tracks, self.bad, self.scanned_at = tracks, bad, time.monotonic()
         try:
             self.index.write_text(json.dumps([asdict(t) for t in tracks]))
@@ -149,10 +158,11 @@ class Library:
             return {}
 
     @staticmethod
-    def _read_lists(lists: list[Path], tracks: list[Track]) -> None:
+    def _read_lists(lists: list[Path], tracks: list[Track]) -> dict[str, list[str]]:
         """.m3u playlists. Files are matched by name, so a playlist made on another computer still works."""
         by_file = {Path(t.path).name.lower(): t for t in tracks}
         by_stem = {norm(Path(t.path).stem): t for t in tracks} | {norm(f"{t.artist} {t.title}"): t for t in tracks}
+        listed: dict[str, list[str]] = {}
         for p in lists:
             try:
                 lines = p.read_text(encoding="utf-8-sig", errors="replace").splitlines()
@@ -169,6 +179,8 @@ class Library:
                     continue
                 if t and p.stem not in t.playlists:
                     t.playlists.append(p.stem)
+                    listed.setdefault(p.stem, []).append(t.path)
+        return listed
 
     def playlists(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -213,6 +225,9 @@ class Library:
             groups.append((k, g))
 
         def hit(k, name, tracks):
+            if k == "playlist" and name in self.listed:
+                at = {path: i for i, path in enumerate(self.listed[name])}
+                tracks = sorted(tracks, key=lambda t: at.get(t.path, len(at)))
             return k, name, tracks[:1] if k == "track" else tracks
         for want in dict.fromkeys((q, short)):
             for k, g in groups:
@@ -299,6 +314,7 @@ class MusicPlayer:
         self.hub = hub
         self.library = Library(settings)
         self.queue: list[Track] = []
+        self.ordered: list[Track] = []  # the same tracks before shuffling, for "turn shuffle off"
         self.at = 0  # where in the queue
         self.pos = 0.0  # seconds into the track
         self.paused = True
@@ -351,7 +367,7 @@ class MusicPlayer:
                 "rate": self.rate, "kb_out": self.bytes_out // 1024, "free": self.free.status()}
 
     # ---------- what Buddy can do (each returns what to say; "" = the music says it) ----------
-    async def play(self, query: str = "", kind: str = "") -> str:
+    async def play(self, query: str = "", kind: str = "", shuffle: bool = False) -> str:
         query = (query or "").strip()
         if not query and self.now is not None:
             self.paused = False
@@ -376,11 +392,28 @@ class MusicPlayer:
             rest = [t for t in self.library.tracks if t.path != tracks[0].path]
             self._set(tracks + random.sample(rest, len(rest)))
             return f"Playing {tracks[0].spoken()}."
-        self._set(random.sample(tracks, len(tracks)))
+        if shuffle or what not in ("playlist", "album"):  # an artist or a style has no order of its own
+            self._set(random.sample(tracks, len(tracks)), tracks)
+            return f"Shuffling {name}." if shuffle else f"Playing {name}."
+        self._set(tracks)
         return f"Playing {name}."
 
-    def _set(self, tracks: list[Track]) -> None:
+    async def shuffle(self, on: bool = True) -> str:
+        """Mix up (or put back in order) what's still to come. The song that's on carries on."""
+        now = self.now
+        if now is None:
+            return await self.play() if on else "Nothing's playing right now."
+        if on:
+            rest = self.queue[:self.at] + self.queue[self.at + 1:]
+            self.queue, self.at = [now] + random.sample(rest, len(rest)), 0
+            return "Shuffled."
+        self.queue = list(self.ordered)
+        self.at = self.queue.index(now)
+        return "Back in order."
+
+    def _set(self, tracks: list[Track], ordered: list[Track] | None = None) -> None:
         self.queue, self.at, self.pos = list(tracks), 0, 0.0
+        self.ordered = list(ordered or tracks)
         self.paused, self._jump, self.error = False, True, ""
 
     def pause(self) -> str:

@@ -285,6 +285,22 @@ def _music(t: str) -> Intent | None:
     if re.fullmatch(r"what('?s| is) (this|that|playing)( song| track| tune)?|what song is (this|that|playing)|"
                     r"who (sings|is singing|is) this( song)?|what('?s| is) this song called", t):
         return Intent("music", {"action": "now_playing"})
+    if re.fullmatch(r"(turn |put |switch )?shuffle( mode)? off|(turn|switch) off( the)? shuffle|(stop|no more|don'?t) "
+                    r"shuffl(e|ing)( it| them| this)?|unshuffle( it| this)?|(play|put) (it|them|this|that) (back )?in order",
+                    t):
+        return Intent("music", {"action": "unshuffle"})
+    if re.fullmatch(r"(turn |put |switch )?shuffle( mode)?( on)?( please)?|(turn|switch|put) on( the)? shuffle|"
+                    r"shuffle (it|this|that|them|these|the (music|songs?|playlist))( up)?( please)?|"
+                    r"(play|put) (it|them|this|that) (on shuffle|in a random order|randomly)", t):
+        return Intent("music", {"action": "shuffle"})
+    m = (re.fullmatch(r"(?:play|put on|stick on|chuck on)(?: me)? (.+?) (?:on shuffle|shuffled|in a random order|randomly)"
+                      r"(?: please)?", t)
+         or re.fullmatch(r"shuffle (?:play )?((?:my|the) .+?|.+? (?:playlist|album))(?: please)?", t))
+    if m:
+        return Intent("music", {"action": "play", "query": m.group(1), "shuffle": True})
+    m = re.fullmatch(r"(?:play|put on)(?: me)? the (?:song|track) (?:called )?(.+?)(?: please)?", t)
+    if m:
+        return Intent("music", {"action": "play", "query": m.group(1), "kind": "track"})
     m = re.fullmatch(r"(play|put on|stick on|chuck on)( me)? (.+?)( on spotify)?( please)?", t)
     if m and m.group(3) not in ("it", "that", "the music", "a game"):
         return Intent("music", {"action": "play", "query": m.group(3), **({"spotify": True} if m.group(4) else {})})
