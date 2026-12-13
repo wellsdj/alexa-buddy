@@ -1,6 +1,6 @@
 {
-  "version": "1.8.14",
-  "app_bytes": 1360019,
+  "version": "1.8.13",
+  "app_bytes": 1359887,
   "static_ram_bytes": 85404,
   "fqbn": "esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,FlashMode=qio,PartitionScheme=custom"
 }
