@@ -87,6 +87,7 @@ DEFAULTS: dict[str, Any] = {
     # Buddy is listening). Hours on the 24-hour clock: from 18 (6pm) until 6 the next morning. Same number = never.
     "evening_quiet_from": 18,
     "evening_quiet_until": 6,
+    "sci_fi": False,  # sci-fi mode: talk over it, background jobs, speaking up, day plans, the Mac
     "barge_in": False,  # just talking over Buddy stops it (off: its own voice could do it too; "hey buddy" always works)  # everyday answers: no thinking first, short cached instructions, 1-2 sentences  # connect to Claude and the voice as soon as "hey buddy" is heard  # sound collected before Buddy starts playing a streamed answer  # one line per spoken turn with how long each stage took (data/timings.jsonl)
     "voice_id_on": True,  # notice who is speaking (needs a saved voice on the "Your voice" tab)
     "voice_id_threshold": 0.35,  # how alike a voice must be to count as that person (0-1)

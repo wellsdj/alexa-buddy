@@ -527,7 +527,7 @@ class Session(Mouth):
         cuts it off (no "hey buddy" needed). Its own voice comes back through the mic too, which is why
         the voice has to be recognised: only people saved on the Your voice tab can do this."""
         s = self.hub.settings
-        if not s["barge_in"] or not self.hub.voiceid.people:
+        if not (s["barge_in"] or s["sci_fi"]) or not self.hub.voiceid.people:
             return
         self.barge_buf.append(pcm)
         while sum(len(x) for x in self.barge_buf) > 2 * SR:
@@ -793,6 +793,9 @@ class Hub:
         self.online.logins = self.logins
         self.online.on_busy = lambda on: self._soon(self.broadcast({"type": "working", "on": on}, role="device"))
         self.brain.online = self.online
+        self.brain.say_later = self.say_later
+        from .scifi import Lookout
+        self.lookout = Lookout(self)
         self.brain.on_missed = lambda: self._soon(self.broadcast({"type": "missed", "on": bool(self.brain.missed)},
                                                                  role="device"))
         self.brain.refresh_homework = self._refresh_homework
@@ -1436,6 +1439,13 @@ class Hub:
             await asyncio.sleep(self.RECONNECTS_WITHIN_S)  # the desk unit dropped off before it was said: ask when it's back
 
     RECONNECTS_WITHIN_S = 10
+
+    async def say_later(self, text: str, listen: bool = False) -> None:
+        """A background job (sci-fi mode) is done: said when there's a gap."""
+        targets = self.devices() or [x for x in self.sessions.values() if x.role == "ui"]
+        if targets:
+            await self.announce(targets[0], text, "(a job I did in the background)", listen=listen,
+                                give_up_s=A_DAY_S, awake_only=True, missed="what you asked me to work on")
 
     async def online_checkin(self, job) -> None:
         """A web job has been going two minutes. Say so and ask; the job is NOT paused and carries on whatever
@@ -2496,6 +2506,7 @@ class Hub:
         while True:
             try:
                 await asyncio.sleep(15)
+                await self.lookout.tick()
                 now = time.time()
                 idle = now - self.conv.last_active
                 if self.conv.transcript and idle > 60:

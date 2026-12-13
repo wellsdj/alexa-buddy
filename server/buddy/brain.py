@@ -27,7 +27,7 @@ from .llm import LLMError, parse_json_loose
 from .memory import MemoryManager, MemoryStore
 from .timeparse import find_clock, find_date, find_repeat, resolve_clock, words_to_digits
 from .weather import Weather
-from .skills import TOOLS, Skills
+from .skills import TOOLS, Skills, SCIFI_TOOLS
 from .skills.base import NO, Reply, YES, _WORDS, _number_pick, quick_failed, say_while
 
 log = logging.getLogger("buddy.brain")
@@ -384,6 +384,17 @@ def speakable(text: str, limit: int = 900) -> str:
     return t
 
 
+MUSIC_DOES = ("play", "resume", "next", "previous", "seek", "loop", "shuffle", "unshuffle", "favourite",
+              "unfavourite", "volume")
+
+
+# Dec 2026: "Playing your jazz now." and "Skipping on half a minute." were said with nothing done.
+MUSIC_ASKED = re.compile(r"\b(play|playing|plain|pause|skip|forward|rewind|back|loop|shuffle|music|song|playlist|resume|"
+                         r"restart)\b", re.I)
+MUSIC_CLAIM = re.compile(r"\b(playing|pausing|resuming|skipping|fast[- ]?forwarding|rewinding|looping|shuffling|restarting)"
+                         r"\b|\bi'?ve (just )?(started|paused|skipped|restarted|put on|fast[- ]?forwarded|rewound)\b", re.I)
+
+
 class Brain(Skills):
     def __init__(self, settings: Settings, llm, alarms: AlarmStore, memory: MemoryStore,
                  memory_mgr: MemoryManager, weather: Weather):
@@ -400,6 +411,9 @@ class Brain(Skills):
         self.volume = loudness.clamp(settings["volume"])
         self.music = None  # the MusicPlayer (the hub sets it)
         self.sounds = None  # AlarmSounds, set by the hub
+        self.say_later = None  # async (text, listen): the hub says it when there's a gap
+        self._jobs = None  # scifi.Jobs, made when first needed
+        self.mac_runner = None  # tests put a fake here
         self.missed: list[str] = []  # alarms and reminders nobody heard, to mention next time ("your 7 AM alarm")
         self.on_missed = None  # the hub: called when that list changes (the desk unit's missed light)
         self.refresh_homework = None  # the hub: read Bromcom's homework page now (for scheduled checks)
@@ -422,6 +436,8 @@ class Brain(Skills):
             return Reply("", intent="empty")
         ctx["said"] = text
         reply = await self._pending(text, conv, ctx)
+        if reply is None and (mode := intents.scifi_switch(text)) is not None:  # before "off": it isn't goodnight
+            reply = await self._intent(mode, conv, ctx)
         if reply is None and intents.wants_off(text) and not ctx.get("ringing"):
             reply = Reply("", [{"type": "stop"}, {"type": "sleep"}], intent="off")  # "no, I said off": off
         if reply is None:
@@ -454,6 +470,13 @@ class Brain(Skills):
                 reply = await self._llm(text, conv, ctx, allow_think=False, note=(
                     f'You answered "{reply.text[:200]}" but nothing was called or sent: only the contact_someone '
                     "tool does that. Use it now (or, if you can't, say plainly that nothing has gone yet and why)."))
+        if (reply.intent in ("llm", "llm_deep") and self.music is not None and "music" not in ctx.get("tools", [])
+                and MUSIC_ASKED.search(text) and MUSIC_CLAIM.search(reply.text or "")
+                and not reply.text.rstrip().endswith("?")):
+            log.info("claimed to do something with the music without doing it: asking again")
+            reply = await self._llm(text, conv, ctx, allow_think=False, note=(
+                f'You answered "{reply.text[:200]}" but nothing happened to the music: only the music tool does that. '
+                "Use it now (or, if you're only telling them what's on, check with action now_playing)."))
         # Answers built on Buddy's own records (timetable, school, jobs online, settings) aren't fact-checked:
         # the checker can't see them, and second-guessing them out loud sounds unsure.
         own = {"timetable", "school", "go_online", "online_job", "save_account", "get_settings", "change_setting",
@@ -518,6 +541,13 @@ class Brain(Skills):
             reply.follow_up = False
         if reply.intent in ("off", "thanks"):
             reply.follow_up = False  # that's the end of it: don't keep listening
+        done = ctx.get("music_act")
+        if done and not (reply.text or "").rstrip().endswith("?"):
+            # Music: it just gets on with it, no waiting for an answer. Except pause, when "play" comes next.
+            if done == "pause":
+                reply.follow_up = True
+            elif done in MUSIC_DOES:
+                reply.follow_up = False
         if conv.cooking and reply.text and reply.intent not in ("off", "stop"):
             reply.follow_up = True  # hands busy: no "hey buddy" needed between steps
         if LEAVING.search(reply.text or ""):
@@ -888,6 +918,9 @@ class Brain(Skills):
         if book is not None and book.list():
             # Just names and what's saved (never the numbers): enough to say "your dad, mum or sister?" at once.
             dynamic += ("\nContacts you can email, text or call (contact_someone): " + book.summary() + ".")
+        if self.settings["sci_fi"]:
+            dynamic += ("\nSci-fi mode is on: you can do long jobs in the background (in_background), plan a day "
+                        "(plan_day) and do a few things on their Mac (mac).")
         return static, dynamic
 
     async def _llm(self, text: str, conv: Conversation, ctx: dict, tier: str = "fast",
@@ -971,6 +1004,8 @@ class Brain(Skills):
                 "(e.g. \"Not just now, but about ten minutes ago you said ...\").")
         messages.append({"role": "user", "content": f"[{ctx['speaker']}] {text}" if ctx.get("speaker") else text})
         tools = TOOLS if allow_think else [t for t in TOOLS if t["function"]["name"] != "think_harder"]
+        if not self.settings["sci_fi"]:
+            tools = [t for t in tools if t["function"]["name"] not in SCIFI_TOOLS]
         try:
             return await self._tool_loop(messages, conv, ctx, tier, tools, text)
         except LLMError as e:

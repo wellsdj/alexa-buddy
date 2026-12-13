@@ -27,6 +27,8 @@ SETTABLE: dict[str, tuple[str, Any, str]] = {
     "echo_cancel": ("bool", None, "the board takes Buddy's own voice out of what the mic hears"),
     "sound_effects": ("bool", None, "switch-on, 'hey buddy' and 'didn't hear anything' sounds"),
     "greet_by_voice": ("bool", None, "say hello by name, and ask new voices who they are"),
+    "sci_fi": ("bool", None, "sci-fi mode: they can talk over you, long jobs run in the background, you speak "
+                             "up when something matters, plan days and do a few things on the Mac"),
     "barge_in": ("bool", None, "people you know can talk over you to stop you"),
     "fact_check": ("bool", None, "double-check factual answers"),
     "reword_replies": ("bool", None, "say quick replies (timers, weather) in your own words"),

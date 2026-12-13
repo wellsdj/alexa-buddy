@@ -33,7 +33,7 @@ LISTS = {".m3u", ".m3u8"}
 MAX_TRACKS = 20000
 AHEAD_S = 1.2  # how far ahead of the board to keep (it holds 1.5 s of music; more rides out weak Wi-Fi)
 DUCK = 0.2  # while you're talking to Buddy the music sits at a fifth
-FADE_STEP = 0.2  # of full level per piece sent: a quick fade, about a third of a second
+FADE_STEP = 0.5  # of full level per piece sent: down (or up) in two pieces, a fifth of a second
 SETTLE_S = 0.7  # Buddy must have been quiet this long before music starts again (it dips to idle between steps)
 CHUNK = 3200
 GENERIC = {"music", "some music", "something", "anything", "a song", "some songs", "songs", "tunes", "some tunes",
@@ -409,6 +409,11 @@ class MusicPlayer:
             self._set(random.sample(self.library.tracks, n))
             return "Here's a mix of your music."
         found = self.library.find(query, kind)
+        if not found:  # the ears are often a letter or two out ("ethic" for Epic): try the folder names
+            names = {norm(p): p for p in self.library.playlists()}
+            near = difflib.get_close_matches(norm(query), list(names), n=1, cutoff=0.6)
+            if near:
+                found = self.library.find(names[near[0]], "playlist")
         if not found:
             return f"I couldn't find {query} in your music folder."
         what, name, tracks = found
@@ -631,6 +636,8 @@ class MusicPlayer:
                 await asyncio.sleep(ahead - most)
             if self._jump or self.paused or not all(_free(s, True) for s in stream["to"]):
                 return
+            if _level(stream["to"]) != self._want:
+                return  # they've started (or stopped) talking: change level now, not after this whole bit
             part = pcm[i:i + CHUNK]
             was, self._gain = self._gain, self._gain + max(-FADE_STEP, min(FADE_STEP, self._want - self._gain))
             if gain * was < 1 or gain * self._gain < 1:

@@ -22,6 +22,14 @@ alexa-buddy/
 
 ---
 
+## Sci-fi mode
+Off until you say **"hey buddy, sci-fi mode on"** (and it stays that way until "sci-fi mode off"). While it's on:
+- **Talk over it** to stop it (only a voice saved on the Your voice tab).
+- **Long jobs happen in the background**: "find me a good way to revise chemistry, tell me when you've got it".
+- **Plan a day**: "sort out my Saturday".
+- **The Mac**: open an app or website, its volume or mute, screen off, battery, free space. Nothing is deleted or closed.
+- **It speaks up** about rain in the next hour, and in the evening about tomorrow's reminders, each at most once a day.
+
 ## 1. Install and start Buddy on your Mac (5 minutes)
 
 1. Open **Terminal**: press Cmd+Space, type `terminal`, press Enter.

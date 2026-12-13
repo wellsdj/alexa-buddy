@@ -237,6 +237,24 @@ def instant(name: str, text: str) -> bool:
     return name in ("off", "stop", "snooze") or (name != "help" and plain(text))
 
 
+_SCIFI = r"(?:the )?sci(?:ence)?[ -]?(?:fi|fly|phi|five|fiction) mode"
+
+
+def scifi_switch(text: str) -> Intent | None:
+    """"Sci-fi mode on / off", or asking which it is."""
+    t = re.sub(r"[^a-z0-9 ]+", " ", strip_wake(text or "").lower())
+    t = " ".join(re.sub(r"\b(please|now|buddy|can you|could you)\b", " ", t).split())
+    for on, verbs, word in ((True, "turn|switch|put|activate|enable|start|engage", "on"),
+                            (False, "turn|switch|put|deactivate|disable|stop|end", "off")):
+        plain_verbs = "activate|enable|start|engage" if on else "deactivate|disable|stop|end"
+        if re.fullmatch(rf"(?:(?:turn|switch|put) {word} {_SCIFI}|(?:(?:{verbs}) )?{_SCIFI} {word}|"
+                        rf"(?:{plain_verbs}) {_SCIFI})", t):
+            return Intent("scifi", {"on": on})
+    if re.fullmatch(rf"is {_SCIFI} (on|off)|are you in {_SCIFI}", t):
+        return Intent("scifi", {"on": None})
+    return None
+
+
 def match(text: str, now: datetime, context: dict | None = None) -> Intent | None:
     context = context or {}
     t = _norm(text)
@@ -367,6 +385,12 @@ def _music_move(t: str) -> Intent | None:
 def _music(t: str) -> Intent | None:
     """The music folder: the quick ones. Anything fancier ("play something chill for studying") goes to Claude."""
     t = re.sub(r"^(buddy|ok|okay|hey)[ ,]+", "", t)
+    # "I want you to play the playlist called Epic" is still just "play Epic".
+    t = re.sub(r"^(?:(?:no,? )?i (?:wanted|want|asked) you to|i said) (?=play |put on )", "", t)
+    m = re.fullmatch(r"(?:play|put on|stick on|chuck on)(?: me)? (?:the |my |a )?playlist (?:called |named )(.+?)"
+                     r"(?: please)?", t)
+    if m:
+        return Intent("music", {"action": "play", "query": m.group(1), "kind": "playlist"})
     move = _music_move(t)
     if move:
         return move

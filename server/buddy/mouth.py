@@ -68,7 +68,7 @@ class Mouth:
 
     async def earcon(self, name: str) -> None:
         if name == "nospeech":
-            if not self.evening_quiet():
+            if not self.evening_quiet() and not self.music_on():
                 await self.play_sound(NOTHING_SOUND)  # listened, but you said nothing
             return
         # No beeps when Buddy listens, finishes hearing you or can't hear you: the light shows it.
@@ -80,9 +80,14 @@ class Mouth:
         """The "I'm on" sound, streamed like speech so it follows Buddy's volume."""
         await self.play_sound(STARTUP_SOUND)
 
+    def music_on(self) -> bool:
+        music = getattr(self.hub, "music", None)
+        return bool(music and music.active)
+
     async def wake_sound(self) -> None:
-        """Buddy is sure it heard "hey buddy". Not in the evening: the light is enough then."""
-        if not self.evening_quiet():
+        """Buddy is sure it heard "hey buddy". Not in the evening (the light is enough then), and not over
+        music: the music dipping says it."""
+        if not self.evening_quiet() and not self.music_on():
             await self.play_sound(WAKE_SOUND)
 
     async def wake_sound_once(self) -> None:

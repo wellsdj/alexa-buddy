@@ -90,6 +90,7 @@ class MusicSkill:
             return "Sorry, the music tripped up there. Give it another go?"
 
     async def tool_music(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
+        ctx["music_act"] = a.get("action", "play")
         said = await self._music(a)
         if a.get("action") == "list":
             return said, "", []
@@ -103,4 +104,5 @@ class MusicSkill:
         n = it.name
         if a.get("action") == "now_playing" and not (self.music and self.music.active):
             return None  # "what's that?" with nothing playing isn't about a song
+        ctx["music_act"] = a.get("action", "play")
         return Reply(await self._music(a), intent=n)
