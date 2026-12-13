@@ -879,6 +879,11 @@ class Brain(Skills):
         school = [f"Today: {cal.note(now.date()) or ('a school day' if cal.is_school_day(now.date()) else 'the weekend')}",
                   f"Tomorrow: {cal.note(now.date() + _td(days=1)) or ('a school day' if cal.is_school_day(now.date() + _td(days=1)) else 'the weekend')}"]
         dynamic += "\nSchool (Christ's School): " + " ".join(school)
+        library = getattr(self.music, "library", None)
+        if library is not None and library.tracks:
+            names = library.playlists()
+            if names:  # so "put the epic one on" means something without asking the music tool first
+                dynamic += "\nTheir music playlists (the folders): " + ", ".join(names) + "."
         book = getattr(self, "contacts", None)
         if book is not None and book.list():
             # Just names and what's saved (never the numbers): enough to say "your dad, mum or sister?" at once.

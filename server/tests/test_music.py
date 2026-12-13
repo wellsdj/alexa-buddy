@@ -443,3 +443,19 @@ def test_music_dips_while_you_talk_stops_while_buddy_does_and_fades_back(setting
         assert not p.playing
         pump.cancel()
     asyncio.run(go())
+
+
+def test_every_folder_is_a_playlist_buddy_knows_by_name(settings, apis, claude):
+    async def go():
+        brain = make_brain(settings, apis, claude)
+        p = player(settings, Board())
+        brain.music = p
+        for name in ("Epic/hollow", "Epic/company", "Loop/Loop", "Loop/ocean", "Afterglow/afterglow"):
+            tone(p.library.folder / f"{name}.wav", 0.2)
+        await p.scan()
+        for said, want in (("epic", 2), ("loop", 2), ("my loop playlist", 2), ("afterglow", 1)):
+            await p.play(said)
+            assert len(p.queue) == want, said  # the folder, even when a song has the same name
+        _, dynamic = await brain.system_parts()
+        assert "Their music playlists (the folders): Afterglow, Epic, Loop." in dynamic
+    asyncio.run(go())
