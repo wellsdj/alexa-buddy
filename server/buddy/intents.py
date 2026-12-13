@@ -191,6 +191,26 @@ def ring_command(text: str) -> tuple[str, int | None] | None:
     return None
 
 
+# With one brain (stage 4), a quick rule only answers a short, plain line. Anything with a second request, a "don't",
+# a "but" or a change of mind is Claude's: that's where the quick rules used to grab the wrong end of it.
+_NOT_PLAIN = re.compile(r"\b(not|don'?t|never|but|instead|actually|because|unless|if|also|as well|rather than|"
+                        r"and (then |can |could |will )?(tell|set|play|remind|put|turn|text|call|what|how|check|"
+                        r"book|cancel|wake))\b", re.I)
+PLAIN_WORDS = 14
+
+
+def plain(text: str) -> bool:
+    """One short, straightforward thing, with nothing in it that could change what it means."""
+    t = strip_wake(text.strip())
+    return (len(t.split()) <= PLAIN_WORDS and not _NOT_PLAIN.search(t)
+            and len([s for s in re.split(r"[.?!]+(?:\s|$)", t) if len(s.split()) > 1]) <= 1)
+
+
+def instant(name: str, text: str) -> bool:
+    """May this quick rule answer without Claude? Stopping always does; "help" is better answered properly."""
+    return name in ("off", "stop", "snooze") or (name != "help" and plain(text))
+
+
 def match(text: str, now: datetime, context: dict | None = None) -> Intent | None:
     context = context or {}
     t = _norm(text)

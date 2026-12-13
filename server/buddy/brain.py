@@ -37,6 +37,8 @@ THINK_REQUEST = re.compile(
     r"have a (proper |good |real )?think|take your time|use your big brain|really think)\b", re.I)
 
 
+ASKS_TOO = re.compile(r"\b(tell me|let me know|do i|have i|am i|is there|are there|what'?s?|how|when)\b", re.I)
+
 # Ready-made replies that get reworded by Claude so they don't always sound the same. Not:
 # Claude's own answers (already natural), "say that again" (must repeat exactly), long lists, silence.
 MISMATCH = "WRONG_ANSWER"  # what the rewording step says when a quick answer doesn't fit the question
@@ -409,21 +411,24 @@ class Brain(Skills):
             reply = Reply("", [{"type": "stop"}, {"type": "sleep"}], intent="off")  # "no, I said off": off
         if reply is None:
             reply = self._stray(text, conv)
-        if reply is None:
+        one = bool(self.settings["one_brain"])
+        if reply is None and (not one or intents.plain(text)):
             reply = self._timetable_quick(text, conv)
         if reply is None and self.online and self.online.busy and CANCEL_JOB.search(text.lower()):
             self.online.stop()
             reply = Reply(random.choice(["Okay, stopped.", "Done, I've stopped that.", "Stopped."]), intent="online")
         if reply is None:
             intent = intents.match(text, self.now(), {"ringing": ctx.get("ringing"), "pager": conv.pager is not None})
+            if intent and one and not intents.instant(intent.name, text):
+                intent = None
             reply = await self._intent(intent, conv, ctx) if intent else None
             if reply is not None and quick_failed(reply.text):
                 # Don't give up after one quick try: tell them, then have a proper go.
                 await say_while(ctx, "retry")
                 reply = await self._llm(text, conv, ctx, note=reply.text)
-        if reply is None:
+        if reply is None and (not one or intents.plain(text)):
             reply = await self._call_quick(text, conv, ctx)
-        if reply is None:
+        if reply is None and (not one or intents.plain(text)):
             reply = await self._text_quick(text, conv, ctx)
         if reply is None:
             reply = await self._llm(text, conv, ctx)
@@ -1021,7 +1026,9 @@ class Brain(Skills):
                     shown = {k: v for k, v in args.items() if v not in ("", None, [], {})}
                     ctx.setdefault("tool_log", []).append(
                         f"{name}({json.dumps(shown, ensure_ascii=False)[:160]}) -> {str(result)[:160]}")
-            if not info_needed and confirmations and not ctx.get("scheduled"):
+            # "Have I got any alarms, and if not set one": the confirmation alone would leave the question unanswered.
+            asked_too = (self.settings["one_brain"] and not intents.plain(request) and ASKS_TOO.search(request))
+            if not info_needed and confirmations and not asked_too and not ctx.get("scheduled"):
                 # (a scheduled check still writes its own message: what it found, and the reminder it set)
                 # Every call was an action with its own confirmation: skip a second model round trip.
                 return Reply(" ".join(confirmations), actions, model=model, intent="llm_tools")

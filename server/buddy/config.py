@@ -19,7 +19,7 @@ load_dotenv(ROOT / ".env")
 
 # Claude Haiku answers everything. (Groq was used once for room listening; it's gone now.)
 DEFAULTS: dict[str, Any] = {
-    "settings_version": 3,
+    "settings_version": 4,
     "assistant_name": "Buddy",
     "user_name": "",
     "twilio_account_sid": "",  # Buddy's own phone line (twilio_line.py); the Auth Token is kept with the keys
@@ -70,6 +70,8 @@ DEFAULTS: dict[str, Any] = {
     "play_hold_ms": 350,  # sound collected before Buddy starts playing a streamed answer (raise if it stutters)
     "warm_connections": True,
     "fast_haiku": True,
+    # Stage 4: only short, plain commands are answered by rule; everything else is Claude's. Off: the old way.
+    "one_brain": True,
     "online_on": True,  # Buddy can do jobs on websites (booking etc.), asking before anything final
     "online_show_browser": True,  # show the browser window on the Mac (so you can log in and watch)
     # After this many seconds of work on a web job Buddy says it's still going and asks "keep going, or take a
@@ -139,6 +141,11 @@ class Settings:
                         target["voice_speed"] = 0.9
                     target["play_hold_ms"] = max(int(target.get("play_hold_ms", 200)), 350)
                     target["settings_version"] = 3
+                if target is self._values and int(target.get("settings_version", 1)) < 4:
+                    # Version 4: the pause that ends your turn comes down to the newer default, if it was the old one.
+                    if int(target.get("end_of_speech_ms", 600)) == 800:
+                        target["end_of_speech_ms"] = 600
+                    target["settings_version"] = 4
 
     def __getitem__(self, key: str) -> Any:
         with self._lock:
