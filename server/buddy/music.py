@@ -26,7 +26,7 @@ from .config import Settings
 
 log = logging.getLogger("buddy.music")
 
-AUDIO = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".aif", ".aiff", ".ogg", ".oga", ".opus", ".wma"}
+AUDIO = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".aif", ".aiff", ".ogg", ".oga", ".opus", ".wma", ".webm", ".mp4"}
 LISTS = {".m3u", ".m3u8"}
 MAX_TRACKS = 20000
 AHEAD_S = 0.6  # how far ahead of the board to keep

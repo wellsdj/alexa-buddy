@@ -248,3 +248,23 @@ def test_downloads_into_a_playlist_with_the_credits(settings, monkeypatch):
         await free.task
         assert free.got == 0 and "nearly full" in free.error
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("name, codec", [("a.webm", "libopus"), ("b.mp4", "aac")])
+def test_web_video_files_are_tracks_too(settings, tmp_path, name, codec):
+    """Dec 2026: downloads often come as .webm or .mp4, which were skipped."""
+    import av
+    from buddy.music import Decoder, Library
+    folder = tmp_path / "Buddy Music"
+    folder.mkdir(exist_ok=True)
+    with av.open(str(folder / name), "w") as out:
+        stream = out.add_stream(codec, rate=48000)
+        stream.layout = "mono"
+        frame = av.AudioFrame.from_ndarray(np.zeros((1, 48000), np.int16), format="s16", layout="mono")
+        frame.sample_rate, frame.pts = 48000, 0
+        for f in (frame, None):
+            for packet in stream.encode(f):
+                out.mux(packet)
+    lib = Library(settings)
+    assert lib.scan() == 1
+    assert Decoder(str(folder / name), 32000).read()
