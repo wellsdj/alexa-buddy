@@ -31,7 +31,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.13"
+#define FW_VERSION "1.8.14"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -2022,6 +2022,9 @@ void setup() {
 
   // Wi-Fi: first boot (or after a 10 s button hold) opens the "Buddy-Setup" hotspot.
   WiFi.mode(WIFI_STA);
+  // With more than one Wi-Fi point under one name (a mesh, a repeater), join the strongest, not the first found.
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   WiFi.setSleep(false);  // modem sleep adds audio latency and dropouts
   // The SD card only after Wi-Fi has its memory: with a card in, mounting it first left Wi-Fi none
   // ("Expected to init 4 rx buffer, actual is 0") and the board restarted over and over.

@@ -342,3 +342,9 @@ def test_a_weak_link_never_stalls_the_sound():
 def test_the_radio_is_kept_awake_above_hearing():
     assert "#define KEEP_AWAKE_HZ 19500" in SRC and "keepRadioAwake(mono, stereo)" in SRC
     assert 'keepAwakeMin = doc["keep_awake"] | 10' in SRC
+
+
+def test_it_joins_the_strongest_wifi_point():
+    setup = SRC[SRC.index("WiFi.mode(WIFI_STA);"):]
+    assert setup.index("setScanMethod(WIFI_ALL_CHANNEL_SCAN)") < setup.index("autoConnect(")
+    assert "setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL)" in setup
