@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import timing
+from . import floor, timing
 from .audio import Leveller, peak_db
 from .speech import LiveVoice
 from .tts import TTSUnavailable
@@ -121,11 +121,13 @@ class Mouth:
         """A short sound effect through Buddy's speaker (follows the volume, doesn't change the light)."""
         if not pcm or not self.hub.settings["sound_effects"]:
             return
+        if self.state == "speaking":
+            return  # a new sound replaces the one that's playing: it would cut Buddy (or the phone call) off
         # Don't take the sound effect for someone talking: while it plays (plus its echo in the room),
         # listening ignores it and "hey buddy" / room listening waits.
         dur = len(pcm) / 2 / SR + 0.25
         self.quiet_until = max(self.quiet_until, time.time() + dur)
-        self.sound_until = time.time() + dur
+        self.sound_until = time.monotonic() + dur
         ep = self.endpointer
         if ep is not None:
             ep.ignore_chunks = max(ep.ignore_chunks, ep.chunks + int(dur / ep.chunk_s))
@@ -218,6 +220,10 @@ class Mouth:
             pass
 
     async def speak(self, text: str, then_listen: bool = False) -> None:
+        """Say this now. Only for answers to what was just said: anything else goes through hub.announce, which
+        waits its turn (floor.py)."""
+        if floor.current.get() is None:
+            await self.floor.turn_waits()
         await self._after_interim()
         if self.speak_task and not self.speak_task.done():
             self.speak_task.cancel()
@@ -273,6 +279,8 @@ class Mouth:
             wait = self.sound_until - time.monotonic()
             if wait > 0:  # let a sound effect finish rather than cut it off
                 await asyncio.sleep(min(wait, 2.0))
+            if answer:
+                await floor.before_first_sound(self.floor)
             self.seq = (self.seq + 1) % 256
             seq = self.seq
             self.playback_done.clear()
@@ -352,7 +360,12 @@ class Mouth:
                 await self.earcon("error")
             sent = int(len(text) / 14 * BYTES_PER_S)  # rough speaking time for the browser voice
         except asyncio.CancelledError:
+            line = floor.current.get()
+            if line is not None and seq is None:
+                line.refused = True  # an answer took over before this was heard at all: it's said afterwards
             raise
+        except floor.Refused:
+            return  # (whoever is talking now looks after the light)
         except Exception:  # noqa: BLE001
             log.exception("speaking failed")
         if seq is None:  # nothing to say after all

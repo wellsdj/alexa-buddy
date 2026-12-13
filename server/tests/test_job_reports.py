@@ -4,12 +4,14 @@ from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
+from buddy.floor import Floor
 from buddy.main import create_app
 from buddy.online import STOP_WORDS, Job
 
 
 class Ear:
-    def __init__(self):
+    def __init__(self, hub):
+        self.floor = Floor(hub, self)
         self.id, self.state, self.turn_running, self.said = "s1", "idle", 0, []
 
     async def speak(self, text, then_listen=False):
@@ -20,7 +22,7 @@ def report_all(settings, apis, jobs):
     app = create_app(settings, apis.client(), None, apis.stt())
     with TestClient(app):
         hub = app.state.hub
-        ear = Ear()
+        ear = Ear(hub)
         hub.devices = lambda: [ear]
         hub.last_spoke_at = 0
 

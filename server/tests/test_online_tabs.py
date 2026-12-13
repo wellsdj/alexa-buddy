@@ -298,6 +298,7 @@ def test_answers_to_still_going(settings, apis, claude):
 
 def test_the_hub_asks_without_stopping_the_job(settings):
     """What Buddy says at two minutes: it's still going, and how to stop it. Nothing is stopped by asking."""
+    from buddy.floor import Floor
     from buddy.hub import Hub
     said = []
 
@@ -309,11 +310,13 @@ def test_the_hub_asks_without_stopping_the_job(settings):
 
     async def go():
         hub = Hub(settings)
-        hub.devices = lambda: [S()]
+        unit = S()
+        unit.floor = Floor(hub, unit)
+        hub.devices = lambda: [unit]
 
         async def nothing(*a, **k):
             pass
-        hub.broadcast_ui = hub._until_awake = nothing
+        hub.broadcast_ui = nothing
         job = Job(task="book a tennis court on Saturday\n\nlong notes", id=3)
         await hub.online_checkin(job)
         assert job.status == "working" and hub.conv.pending == {"intent": "online_checkin", "job": 3}

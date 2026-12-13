@@ -167,7 +167,7 @@ class Calls:
     # ---------- a call ----------
     async def start(self, s, name: str, phone: str) -> None:
         if self.current is not None:
-            await self.hub.announce(s, "I'm already on a call.")
+            await self.hub.announce(s, "I'm already on a call.", ready=lambda: {} if self.current else None)
             return
         call = Call(s, name, secrets.token_urlsafe(24))
         self.current = call

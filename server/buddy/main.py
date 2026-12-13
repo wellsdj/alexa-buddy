@@ -854,7 +854,7 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         text = (body.get("text") or "").strip()
         targets = [s for s in hub.sessions.values() if body.get("session") in (None, s.id)]
         for s in targets:
-            asyncio.create_task(s.speak(text))
+            asyncio.create_task(hub.announce(s, text, "(typed on the web page for me to say)"))
         return {"sent_to": [s.id for s in targets]}
 
     @app.post("/api/tts/preview")

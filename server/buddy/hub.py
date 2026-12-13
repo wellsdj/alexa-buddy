@@ -51,6 +51,7 @@ from .alarm_sounds import AlarmSounds
 from .study import StudyStore, StudyWorker
 from .loudness import Booster, clamp
 from .mouth import BYTES_PER_S, NOTHING_SOUND, SR, STARTUP_SOUND, WAKE_SOUND, Mouth, user_sound  # noqa: F401
+from .floor import Floor
 from .music import MusicPlayer
 from .speech import SpeechStream
 from .stt import LocalSTT, STTError
@@ -71,6 +72,7 @@ QUIET_INTENTS = ("off", "stop", "empty", "snooze", "error", "llm_error", "repeat
 # answer then had to wait for it to finish: in 77 of 134 turns a finished answer sat waiting, 0.8 s in the middle case.
 STILL_WORKING_AFTER_S = 3.0
 FINISHED_AFTER_MS = 450  # a plainly finished question or command: answer after this much quiet, not the full pause
+A_DAY_S = 24 * 3600  # how long a job's question or result waits for a good moment
 ASK_IF_FOR_ME_WITHIN_S = 90  # two "not for me" lines this close together: ask rather than ignore again
 STILL_WORKING = ["One sec.", "Hmm, one sec.", "Just a sec."]
 _ASKING = re.compile(r"\?\s*$|^\W*(who|what|when|where|which|why|how|is|are|was|were|does|do|did)\b", re.I)
@@ -198,6 +200,7 @@ class Session(Mouth):
         self.turns = 0  # answers given, to tell whether they moved on while the alarm rang
         self.last_intent = ""
         self.turn_running = 0
+        self.floor = Floor(hub, self)  # whose turn it is to talk (floor.py)
         # While an alarm rings, listen for "stop" or "snooze" without "hey buddy".
         self.ring_buf: list[np.ndarray] = []
         self.ring_speech = 0.0
@@ -587,7 +590,7 @@ class Session(Mouth):
         on = 0.5 if silent else min(0.5, max(0.1, float(s["listen_sensitivity"])))
         self.endpointer = Endpointer(silence_ms=int(s["end_of_speech_ms"]), no_speech_s=no_speech_s,
                                      max_s=float(s["max_listen_s"]) + preroll_s, on=on, off=0.35, keep=0.5,
-                                     ignore_s=max(ignore_s, getattr(self, "sound_until", 0) - time.time()))
+                                     ignore_s=max(ignore_s, self.sound_until - time.monotonic()))
         if preroll_s:
             n = int(preroll_s * SR / VAD_CHUNK)
             self.endpointer.update(list(self.vad_history)[-n:])
@@ -699,9 +702,13 @@ class Session(Mouth):
         elif t == "stop_speaking":
             await self.stop_speaking()
         elif t == "alarm_fired":
-            await self.hub.alarm_fired(self, msg.get("id"), msg.get("kind"))
+            fired = self.hub.alarm_fired(self, msg.get("id"), msg.get("kind"))
+            if msg.get("kind") == "reminder":
+                self.hub._soon(fired)  # it's spoken, and meanwhile this loop has to keep hearing the board
+            else:
+                await fired  # quick, and done before the "stopped" that follows it
         elif t == "alarm_stopped":
-            await self.hub.alarm_stopped(self, msg.get("id"), msg.get("reason", "button"))
+            self.hub._soon(self.hub.alarm_stopped(self, msg.get("id"), msg.get("reason", "button")))
 
 
 class Hub:
@@ -863,6 +870,7 @@ class Hub:
         for t in (s.worker, s.speak_task):
             if t and not t.done():
                 t.cancel()
+        s.floor.close()
         s._drop_live()
 
     def check_board_limits(self, s: Session, prev: dict | None) -> None:
@@ -1138,7 +1146,10 @@ class Hub:
             if silent:
                 await s.set_state("idle")
                 return
-            await self.announce(s, str(e) if "Update Buddy" in str(e) else "Hmm, I didn't quite get that. Say it again for me?")
+            sorry = str(e) if "Update Buddy" in str(e) else "Hmm, I didn't quite get that. Say it again for me?"
+            await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant",
+                                     "text": sorry})
+            await s.speak(sorry)
             return
         stt_ms = int((time.monotonic() - t0) * 1000)
         timing.mark("stt_done")
@@ -1328,20 +1339,18 @@ class Hub:
 
     async def online_say(self, text: str, listen: bool = False) -> None:
         """The online job speaking up: a question for you, or how it went."""
-        targets = self.devices() or [x for x in self.sessions.values() if x.role == "ui"]
-        if not targets:
-            return
-        s = targets[0]
-        await self._until_awake()  # told "off": nothing until they say "hey buddy" again
-        for _ in range(200):  # don't talk over a conversation: wait until Buddy's free (up to a minute)
-            if s.state == "idle" and not s.turn_running:
-                break
-            await asyncio.sleep(0.3)
-        if listen:
-            self.conv.pending = {"intent": "online_answer"}
-        self.conv.add("assistant", text, "(said while doing a job online)")
-        await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": text})
-        await s.speak(text, then_listen=listen)
+        for _ in range(3):
+            targets = self.devices() or [x for x in self.sessions.values() if x.role == "ui"]
+            if not targets:
+                return
+            said = await self.announce(
+                targets[0], text, "(said while doing a job online)", listen=listen, give_up_s=A_DAY_S,
+                awake_only=True, pending={"intent": "online_answer"} if listen else None)
+            if said or targets[0].id in self.sessions:
+                return
+            await asyncio.sleep(self.RECONNECTS_WITHIN_S)  # the desk unit dropped off before it was said: ask when it's back
+
+    RECONNECTS_WITHIN_S = 10
 
     async def online_checkin(self, job) -> None:
         """A web job has been going two minutes. Say so and ask; the job is NOT paused and carries on whatever
@@ -1349,20 +1358,13 @@ class Hub:
         targets = self.devices() or [x for x in self.sessions.values() if x.role == "ui"]
         if not targets:
             return
-        s = targets[0]
-        await self._until_awake()
-        for _ in range(200):  # don't talk over a conversation: wait until Buddy's free (up to a minute)
-            if s.state == "idle" and not s.turn_running and not self.conv.pending:
-                break
-            await asyncio.sleep(0.3)
-        if job.status != "working":
-            return  # it finished, or it's asking you something itself: nothing to add
         line = (f"I'm still working on this one: {job.short().rstrip('.')}. Do you want me to keep going, or do you "
                 "want to take a look? Say stop the task to cancel it.")
-        self.conv.pending = {"intent": "online_checkin", "job": job.id}
-        self.conv.add("assistant", line, "(said while still doing the job online; it carries on meanwhile)")
-        await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": line})
-        await s.speak(line, then_listen=True)
+        await self.announce(
+            targets[0], line, "(said while still doing the job online; it carries on meanwhile)", listen=True,
+            pending={"intent": "online_checkin", "job": job.id}, awake_only=True,
+            # Finished by the time there's a gap, or asking something itself? Then there's nothing to add.
+            ready=lambda: {} if job.status == "working" else None)
 
     # ---------- every morning at 5: homework, weather and term dates, ready before you ask ----------
     def _morning_state(self) -> dict:
@@ -1506,10 +1508,6 @@ class Hub:
                 n = Timetable(self.settings.data_dir).set_week_a_mondays(data["week_a_mondays"])
                 self.record("week_a_list_updated", weeks=n)
 
-    async def _until_awake(self) -> None:
-        while not self.awake:
-            await asyncio.sleep(0.5)
-
     async def online_report(self, job) -> None:
         """A job finished. Don't cut into a conversation: once it's gone quiet, offer the result."""
         if job.quiet:  # Buddy's own early-morning check: kept, not said
@@ -1533,40 +1531,36 @@ class Hub:
         if not targets:
             return
         s = targets[0]
-        await self._until_awake()  # told "off": it keeps the result until they say "hey buddy" again
-        for _ in range(2000):  # up to 10 minutes
-            quiet_for = time.time() - (self.last_spoke_at or 0)
-            if s.state == "idle" and not s.turn_running and not self.conv.pending and quiet_for > 4:
-                break
-            await asyncio.sleep(0.3)
         key = re.sub(r"\W+", " ", (job.result or "").lower())[:120]
-        if key and key in self.reported:
-            return  # already told them this (a second job that found the same thing)
-        self.reported.append(key)
-        self.reported = self.reported[-20:]
+        words: dict | None = None  # how to put it: decided once, when the moment comes
+
+        def ready() -> dict | None:
+            nonlocal words
+            if words is None:
+                if key and key in self.reported:
+                    return None  # already told them this (a second job that found the same thing)
+                self.reported = (self.reported + [key])[-20:]
+                words = self._report_words(job)
+            return words
+        # Told "off"? It keeps the result until they say "hey buddy" again.
+        await self.announce(s, "", ready=ready, quiet_s=4, awake_only=True, give_up_s=A_DAY_S,
+                            missed=f"how {job.topic or 'a job online'} went: {(job.result or '')[:300]}")
+
+    def _report_words(self, job) -> dict:
+        """How to say that a job online has finished."""
         what = job.topic or "that"
         moved_on = self.last_user_at > job.started + 5  # they've talked about other things since asking
         if job.status != "done":
             why = (job.result or "").strip().rstrip(".")
             line = f"I couldn't manage {what}" + (f": {why[:140]}." if why and len(why) < 160 else ".")
-            self.conv.add("assistant", line, "(the online job failed; told them once, nothing more to say about it)")
-            await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant",
-                                     "text": line})
-            await s.speak(line)
-            return
+            return {"text": line, "note": "(the online job failed; told them once, nothing more to say about it)"}
         if not moved_on and job.result:
             # They asked, and nothing else has come up since: just tell them.
-            line = job.result
-            self.conv.add("assistant", line, "(the online job I was doing finished; I told them the result)")
-            await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant",
-                                     "text": line})
-            await s.speak(line, then_listen=True)
-            return
-        line = f"By the way, I've got {what}. Want to hear it?"
-        self.conv.pending = {"intent": "online_report", "text": job.result}
-        self.conv.add("assistant", line, "(the online job finished; offering the result)")
-        await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": line})
-        await s.speak(line, then_listen=True)
+            return {"text": job.result, "listen": True,
+                    "note": "(the online job I was doing finished; I told them the result)"}
+        return {"text": f"By the way, I've got {what}. Want to hear it?", "listen": True,
+                "note": "(the online job finished; offering the result)",
+                "pending": {"intent": "online_report", "text": job.result}}
 
     async def play_user_sound(self, s: Session, name: str) -> None:
         pcm = user_sound(self.settings.data_dir, name)
@@ -1584,7 +1578,8 @@ class Hub:
             await asyncio.sleep(wait)
             ok, why = await self.line.result(sid)
             if ok is False:
-                await self.announce(s, f"That message to {name} didn't get through: {why}.")
+                await self.announce(s, f"That message to {name} didn't get through: {why}.",
+                                    missed=f"a text to {name} that didn't get through: {why}")
                 return
             if ok:
                 return
@@ -1615,26 +1610,22 @@ class Hub:
                     c = m["contact"]
                     log.info("text in from %s", c.name)
                     for s in targets[:1]:
-                        if s.state not in ("idle",) or s.ringing:
-                            self.brain.add_missed(f"a text from {c.name}")
-                            continue
-                        await self.play_user_sound(s, "message_received")
-                        await self.announce(s, f"You've got a message from {c.name}.", note=(
-                            f'(A text from {c.name} just arrived: "{m["text"][:400]}". I only said who '
-                            "it's from. If they ask what it says, read it out.)"))
+                        self._soon(self.announce(
+                            s, f"You've got a message from {c.name}.", sound="message_received",
+                            missed=f"a text from {c.name}", note=(
+                                f'(A text from {c.name} just arrived: "{m["text"][:400]}". I only said who '
+                                "it's from. If they ask what it says, read it out.)")))
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - never let this loop die
                 log.exception("inbox loop")
 
-    async def announce(self, s: Session, text: str, note: str = "") -> None:
-        """Speak something that isn't a reply to what was just said, and show it in the chat. It goes in the
-        conversation too, so "what were you saying?" afterwards gets it again, not "I wasn't saying anything"."""
-        if text:
-            self.conv.add("assistant", text, note or "(I said this on my own, not as an answer. If they ask what "
-                          "I was saying, or missed it, say it again.)")
-        await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": text})
-        await s.speak(text)
+    async def announce(self, s: Session, text: str, note: str = "", **how) -> bool:
+        """Say something that isn't a reply to what was just said: it waits its turn (floor.py has the rules, and the
+        options: urgent, listen, missed...). It goes in the chat and the conversation too, so "what were you saying?"
+        afterwards gets it again, not "I wasn't saying anything". False if it wasn't said after all."""
+        return await s.floor.say(text, note=note or "(I said this on my own, not as an answer. If they ask what I was "
+                                 "saying, or missed it, say it again.)", **how)
 
     async def respond(self, s: Session, text: str, stt_ms: int = 0, judge: "asyncio.Task | None" = None) -> None:
         if len(text.split()) > 4:  # "okay thanks" isn't moving on to something else
@@ -1858,8 +1849,7 @@ class Hub:
             text = (f"I couldn't join {ssid}. The password might not be quite right, or it's out of range, "
                     f"so I've gone back to {now or 'the Wi-Fi I was on'}. Want to try again?")
         self.record("wifi_changed", result=hello.get("wifi_join"), ssid=ssid, now=now)
-        await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": text})
-        await s.speak(text, then_listen=text.endswith("?"))
+        await self.announce(s, text, listen=text.endswith("?"))
 
     def _troubles(self, kind: str, within_s: float) -> int:
         cutoff = time.time() - within_s
@@ -1954,6 +1944,9 @@ class Hub:
                 fix = None
             if fix:
                 self.record("corrected", heard=text, said=fix.text)
+                if s.state != "idle":  # they've started saying something else: it can wait
+                    self._soon(self.announce(s, fix.text, "(putting right my last answer)", give_up_s=60))
+                    return
                 await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id,
                                          "role": "assistant", "text": fix.text, "intent": "correction"})
                 await s.speak(fix.text, then_listen=False)
@@ -2109,11 +2102,13 @@ class Hub:
         kind = (a.kind if a else kind) or "alarm"
         self.record("alarm_fired", session=s.id, id=alarm_id, kind=kind, label=a.label if a else "")
         if kind == "reminder":
-            busy = await self.pause_for_alarm(s)
+            # Two due at once: the second waits for the first, rather than cutting it off.
+            busy = not s.floor.urgent_waiting() and await self.pause_for_alarm(s)
             await asyncio.sleep(1.6)  # let the chime finish first
             text = f"Here's your reminder: {a.label}." if a and a.label else "This is your reminder."
-            await self.announce(s, text)
-            self._soon(self._watch_heard(f'a reminder to {a.label}' if a and a.label else "a reminder"))
+            what = f"a reminder to {a.label}" if a and a.label else "a reminder"
+            if await self.announce(s, text, urgent=True, missed=what):
+                self._soon(self._watch_heard(what))
             if busy:
                 self._soon(self._resume_after_alarm(s, s.turns))
         else:
@@ -2166,6 +2161,8 @@ class Hub:
         to carry on once it's stopped. Returns True if there was a conversation to pause."""
         if s.paused is not None:
             return True
+        if s.call is not None:
+            return False  # a phone call carries on (the board still beeps); a reminder is said when it's over
         if s.state == "speaking" and s.speaking_text and not (s.interim_task and not s.interim_task.done()):
             await s.stop_speaking()  # notes how far it got in conv.interrupted
             s.paused = {"what": "speaking", "text": self.conv.interrupted}
@@ -2190,7 +2187,7 @@ class Hub:
         for _ in range(150):  # let a "stop"/"snooze" exchange finish first (up to 30 s)
             if s.ringing:
                 return  # another alarm: it will resume after that one
-            if s.state not in ("listening", "thinking", "speaking") and not s.turn_running:
+            if s.floor.doing() == "idle" and not s.floor.urgent_waiting():
                 break
             await asyncio.sleep(0.2)
         p, s.paused = s.paused, None
@@ -2215,8 +2212,7 @@ class Hub:
         if not text:
             return
         self.record("resumed_after_alarm", session=s.id, what=p["what"])
-        await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant", "text": text})
-        await s.speak(text, then_listen=follow_up)
+        await self.announce(s, text, "(carrying on after an alarm or a reminder)", urgent=True, listen=follow_up)
 
     async def ring_heard(self, s: Session, audio: np.ndarray) -> None:
         """Something said while the alarm rang (no "hey buddy" needed): act on "stop" or "snooze"."""
@@ -2246,7 +2242,7 @@ class Hub:
             await self.apply_action(s, {"type": "alarm_stop", "quiet": True})
         else:
             await self.apply_action(s, {"type": "alarm_stop", "quiet": True})
-            await self.announce(s, line)
+            await self.announce(s, line, urgent=True)
 
     async def alarm_stopped(self, s: Session, alarm_id: str | None, reason: str) -> None:
         a = self._resolve(alarm_id)
@@ -2274,9 +2270,9 @@ class Hub:
             return
         now = datetime.now(ZoneInfo(self.settings["timezone"]))
         if self.settings["morning_briefing"] and 4 <= now.hour < 12:
-            await self.announce(s, await self.morning_briefing(a, now))
+            await self.announce(s, await self.morning_briefing(a, now), urgent=True, give_up_s=120)
         elif a.label:
-            await self.announce(s, f"That was your {a.label} alarm.")
+            await self.announce(s, f"That was your {a.label} alarm.", urgent=True, give_up_s=120)
 
     async def morning_briefing(self, a: Alarm, now: datetime) -> str:
         name = self.settings["user_name"]
@@ -2327,7 +2323,8 @@ class Hub:
 
     async def _ui_reminder(self, ui: Session, a: Alarm) -> None:
         await asyncio.sleep(1.6)
-        await self.announce(ui, f"Here's your reminder: {a.label}." if a.label else "This is your reminder.")
+        await self.announce(ui, f"Here's your reminder: {a.label}." if a.label else "This is your reminder.",
+                            urgent=True)
         if not self.devices():  # (with a desk unit, alarm_fired watches for this one)
             self._soon(self._watch_heard(f"a reminder to {a.label}" if a.label else "a reminder"))
 
@@ -2359,12 +2356,12 @@ class Hub:
             self.brain.add_missed(what)  # nobody's connected: said next time, with the light on
             return text
         s = targets[0]
-        busy = await self.pause_for_alarm(s)
+        busy = not s.floor.urgent_waiting() and await self.pause_for_alarm(s)
         await s.earcon("chime")
         await asyncio.sleep(1.0)
-        await self.announce(s, text, f"(my scheduled check: {a.label}; I said this on my own. If they ask what I "
-                               "was saying, or missed it, say it again.)")
-        self._soon(self._watch_heard(what))
+        if await self.announce(s, text, f"(my scheduled check: {a.label}; I said this on my own. If they ask what I "
+                               "was saying, or missed it, say it again.)", urgent=True, missed=what):
+            self._soon(self._watch_heard(what))
         if busy:
             self._soon(self._resume_after_alarm(s, s.turns))
         return text
