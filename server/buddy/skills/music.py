@@ -20,20 +20,21 @@ class MusicSkill:
                                             "playlists and albums play in order, shuffle = true for a random order), shuffle "
                                             "and unshuffle (what's playing now), "
                                             "pause, resume, next, previous (count = how many songs), seek (seconds: forward, or "
-                                            "negative to go back), loop (query = song, playlist or off), volume (volume_percent 0-100), now_playing, list "
+                                            "negative to go back), loop (query = song, playlist or off), now_playing, list "
                                             "(what's in the folder: use it for moods like 'something chill', then play the "
                                             "closest thing there), download (gets free, legal tracks of one style: query = "
                                             "the style, count = how many, up to 200; only when they ask). favourite or unfavourite "
                                             "acts on the song that's on (play query favourites plays them). There's no Spotify.",
             "parameters": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["play", "shuffle", "unshuffle", "pause", "resume", "next", "previous", "volume", "now_playing",
+                "action": {"type": "string", "enum": ["play", "shuffle", "unshuffle", "pause", "resume", "next", "previous", "now_playing",
                                                         "seek", "loop", "playlists", "favourite", "unfavourite", "list",
                                                         "download"]},
-                "query": {"type": "string"}, "seconds": {"type": "integer"}, "shuffle": {"type": "boolean"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]},
-                "volume_percent": {"type": "integer"}}, "required": ["action"]}}},
+                "query": {"type": "string"}, "seconds": {"type": "integer"}, "shuffle": {"type": "boolean"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]}}, "required": ["action"]}}},
     ]
 
     def _music_off(self) -> None:
+        if self.online is not None:
+            self.online.hush()
         if self.music is not None and self.music.active:
             self.music.pause()
 
@@ -55,6 +56,8 @@ class MusicSkill:
             if act in ("shuffle", "unshuffle"):
                 return await mu.shuffle(act == "shuffle")
             if act == "pause":
+                if self.online is not None:
+                    self.online.hush()
                 return mu.pause()
             if act in ("next", "previous"):
                 return mu.skip(back=act == "previous", count=a.get("count") or 1)
@@ -72,8 +75,6 @@ class MusicSkill:
                     return "No playlists yet. Make a folder in your music folder and it becomes one."
                 listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
                 return f"Your playlists are {listed}."
-            if act == "volume":
-                return mu.set_volume(a.get("volume_percent", 50))
             if act == "now_playing":
                 return mu.now_playing()
             if act == "list":

@@ -752,7 +752,7 @@ async function loadStatus() {
     ["Memory", `${st.memory.count} items`],
     ["Connected", st.sessions.map((s) => `${s.role}:${s.state}`).join(", ") || "–"],
   ];
-  stats.push(["Buddy's volume", `${S.settings.volume ?? "?"} of 30${S.settings.volume > 20 ? " (danger zone)" : ""}`]);
+  stats.push(["Buddy's volume", `${Math.min(10, S.settings.volume ?? 6)} of 10`]);
   const dev = devices[0]?.info || {};
   if (dev.rssi) stats.push(["Desk unit Wi-Fi", `${dev.rssi} dBm${dev.rssi < -75 ? " (weak)" : ""} · heap ${Math.round((dev.heap || 0) / 1024)} KB`]);
   if (dev.fw) stats.push(["Desk unit software", `${dev.fw}` + (dev.sd === undefined ? " (older: can't record lessons)"

@@ -234,7 +234,8 @@ def plain(text: str) -> bool:
 
 def instant(name: str, text: str) -> bool:
     """May this quick rule answer without Claude? Stopping always does; "help" is better answered properly."""
-    return name in ("off", "stop", "snooze") or (name != "help" and plain(text))
+    return (name in ("off", "stop", "snooze") or (name == "music" and stops_music(text))
+            or (name != "help" and plain(text)))
 
 
 _SCIFI = r"(?:the )?sci(?:ence)?[ -]?(?:fi|fly|phi|five|fiction) mode"
@@ -382,6 +383,22 @@ def _music_move(t: str) -> Intent | None:
     return Intent("music", {"action": "seek", "seconds": sign * found[0]})
 
 
+_THE = r"(?:(?:the|this|that|my) )?"
+_TUNES = r"(?:music|songs?|tunes?|track|playlist)"
+_STOP_MUSIC = re.compile(rf"\b(?:(?:stop|pause|kill|mute) (?:playing )?{_THE}{_TUNES}|stop playing|"
+                         rf"(?:turn|switch|shut|put) (?:off {_THE}{_TUNES}|{_THE}{_TUNES} off)|music off)\b")
+
+
+def stops_music(text: str) -> bool:
+    """A command to stop the music, anywhere in a short sentence. It's never left to Claude, which once said it had
+    paused and hadn't (Dec 2026). Not "don't stop the music", "stop the music in ten minutes" or a question."""
+    t = " ".join(re.sub(r"[,.!?]", " ", (text or "").lower()).split())
+    if len(t.split()) > 16 or not _STOP_MUSIC.search(t):
+        return False
+    return not re.search(r"\b(don'?t|do not|never|not|did|why|how|have you|when|until|after|before|if|in \d+|"
+                         r"in (a|an|one|two|five|ten|half)|at \d+|and (play|put))\b", t)
+
+
 def _music(t: str) -> Intent | None:
     """The music folder: the quick ones. Anything fancier ("play something chill for studying") goes to Claude."""
     t = re.sub(r"^(buddy|ok|okay|hey)[ ,]+", "", t)
@@ -391,6 +408,8 @@ def _music(t: str) -> Intent | None:
                      r"(?: please)?", t)
     if m:
         return Intent("music", {"action": "play", "query": m.group(1), "kind": "playlist"})
+    if stops_music(t):
+        return Intent("music", {"action": "pause"})
     move = _music_move(t)
     if move:
         return move
@@ -460,18 +479,27 @@ def _voice(t: str) -> Intent | None:
 
 
 def _volume(t: str) -> Intent | None:
+    t = re.sub(r"^(buddy|ok|okay|hey)[ ,]+|[ ,]+please$", "", t)
+    m = re.fullmatch(r"(?:(?:that|it)(?:'?s| is)|the (?:music|song|sound)(?:'?s| is)|you(?:'?re| are)) "
+                     r"(?:(?:a (?:little |bit )?)?(?:too )?|way too |far too |really |very |so )(loud|quiet)", t)
+    if m and not re.fullmatch(r".*(?:'?s| is|'?re| are) (loud|quiet)", t):
+        return Intent("volume", {"delta": -2 if m.group(1) == "loud" else 2})
+    m = re.fullmatch(r"(?:turn (?:(?:it|that|the (?:music|song|sound)) (up|down)|(up|down) the (?:music|song|sound)))"
+                     r"(?: a (?:bit|little))?", t)
+    if m:
+        return Intent("volume", {"delta": 2 if (m.group(1) or m.group(2)) == "up" else -2})
     if re.fullmatch(r"(turn (it|the volume) up|volume up|louder|speak up|increase( the)? volume|a bit louder)", t):
         return Intent("volume", {"delta": 2})
     if re.fullmatch(r"(turn (it|the volume) down|volume down|quieter|softer|lower( the)? volume|decrease( the)? volume|a bit quieter)", t):
         return Intent("volume", {"delta": -2})
     if re.fullmatch(r"(turn (it|the volume) (all the way up|up (to )?(the )?(full|max|maximum))|"
                     r"(full|max|maximum) volume|(set )?(the )?volume (to |at )?(the )?(full|max|maximum|highest))", t):
-        return Intent("volume", {"level": 30})
+        return Intent("volume", {"level": 10})
     if re.fullmatch(r"(mute|mute (yourself|the volume))", t):
         return Intent("volume", {"level": 0})
-    m = re.fullmatch(r"(set )?(the )?volume (to |at )?(level )?(\d+)( out of (?:10|30))?", words_to_digits(t))
+    m = re.fullmatch(r"(set )?(the )?volume (to |at )?(level )?(\d+)( out of 10)?", words_to_digits(t))
     if m:
-        return Intent("volume", {"level": min(30, int(m.group(5)))})
+        return Intent("volume", {"level": min(10, int(m.group(5)))})
     return None
 
 

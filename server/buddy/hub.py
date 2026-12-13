@@ -49,7 +49,7 @@ from .twilio_line import TwilioLine
 from .memory import MemoryManager, MemoryStore
 from .alarm_sounds import AlarmSounds
 from .study import StudyStore, StudyWorker
-from .loudness import Booster, clamp
+from .loudness import clamp
 from .mouth import BYTES_PER_S, NOTHING_SOUND, SR, STARTUP_SOUND, WAKE_SOUND, Mouth, user_sound  # noqa: F401
 from .floor import Floor
 from .checkup import Checkup
@@ -225,7 +225,6 @@ class Session(Mouth):
         self.last_level_push = 0.0
         self.info: dict = {}
         self.verify_times: collections.deque = collections.deque(maxlen=200)
-        self.booster = Booster()
 
     # ---------- sending ----------
     async def send_json(self, msg: dict) -> None:
@@ -236,8 +235,6 @@ class Session(Mouth):
             pass
 
     async def send_audio(self, seq: int, pcm: bytes) -> None:
-        if self.role == "device":  # volume 11-30: louder than the board can go by itself
-            pcm = self.booster.process(pcm, self.hub.brain.volume)
         async with self.send_lock:
             await self.ws.send_bytes(bytes([seq]) + pcm)
 
@@ -793,6 +790,7 @@ class Hub:
         self.online.logins = self.logins
         self.online.on_busy = lambda on: self._soon(self.broadcast({"type": "working", "on": on}, role="device"))
         self.brain.online = self.online
+        self.online.music = self.music
         self.brain.say_later = self.say_later
         from .scifi import Lookout
         self.lookout = Lookout(self)
@@ -1691,7 +1689,7 @@ class Hub:
         while True:
             try:
                 await asyncio.sleep(5)
-                if not self.line.ready() or not self.contacts.list():
+                if not self.settings["texting_on"] or not self.line.ready() or not self.contacts.list():
                     continue
                 new = []
                 for m in await self.line.incoming():

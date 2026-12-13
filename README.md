@@ -27,7 +27,9 @@ Off until you say **"hey buddy, sci-fi mode on"** (and it stays that way until "
 - **Talk over it** to stop it (only a voice saved on the Your voice tab).
 - **Long jobs happen in the background**: "find me a good way to revise chemistry, tell me when you've got it".
 - **Plan a day**: "sort out my Saturday".
-- **The Mac**: open an app or website, its volume or mute, screen off, battery, free space. Nothing is deleted or closed.
+- **The Mac**: open a website (not apps), its volume or mute, screen off, battery, free space. Nothing is deleted or closed.
+- **Hear a website**: "play the latest episode from …". It finds its way round the site, then plays the sound on Buddy's
+  speaker (a plain audio file or stream) or in the browser window on the Mac (sites with their own player, like YouTube).
 - **It speaks up** about rain in the next hour, and in the evening about tomorrow's reminders, each at most once a day.
 
 ## 1. Install and start Buddy on your Mac (5 minutes)
@@ -191,7 +193,9 @@ just describe what you see and ask what it means.
 
 **Music.** Put songs (mp3, m4a, wav, flac) in the "Buddy Music" folder in your home folder; each folder inside it is a playlist, played in file-name order ("01 - Artist - Title.mp3"). Say "play some lofi", "play my gym playlist", "shuffle my gym playlist", "turn shuffle off", "skip", "go back 3 songs", "skip two minutes", "rewind 30 seconds", "start it again", "loop this", "loop the playlist", "stop looping", "what playlists have I got", "previous song", "play the song Afterglow", "what's this song", "stop". "Download some free jazz" fetches free, legal tracks from the Internet Archive. There's no Spotify. Talk to Buddy over it and it dips to a fifth, then fades back; after "thanks" it says you're welcome and goes quiet. If your radio switches itself off when it's quiet, the desk unit plays a tone too high to hear every 10 quiet minutes (`radio_keep_awake_minutes`, 0 to stop it). "Add this to my favourites" then "play my favourites"; the Jazz and Piano folders start on a different song each time; "play white noise" loops for three hours and fades out.
 
-**Volume** goes 0-30. Turn Buddy up and the radio down: the radio's own hiss drops with it. Over 20 Buddy asks "are you sure?" first.
+**Volume** goes 0-10, for everything Buddy plays, music included.
+
+**Texting is switched off**: Buddy doesn't offer it, send it or announce texts (the `texting_on` setting).
 
 **Alarms without the laptop.** The desk unit stores the next 8 days of alarms, so they still ring if the laptop is asleep or off.
 

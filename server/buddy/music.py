@@ -279,10 +279,17 @@ class Decoder:
 
     def __init__(self, path: str, rate: int, start_s: float = 0.0):
         import av
-        self.file = av.open(path)
+        web = path.startswith(("http://", "https://"))
+        # a web address may only lead to more of the web, never to a file on this Mac
+        self.file = av.open(path, options={"protocol_whitelist": "http,https,tcp,tls,crypto"} if web else {},
+                            timeout=15 if web else None)
         self.stream = self.file.streams.audio[0]
         if start_s > 0.5:
-            self.file.seek(int(start_s * 1_000_000))  # in millionths of a second
+            try:
+                self.file.seek(int(start_s * 1_000_000))  # in millionths of a second
+            except av.error.FFmpegError:
+                if not web:  # a live stream can't be wound on: carry on from now
+                    raise
         self.frames = self.file.decode(self.stream)
         g = self.graph = av.filter.Graph()
         g.link_nodes(g.add_abuffer(template=self.stream), g.add("loudnorm", "I=-16:TP=-1.5:LRA=11"),
@@ -431,6 +438,15 @@ class MusicPlayer:
             return f"Shuffling {name}." if shuffle else f"Playing {name}."
         self._set(tracks)
         return f"Playing {name}."
+
+    async def play_url(self, url: str, title: str) -> str:
+        """A sound that's on the web (sci-fi mode), through Buddy's own speaker."""
+        if not url.startswith(("http://", "https://")):
+            return "error: that isn't a web address"
+        if not any(x.role == "device" for x in self.hub.sessions.values()):
+            return "error: the speaker is switched off"
+        self._set([Track(url, title)])
+        return f"Playing {title} on Buddy's speaker."
 
     async def shuffle(self, on: bool = True) -> str:
         """Mix up (or put back in order) what's still to come. The song that's on carries on."""

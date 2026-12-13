@@ -29,12 +29,12 @@ class SciFiSkill:
                 "wishes": {"type": "string", "description": "anything they said they want in it"}},
                 "required": ["day"]}}},
         {"type": "function", "function": {
-            "name": "mac", "description": "Do something on their Mac, only when they ask: open an app or a website, "
+            "name": "mac", "description": "Do something on their Mac, only when they ask: open a website (not apps), "
             "set the Mac's own volume (not yours), mute, turn the screen off, or check its battery or free space.",
             "parameters": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["open_app", "open_website", "volume", "mute", "unmute",
+                "action": {"type": "string", "enum": ["open_website", "volume", "mute", "unmute",
                                                       "sleep_screen", "battery", "storage"]},
-                "name": {"type": "string", "description": "the app's name or the website's address"},
+                "name": {"type": "string", "description": "the website's address"},
                 "level": {"type": "integer", "description": "0-100"}},
                 "required": ["action"]}}},
     ]
@@ -52,6 +52,8 @@ class SciFiSkill:
         self.settings.update({"sci_fi": on})
         if not on and self._jobs:
             self._jobs.stop()
+        if not on and self.online:
+            self.online.hush()
         return Reply(f"Sci-fi mode {'on' if on else 'off'}.", intent="scifi")
 
     async def tool_in_background(self, a: dict, conv, ctx: dict) -> tuple[str, str, list]:

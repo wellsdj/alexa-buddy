@@ -1,5 +1,6 @@
 """Sci-fi mode, and how music behaves once it's been asked for."""
 import asyncio
+import pytest
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -49,12 +50,12 @@ def test_mac_things_are_checked_and_never_run_through_a_shell():
     def do(*a):
         return asyncio.run(mac.do(*a, runner=fake))
 
-    assert do("open_app", "Safari") == "Opening Safari." and ran[-1] == ["/usr/bin/open", "-a", "Safari"]
+    assert do("open_app", "Safari") == "I can't do that on the Mac yet." and not ran  # websites, not apps
     assert do("volume", "", 250) == "Mac volume 100."
     assert do("battery") == "The Mac's on 62 percent, discharging."
     assert do("open_website", "bbc.co.uk") == "It's up on your Mac." and ran[-1][-1] == "https://bbc.co.uk"
     before = len(ran)
-    for bad in (("open_app", "-n"), ("open_app", "x; rm -rf ~"), ("open_website", "file:///etc/passwd"),
+    for bad in (("open_website", "file:///etc/passwd"),
                 ("shut_down",)):
         do(*bad)
     assert len(ran) == before
@@ -197,3 +198,122 @@ def test_talking_over_it_works_in_sci_fi_mode_only_for_a_voice_it_knows(settings
     me.barge_buf.clear()
     Session._barge_listen(me, block, [0.9])
     assert not me.barge_buf
+
+
+def test_texting_is_off_and_buddy_is_not_told_it_could(settings, apis, claude):
+    from buddy.config import DEFAULTS
+    from buddy.contacts import ContactBook
+    assert DEFAULTS["texting_on"] is False
+    settings.update({"texting_on": False})
+    brain = make_brain(settings, apis, claude)
+    brain.contacts = ContactBook(settings.data_dir / "contacts.json")
+    brain.contacts.upsert({"name": "Sam", "phone": "07700900123", "email": "sam@example.com"})
+    say(brain, "text Sam hello there")  # no quick way in either
+    body = claude.requests[-1]
+    tool = next(t for t in body["tools"] if t["name"] == "contact_someone")
+    assert tool["input_schema"]["properties"]["how"]["enum"] == ["email", "call"]
+    told = json.dumps(body["system"]) + tool["description"]
+    assert "email or call" in told and "text or call" not in told and "text or phone" not in told
+    said, _, _ = asyncio.run(brain._contact({"how": "text", "who": "Sam", "message": "hi"}, Conversation()))
+    assert said.startswith("error: you can't send that")
+
+
+@pytest.mark.parametrize("said", ["turn the music off", "switch the song off", "can you stop the music for me",
+                                  "I'm fine thanks. Turn the music off.", "actually pause the music", "stop playing"])
+def test_any_way_of_saying_stop_the_music_is_done_at_once(said):
+    from datetime import datetime
+    from buddy import intents
+    said = intents.strip_wake(said)
+    found = intents.match(said, datetime.now())
+    assert found.name == "music" and found.args == {"action": "pause"} and intents.instant("music", said)
+
+
+@pytest.mark.parametrize("said", ["don't stop the music", "stop the music in ten minutes", "why did you stop the music",
+                                  "play music and turn off the lights"])
+def test_and_these_are_not_that(said):
+    from buddy import intents
+    assert not intents.stops_music(said)
+
+
+class Frame:
+    def __init__(self, page):
+        self.page = page
+
+    async def evaluate(self, script):
+        from buddy import webaudio
+        self.page.ran.append(script)
+        if script == webaudio.FIND_JS:
+            return {"playing": bool(self.page.playing), "src": self.page.playing, "list": self.page.links}
+        return None
+
+
+class Page:
+    def __init__(self, playing="", links=()):
+        self.playing, self.links, self.ran, self.frames = playing, list(links), [], [Frame(self)]
+
+    def is_closed(self):
+        return False
+
+
+def heard(page, music):
+    from buddy import webaudio
+    return asyncio.run(webaudio.play(SimpleNamespace(page=page), music, title="the episode", wait_s=0))
+
+
+def test_a_web_pages_sound_goes_to_buddys_speaker_or_stays_in_the_browser(settings):
+    from buddy import webaudio
+    asked = []
+
+    async def play_url(url, title):
+        asked.append(url)
+        return f"Playing {title} on Buddy's speaker."
+
+    music = SimpleNamespace(play_url=play_url)
+    said, in_page = heard(Page(links=["https://x.test/about", "https://x.test/ep1.mp3?t=1"]), music)
+    assert asked == ["https://x.test/ep1.mp3?t=1"] and not in_page and "Buddy's speaker" in said
+    inside = Page(playing="blob:https://video.test/abc", links=["https://x.test/other.mp3"])
+    said, in_page = heard(inside, music)
+    assert in_page and "Mac" in said and len(asked) == 1  # not some other file off the page
+    said, in_page = heard(Page(links=["file:///etc/passwd.mp3"]), music)
+    assert not in_page and said.startswith("That didn't work") and len(asked) == 1
+    asyncio.run(webaudio.pause(inside))
+    assert inside.ran[-1] == webaudio.PAUSE_JS
+
+
+def test_stopping_the_music_stops_a_web_page_too(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    hushed = []
+    brain.music = player(settings, Board())
+    brain.online = SimpleNamespace(hush=lambda: hushed.append(True), busy=False, waiting=None)
+    say(brain, "turn the music off")
+    assert hushed
+
+
+def test_a_sound_on_the_web_is_decoded_but_can_never_reach_a_file(settings, tmp_path):
+    import functools
+    import http.server
+    import threading
+
+    from buddy.music import Decoder
+    tone(tmp_path / "a.wav", 2)
+    (tmp_path / "sly.m3u8").write_text(f"#EXTM3U\n#EXTINF:2,\nfile://{tmp_path}/a.wav\n#EXT-X-ENDLIST\n")
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(tmp_path)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        d = Decoder(f"{base}/a.wav", 16000)
+        assert d.read()
+        d.close()
+        with pytest.raises(Exception):
+            Decoder(f"{base}/sly.m3u8", 16000).read()
+        p = player(settings, Board())
+        assert "Buddy's speaker" in asyncio.run(p.play_url(f"{base}/a.wav", "the news"))
+        assert p.now.spoken() == "the news" and p.active
+        assert asyncio.run(p.play_url("file:///etc/hosts", "no")).startswith("error:")
+    finally:
+        server.shutdown()

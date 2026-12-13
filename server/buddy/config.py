@@ -87,6 +87,7 @@ DEFAULTS: dict[str, Any] = {
     # Buddy is listening). Hours on the 24-hour clock: from 18 (6pm) until 6 the next morning. Same number = never.
     "evening_quiet_from": 18,
     "evening_quiet_until": 6,
+    "texting_on": False,  # off: Buddy neither sends nor announces texts, and isn't told it could
     "sci_fi": False,  # sci-fi mode: talk over it, background jobs, speaking up, day plans, the Mac
     "barge_in": False,  # just talking over Buddy stops it (off: its own voice could do it too; "hey buddy" always works)  # everyday answers: no thinking first, short cached instructions, 1-2 sentences  # connect to Claude and the voice as soon as "hey buddy" is heard  # sound collected before Buddy starts playing a streamed answer  # one line per spoken turn with how long each stage took (data/timings.jsonl)
     "voice_id_on": True,  # notice who is speaking (needs a saved voice on the "Your voice" tab)
@@ -97,7 +98,7 @@ DEFAULTS: dict[str, Any] = {
     "max_listen_s": 15,
     "snooze_minutes": 9,
     "morning_briefing": True,
-    "volume": 6,  # 0-30. 1-10 is done on the board; above that this Mac makes the sound louder (loudness.py)
+    "volume": 6,  # 0-10, for everything Buddy plays
     "radio_keep_awake_minutes": 10,  # quiet this long: the desk unit plays a tone too high to hear; 0 = never
     "device_mic_shift": 14,  # desk unit mic loudness: lower = louder (each step doubles it)
     "device_token": "",

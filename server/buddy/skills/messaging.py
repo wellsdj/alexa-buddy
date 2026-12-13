@@ -1,6 +1,7 @@
 """Texting, emailing and phoning their contacts."""
 from __future__ import annotations
 
+import copy
 import re
 
 from .base import NO, Reply, YES
@@ -17,6 +18,15 @@ TEXT_REQUEST = re.compile(r"^(?:(?:um+|uh+|er+|okay|ok|so|now|right|and|thanks?|
                           r"text|message)\s+(.+)$", re.I)
 
 TEXT_JOIN = re.compile(r"^(?:saying|to say|that says|that|and say|say|:|,)\s+", re.I)
+
+
+def without_texting(tool: dict) -> dict:
+    """contact_someone with no mention of texts (the texting_on setting is off)."""
+    tool = copy.deepcopy(tool)
+    f = tool["function"]
+    f["description"] = f["description"].replace("Email, text or phone", "Email or phone")
+    f["parameters"]["properties"]["how"]["enum"] = ["email", "call"]
+    return tool
 
 
 class MessagingSkill:
@@ -39,6 +49,8 @@ class MessagingSkill:
         """Find who they mean and get it ready; it's only sent after they say yes (_send_pending)."""
         from ..contacts import find
         how, who = a.get("how", "text"), str(a.get("who", "")).strip()
+        if how == "text" and not self.settings["texting_on"]:
+            return "error: you can't send that. You can email them or phone them.", "", []
         book = getattr(self, "contacts", None)
         if book is None or not book.list():
             return ("error: no contacts saved yet. Tell them to add people in Buddy's settings, Contacts tab "
@@ -84,7 +96,7 @@ class MessagingSkill:
         it?" itself and then the read-back asked again)."""
         m = TEXT_REQUEST.match(text.strip())
         book = getattr(self, "contacts", None)
-        if not m or book is None:
+        if not m or book is None or not self.settings["texting_on"]:
             return None
         words = m.group(1).split()
         for n in range(min(4, len(words) - 1), 0, -1):

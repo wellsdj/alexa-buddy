@@ -10,9 +10,9 @@ from .base import Reply
 class DeviceSkill:
     TOOLS = [
         {"type": "function", "function": {
-            "name": "set_volume", "description": "Speaker volume 0-30, absolute or relative (normal is 5-15; over 20 is very loud and Buddy "
-                                                 "asks them first).",
-            "parameters": {"type": "object", "properties": {
+            "name": "set_volume", "description": "Volume 0-10 for everything, music included, absolute or "
+            "relative. Use it whenever they say something is too loud or too quiet: saying so without calling this "
+            "changes nothing.", "parameters": {"type": "object", "properties": {
                 "level": {"type": "integer"}, "change": {"type": "integer"}}}}},
         {"type": "function", "function": {
             "name": "switch_voice", "description": "Change the voice you speak with, among the user's saved voices. "
@@ -41,13 +41,9 @@ class DeviceSkill:
                 "required": ["action"]}}},
     ]
 
-    def _set_volume(self, level: int, conv: Conversation, sure: bool = False) -> tuple[str, list[dict]]:
-        """(what to say, what to do). Going up into the danger zone isn't done until they say yes."""
+    def _set_volume(self, level: int, conv: Conversation) -> tuple[str, list[dict]]:
+        """(what to say, what to do)."""
         level = loudness.clamp(level)
-        if loudness.dangerous(level, self.volume) and not sure:
-            conv.pending = {"intent": "loud", "level": level}
-            return (f"{level} is in the danger zone, it'll be really loud unless your radio's turned down. "
-                    "Are you sure?"), []
         self.volume = level
         self.settings.update({"volume": level})
         return f"Volume {level}." if level else "", [{"type": "volume", "level": level}]

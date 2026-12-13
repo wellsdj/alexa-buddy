@@ -1,4 +1,4 @@
-"""A few safe things Buddy can do on the Mac it runs on (sci-fi mode). Nothing here deletes, quits, types,
+"""A few safe things Buddy can do on the Mac it runs on (sci-fi mode). Websites, not apps. Nothing here deletes, types,
 or needs a permission prompt; commands are run without a shell."""
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import re
 import shutil
 import sys
 
-APP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+&'()-]{0,59}")
 URL = re.compile(r"https?://[^\s\"'<>]{3,300}")
 
 
@@ -28,11 +27,6 @@ async def do(action: str, name: str = "", level: int | None = None, runner=None)
         return "I can only do that when I'm running on a Mac."
     runner = runner or run
     name = name.strip()
-    if action == "open_app":
-        if not APP_NAME.fullmatch(name):
-            return "That doesn't look like the name of an app."
-        code, _ = await runner(["/usr/bin/open", "-a", name])
-        return f"Opening {name}." if code == 0 else f"I couldn't find an app called {name}."
     if action == "open_website":
         url = name if "://" in name else f"https://{name}"
         if not URL.fullmatch(url) or "." not in url:

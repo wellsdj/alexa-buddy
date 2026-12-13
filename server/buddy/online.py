@@ -36,6 +36,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import webaudio
+
 log = logging.getLogger("buddy.online")
 
 MAX_STEPS = 150
@@ -149,6 +151,7 @@ class Job:
         """The job in a few words, for saying out loud."""
         line = (self.task or "").strip().split("\n")[0]
         return line if len(line) <= 70 else line[:67].rsplit(" ", 1)[0] + "..."
+    keep_open: bool = False  # its page is still playing something
 
 
 class Hands:
@@ -313,7 +316,7 @@ class Browser(Hands):
             # Your real Google Chrome (not a bare test browser), with Buddy's own profile: sign in to your
             # Google account in it once and every site Buddy opens is signed in as you from then on.
             # Without the "being controlled" flags, Google lets you sign in.
-            opts = dict(headless=not self.visible, viewport=dict(VIEW),
+            opts = dict(headless=not self.visible, viewport=dict(VIEW), args=["--autoplay-policy=no-user-gesture-required"],
                         # On the Mac, drop --no-sandbox (it only puts up a warning bar); Linux needs it.
                         ignore_default_args=["--enable-automation"] + (["--no-sandbox"] if sys.platform == "darwin" else []))
             exe = os.environ.get("BUDDY_CHROMIUM")
@@ -524,6 +527,8 @@ class OnlineAgent:
             self.browsers = {"school": Browser(Path(settings.data_dir) / "browser", visible=visible),
                              "home": Browser(Path(settings.data_dir) / "browser-home", visible=visible)}
         self.browser = self.browsers["home"]
+        self.music = None  # the MusicPlayer: where a web page's sound goes (the hub sets it)
+        self.sounding: list = []  # pages playing something themselves
         self.job: Job | None = None  # the newest job
         self.jobs: list[Job] = []  # running now, each in its own tab
         self.queue: list[Job] = []  # lined up: they start as tabs come free
@@ -676,6 +681,12 @@ class OnlineAgent:
             return "Nothing done online yet."
         return self._status_of(j)
 
+    def hush(self) -> None:
+        """Stop any web page that's playing."""
+        pages, self.sounding = self.sounding, []
+        for page in pages:
+            asyncio.get_running_loop().create_task(webaudio.pause(page))
+
     async def _speak(self, text: str, listen: bool = False) -> None:
         if self.job is not None and self.job.quiet:
             return
@@ -768,6 +779,8 @@ class OnlineAgent:
     async def _shut(self, job: Job, always: bool = False) -> None:
         """Close an extra tab when its job ends; the browser's first tab stays (so you can see where it got to)
         unless always, and never while another job is still using that browser."""
+        if job.keep_open and job.status == "done":
+            return  # it's still making the sound they asked for
         try:
             if isinstance(job.tab, Tab):
                 await job.tab.close()
@@ -790,6 +803,8 @@ class OnlineAgent:
         book = SCHOOL_SYSTEM if job.kind.startswith("school") else SYSTEM
         system = book.format(today=today or time.strftime("%A %d %B %Y"), home=home or "unknown",
                              who=job.who or "the user", accounts=known)
+        if self.settings.get("sci_fi"):
+            system += webaudio.RULE
         start = f"The job: {job.task}"
         if job.kind == "tennis" and job.tennis is not None:
             note = await self._tennis(job)
@@ -811,7 +826,9 @@ class OnlineAgent:
         for _ in range(MAX_STEPS):
             if job.status == "stopped":
                 return
-            res = await self.llm.chat(messages, tier=tier, tools=TOOLS, max_tokens=1200)
+            sci_fi = self.settings.get("sci_fi")
+            res = await self.llm.chat(messages, tier=tier, tools=TOOLS + [webaudio.TOOL] if sci_fi else TOOLS,
+                                      max_tokens=1200)
             if not res.tool_calls:
                 messages.append({"role": "assistant", "content": res.content or "..."})
                 messages.append({"role": "user", "content": "Use the tools: carry on with the job, or call finish."})
@@ -1083,6 +1100,12 @@ class OnlineAgent:
     async def _tool_inner(self, job: Job, name: str, a: dict) -> str:
         b = job.tab
         try:
+            if name == "play_audio" and self.settings.get("sci_fi"):
+                said, in_page = await webaudio.play(b, self.music, a.get("n"), str(a.get("title") or ""))
+                if in_page:
+                    job.keep_open = True
+                    self.sounding.append(b.page)
+                return said
             if name == "see":
                 job.photo = await b.photo()
                 job.steps.append("took a photo of the page")

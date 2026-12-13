@@ -9,7 +9,7 @@ from typing import Any
 
 # name: (kind, range or choices, what it means in plain words)
 SETTABLE: dict[str, tuple[str, Any, str]] = {
-    "volume": ("int", (0, 30), "speaker volume (over 20 is the danger zone: they must say yes first)"),
+    "volume": ("int", (0, 10), "speaker volume, music included"),
     "voice_speed": ("float", (0.7, 1.2), "how fast you talk (1.0 is normal)"),
     "end_of_speech_ms": ("int", (300, 2000), "how long a pause means they've finished talking, in ms (longer: "
                                              "fewer cut-offs but slower answers)"),
