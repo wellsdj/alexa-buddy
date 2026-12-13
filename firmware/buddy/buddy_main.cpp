@@ -31,7 +31,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.12"
+#define FW_VERSION "1.8.13"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -59,6 +59,9 @@ static volatile bool flushSpeaker = false;
 static volatile uint32_t lastStreamMs = 0;  // when sound last arrived from the server (an alarm sound, say)
 static volatile uint32_t spkRate = SAMPLE_RATE;   // speaker rate now: 16 kHz speech, 32 kHz music
 static volatile uint32_t wantRate = SAMPLE_RATE;  // rate the next stream needs
+static uint32_t spkKb = 0;                        // room for sound waiting to be played (the Mac sends ahead by it)
+static volatile uint32_t keepAwakeMin = 10;       // a near-silent-to-people tone after this long quiet; 0 = off
+static uint32_t micWaits = 0;                     // times the network was too busy for microphone sound
 static volatile bool playbackDone = false;
 static volatile uint8_t volumeLevel = 6;
 static volatile int micShift = MIC_SHIFT_DEFAULT;
@@ -319,6 +322,8 @@ static void addHealth(JsonDocument &doc) {
   doc["largest"] = ESP.getMaxAllocHeap();
   doc["psram"] = psramFound();
   doc["psram_free"] = ESP.getFreePsram();
+  doc["spk_kb"] = spkKb;
+  doc["mic_waits"] = micWaits;
   doc["mem_fallbacks"] = memFallbacks;
   const char *who = "";
   doc["stack_min"] = stackLeast(&who);
@@ -473,10 +478,48 @@ static int renderTone(int16_t *out, int maxSamples, float &gainOut) {
   return count;
 }
 
+// The radio Buddy plays through switches itself off after a long silence. After keepAwakeMin quiet minutes this
+// plays 1.5 s at 19.5 kHz: above what people hear, at a low level, so the radio sees a signal. It needs a 48 kHz
+// speaker clock (at 16 kHz nothing above 8 kHz can be made). Gives way at once to real sound or an alarm.
+#define KEEP_AWAKE_HZ 19500
+#define KEEP_AWAKE_LEVEL 2600  // of 32767, the same at any volume
+static void keepRadioAwake(int16_t *mono, int16_t *stereo) {
+  const uint32_t rate = 48000, total = rate * 3 / 2, fade = rate / 10;
+  i2s_channel_disable(txChan);
+  i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(rate);
+  i2s_channel_reconfig_std_clock(txChan, &clk);
+  i2s_channel_enable(txChan);
+  float phase = 0;
+  size_t written;
+  for (uint32_t done = 0; done < total; done += 256) {
+    if (toneLen || ringMode != RING_NONE || flushSpeaker || !xStreamBufferIsEmpty(spkStream)) break;
+    for (int i = 0; i < 256; i++) {
+      uint32_t at = done + i;
+      float edge = min(1.0f, min((float)at, (float)(total - min(at, total))) / fade);
+      mono[i] = (int16_t)(sinf(phase) * KEEP_AWAKE_LEVEL * edge);
+      phase += 2 * PI * KEEP_AWAKE_HZ / rate;
+      if (phase > 2 * PI) phase -= 2 * PI;
+      stereo[2 * i] = stereo[2 * i + 1] = mono[i];
+    }
+    i2s_channel_write(txChan, stereo, 256 * 4, &written, portMAX_DELAY);
+    esp_task_wdt_reset();
+    beatPlay = millis();
+  }
+  memset(stereo, 0, 256 * 4);
+  for (int i = 0; i < 12; i++) i2s_channel_write(txChan, stereo, 256 * 4, &written, portMAX_DELAY);  // let it finish
+  i2s_channel_disable(txChan);
+  i2s_std_clk_config_t back = I2S_STD_CLK_DEFAULT_CONFIG(spkRate);
+  i2s_channel_reconfig_std_clock(txChan, &back);
+  i2s_channel_enable(txChan);
+  aec.restart();
+}
+
 static void playTask(void *) {
   static int16_t mono[256];
   static int16_t stereo[512];
   bool playing = false;
+  bool starved = false;       // ran out mid-stream: collect a bit before carrying on, rather than stuttering
+  uint32_t soundAt = millis();  // when the speaker last made a sound
   esp_task_wdt_add(nullptr);  // stuck for 5 s: the watchdog restarts the board
   for (;;) {
     esp_task_wdt_reset();
@@ -494,6 +537,12 @@ static void playTask(void *) {
       xStreamBufferReset(spkStream);
       flushSpeaker = false;
       playing = false;
+      starved = false;
+    }
+    if (keepAwakeMin && !playing && !toneLen && ringMode == RING_NONE && xStreamBufferIsEmpty(spkStream) &&
+        millis() - soundAt > keepAwakeMin * 60000UL) {
+      keepRadioAwake(mono, stereo);
+      soundAt = millis();
     }
     // While your own alarm sound is arriving from the server, it replaces the beeps.
     if (ringMode != RING_NONE && toneLen == 0 && millis() - lastStreamMs > 2500) {
@@ -506,7 +555,11 @@ static void playTask(void *) {
     int n = renderTone(mono, 256, gain);
     bool tone = n > 0;
     if (!tone) {
-      n = xStreamBufferReceive(spkStream, mono, sizeof(mono), pdMS_TO_TICKS(aecOn ? 4 : 20)) / 2;
+      // After running dry, wait for a quarter of a second of sound (or the end, or a short while).
+      bool hold = starved && !streamEnded && millis() - lastStreamMs < 600 &&
+                  xStreamBufferBytesAvailable(spkStream) < spkRate / 2;
+      if (hold) vTaskDelay(pdMS_TO_TICKS(aecOn ? 4 : 10));
+      n = hold ? 0 : xStreamBufferReceive(spkStream, mono, sizeof(mono), pdMS_TO_TICKS(aecOn ? 4 : 20)) / 2;
       gain = speechGain();
       if (ringMode != RING_NONE) {  // an alarm sound: at least half volume, getting louder like the beeps
         float ramp = min(1.0f, 0.3f + (millis() - ringStartMs) / 30000.0f * 0.7f);
@@ -518,6 +571,7 @@ static void playTask(void *) {
           streamEnded = false;
           playbackDone = true;
         }
+        if (playing && !streamEnded && xStreamBufferIsEmpty(spkStream)) starved = true;
         speakLevel *= 0.8f;
         if (!aecOn || spkRate != SAMPLE_RATE) continue;
         // Echo cancelling needs an unbroken timeline of what the speaker played, so keep it fed
@@ -527,6 +581,7 @@ static void playTask(void *) {
         gain = 1.0f;
       } else {
         playing = true;
+        starved = false;
         replySamples += n;
       }
     }
@@ -538,6 +593,7 @@ static void playTask(void *) {
       peak = max(peak, abs((int)s));
     }
     if (!tone && playing && peak > replyPeak) replyPeak = peak;
+    if (peak > 200) soundAt = millis();
     speakLevel = speakLevel * 0.7f + (peak / 32768.0f) * 0.3f;
     if (aecOn && spkRate == SAMPLE_RATE) {
       static int16_t played[256];
@@ -894,6 +950,7 @@ static void handleJson(uint8_t *payload, size_t len) {
     logOut.println("[time] set from server");
   }
   if (!strcmp(type, "hello_ack")) {
+    keepAwakeMin = doc["keep_awake"] | 10;
     if (doc["volume"].is<int>()) volumeLevel = constrain(doc["volume"].as<int>(), 0, 10);
     if (doc["mic_shift"].is<int>()) micShift = constrain(doc["mic_shift"].as<int>(), 8, 18);
     if (doc["heartbeat"].is<bool>()) setHeartbeat(doc["heartbeat"].as<bool>());
@@ -934,8 +991,11 @@ static void handleJson(uint8_t *payload, size_t len) {
       }
     }
   } else if (!strcmp(type, "stop_audio")) {
-    acceptSeq = -1;
-    flushSpeaker = true;
+    int which = doc["seq"] | -1;
+    if (which < 0 || acceptSeq < 0 || which == acceptSeq) {  // never drop a newer stream than the one meant
+      acceptSeq = -1;
+      flushSpeaker = true;
+    }
   } else if (!strcmp(type, "volume")) {
     volumeLevel = constrain(doc["level"] | 6, 0, 10);
     prefs.putUChar("volume", volumeLevel);
@@ -1803,6 +1863,23 @@ static void maintainConnection() {
   if (search || ((noTarget || stale) && millis() - lastConnectAttempt > (noTarget ? 10000 : 30000))) startWebSocket();
 }
 
+// Would sending now go straight out? On a weak link a send can otherwise hold up loop() for seconds, and with it
+// the sound coming in (the speaker then stutters). The library doesn't hand out its socket, so look for it.
+static bool linkReady() {
+  for (int fd = LWIP_SOCKET_OFFSET; fd < LWIP_SOCKET_OFFSET + CONFIG_LWIP_MAX_SOCKETS; fd++) {
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof(peer);
+    if (getpeername(fd, (struct sockaddr *)&peer, &len) != 0) continue;
+    if (ntohs(((struct sockaddr_in *)&peer)->sin_port) != resolvedPort) continue;
+    fd_set out;
+    FD_ZERO(&out);
+    FD_SET(fd, &out);
+    struct timeval now = {0, 0};
+    if (select(fd + 1, nullptr, &out, nullptr, &now) != 1) return false;
+  }
+  return true;
+}
+
 static void pumpMic() {
   static uint8_t buf[SEND_BYTES];
   static bool wasRecording = false;
@@ -1814,6 +1891,10 @@ static void pumpMic() {
     sendJson(doc);
   }
   while (xStreamBufferBytesAvailable(micStream) >= SEND_BYTES) {
+    if (wsConnected && !linkReady()) {  // leave it waiting (0.5 s of room) and get on with playing
+      micWaits++;
+      break;
+    }
     xStreamBufferReceive(micStream, buf, SEND_BYTES, 0);
     if (wsConnected && !micMuted && !recording) ws.sendBIN(buf, SEND_BYTES);
   }
@@ -1924,6 +2005,7 @@ void setup() {
   taskLoop = xTaskGetCurrentTaskHandle();
   micStream = memStream("mic", MEM_MIC, MEM_MIC_FALLBACK, SEND_BYTES);
   spkStream = memStream("speaker", MEM_SPEAKER, MEM_SPEAKER_FALLBACK, 1);
+  if (spkStream) spkKb = xStreamBufferSpacesAvailable(spkStream) / 1024;
   {
     auto *played = (int16_t *)memBigOr("echo: what was played", MEM_AEC_REF, MEM_AEC_REF_FALLBACK);
     auto *heard = (int16_t *)memBigOr("echo: what was heard", MEM_AEC_HIST, MEM_AEC_HIST_FALLBACK);

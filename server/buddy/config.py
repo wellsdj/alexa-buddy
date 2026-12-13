@@ -97,6 +97,7 @@ DEFAULTS: dict[str, Any] = {
     "snooze_minutes": 9,
     "morning_briefing": True,
     "volume": 6,  # 0-30. 1-10 is done on the board; above that this Mac makes the sound louder (loudness.py)
+    "radio_keep_awake_minutes": 10,  # quiet this long: the desk unit plays a tone too high to hear; 0 = never
     "device_mic_shift": 14,  # desk unit mic loudness: lower = louder (each step doubles it)
     "device_token": "",
 }

@@ -326,6 +326,7 @@ class MusicPlayer:
     """Plays a queue of tracks on the desk unit(s)."""
 
     def __init__(self, settings: Settings, hub):
+        self._ran_out = False  # the queue finished by itself
         self.settings = settings
         self.hub = hub
         self.library = Library(settings)
@@ -479,7 +480,7 @@ class MusicPlayer:
         if self.now is None and self.loop == "all":
             self.at = 0
         if self.now is None:
-            self.paused = True
+            self.paused, self._ran_out = True, True  # let the end of the last song play out
 
     def skip(self, back: bool = False, count: int = 1) -> str:
         if self.now is None:
@@ -561,9 +562,10 @@ class MusicPlayer:
                         if dec:
                             dec.close()
                             dec = None
-                    await self._end(stream)
+                    await self._end(stream, drop=not self._ran_out)
                     stream, self._stream, self.playing = None, None, False
-                if stream and _level(targets or stream["to"]) != self._want and targets:
+                if stream and targets and (_level(targets) != self._want or
+                                          (_deep(targets) and stream["volume"] != self.settings["music_volume"])):
                     # Quieter (or louder) now, not in a second: start the sound again from what was really heard.
                     self.pos = self.heard()
                     if dec:
@@ -610,7 +612,9 @@ class MusicPlayer:
             seqs[s.id] = s.seq
             await s.send_json({"type": "audio_start", "seq": s.seq, "rate": rate, "text": "", "music": True})
         self.rate, self._want = rate, _level(sessions)
-        return {"to": sessions, "seq": seqs, "from": time.monotonic(), "sent": 0, "rate": rate}
+        self._ran_out = False
+        return {"to": sessions, "seq": seqs, "from": time.monotonic(), "sent": 0, "rate": rate,
+                "volume": self.settings["music_volume"]}
 
     async def _send(self, stream: dict, pcm: bytes) -> None:
         volume = int(self.settings["music_volume"])
@@ -621,8 +625,10 @@ class MusicPlayer:
             ahead = stream["sent"] / per_s - played
             if ahead < 0:  # fell behind (a new file opening): the board had a gap, so count from now
                 stream["from"] += -ahead
-            elif ahead > AHEAD_S:
-                await asyncio.sleep(ahead - AHEAD_S)
+            # a board with a big reservoir is kept further ahead (built up gradually, not in one burst)
+            most = min(DEEP_LEAD_S, 1.0 + played) if _deep(stream["to"]) else AHEAD_S
+            if ahead > most:
+                await asyncio.sleep(ahead - most)
             if self._jump or self.paused or not all(_free(s, True) for s in stream["to"]):
                 return
             part = pcm[i:i + CHUNK]
@@ -637,8 +643,10 @@ class MusicPlayer:
             self.pos += len(part) / per_s
             self.playing = True
 
-    async def _end(self, stream: dict) -> None:
+    async def _end(self, stream: dict, drop: bool = False) -> None:
         for s in stream["to"]:
+            if drop and deep_buffer(s):  # seconds are waiting on the board: pause means now
+                await s.send_json({"type": "stop_audio", "seq": stream["seq"][s.id]})
             await s.send_json({"type": "audio_end", "seq": stream["seq"][s.id], "bytes": stream["sent"]})
 
 
@@ -647,6 +655,18 @@ def _free(s, playing: bool = False) -> bool:
     carries on (quieter) while they talk and Buddy thinks; it stops only for Buddy's own voice and alarms."""
     states = ("idle", "listening", "thinking") if playing else ("idle",)
     return (s.state in states or getattr(s, "quietly", False)) and not s.ringing
+
+
+DEEP_LEAD_S = 4.0  # how far ahead of a desk unit with a big speaker reservoir we try to be
+
+
+def deep_buffer(session) -> bool:
+    """The desk unit says how much sound it can hold (1.8.13 on: 512 KB; older: 96 KB and says nothing)."""
+    return int(session.info.get("spk_kb") or 0) >= 256
+
+
+def _deep(sessions) -> bool:
+    return all(deep_buffer(s) for s in sessions)
 
 
 def _level(sessions) -> float:

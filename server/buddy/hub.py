@@ -962,6 +962,7 @@ class Hub:
         await s.send_json({"type": "hello_ack", "server_time": int(time.time()), "volume": self.brain.volume,
                            "name": self.settings["assistant_name"], "session": s.id,
                            "mic_shift": int(self.settings["device_mic_shift"]),
+                           "keep_awake": int(self.settings["radio_keep_awake_minutes"]),
                            "strip_leds": int(self.settings["strip_leds"]),
                            "strip_brightness": int(self.settings["strip_brightness"]),
                            "heartbeat": bool(self.settings.get("heartbeat_light", True))})

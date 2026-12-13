@@ -459,3 +459,43 @@ def test_every_folder_is_a_playlist_buddy_knows_by_name(settings, apis, claude):
         _, dynamic = await brain.system_parts()
         assert "Their music playlists (the folders): Afterglow, Epic, Loop." in dynamic
     asyncio.run(go())
+
+
+class BigBoard(Board):
+    def __init__(self):
+        super().__init__()
+        self.info = {"fw": "1.8.13", "spk_kb": 512}
+
+
+def test_a_board_with_a_big_reservoir_is_kept_well_ahead_and_pause_is_still_instant(settings):
+    async def go():
+        for board, least, most in ((BigBoard(), 2.0, 4.6), (Board(), 0.5, 1.6)):
+            p = player(settings, board)
+            tone(p.library.folder / "long.wav", 30.0)
+            await p.scan()
+            await p.play("long")
+            pump = asyncio.create_task(p._pump())
+            await asyncio.sleep(2.0)
+            ahead = p._stream["sent"] / (p._stream["rate"] * 2) - (time.monotonic() - p._stream["from"])
+            assert least < ahead < most, ahead
+            p.pause()
+            await asyncio.sleep(0.5)
+            stops = [m for m in board.sent if m["type"] == "stop_audio"]
+            assert bool(stops) == bool(board.info.get("spk_kb")), "only the deep one has seconds to throw away"
+            assert p.pos < 3.5, "carries on from what was heard, not from what was sent"
+            pump.cancel()
+    asyncio.run(go())
+
+
+def test_the_end_of_the_last_song_is_not_cut_off(settings):
+    async def go():
+        board = BigBoard()
+        p = player(settings, board)
+        tone(p.library.folder / "short.wav", 0.4)
+        await p.scan()
+        await p.play("short")
+        pump = asyncio.create_task(p._pump())
+        await asyncio.sleep(1.5)
+        assert not p.active and not [m for m in board.sent if m["type"] == "stop_audio"]
+        pump.cancel()
+    asyncio.run(go())

@@ -330,3 +330,15 @@ def test_loop_never_waits_for_the_mac():
     assert "MDNS.queryService" not in SRC and "mdns_query_async_new" in SRC
     body = SRC[SRC.index("void loop()"):]
     assert "pumpSocket();" in body and "  ws.loop();" not in body
+
+
+def test_a_weak_link_never_stalls_the_sound():
+    body = SRC[SRC.index("static void pumpMic() {"):]
+    assert body.index("linkReady()") < body.index("ws.sendBIN"), "microphone sound is only sent when it won't block"
+    assert "select(fd + 1, nullptr, &out, nullptr, &now)" in SRC and "starved" in SRC
+    assert {r["name"]: r for r in _plan()}["SPEAKER"]["bytes"] >= 512 * 1024, "the Mac sends up to 4 s ahead"
+
+
+def test_the_radio_is_kept_awake_above_hearing():
+    assert "#define KEEP_AWAKE_HZ 19500" in SRC and "keepRadioAwake(mono, stereo)" in SRC
+    assert 'keepAwakeMin = doc["keep_awake"] | 10' in SRC

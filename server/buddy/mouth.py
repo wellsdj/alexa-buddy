@@ -15,6 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .music import DEEP_LEAD_S, deep_buffer
 from . import floor, timing
 from .audio import Leveller, peak_db
 from .speech import LiveVoice
@@ -265,9 +266,9 @@ class Mouth:
         answer = after == "idle"  # a real answer (not a "one sec"): remember it, in case they cut in
         sent = 0
         t0 = time.monotonic()
-        # The board holds 1.5 s of sound. Keep it about 0.8 s ahead: enough to ride out Wi-Fi
-        # hiccups, never so much that it overflows and drops pieces mid-word.
-        lead = 0.8
+        # Keep the board about 0.8 s ahead: never so much that it overflows and drops pieces mid-word.
+        # Desk unit software 1.8.13 holds far more, so there it builds up to DEEP_LEAD_S and rides out weak Wi-Fi.
+        deep = self.role == "device" and deep_buffer(self)
         leveller = Leveller()  # same loudness whichever voice spoke
         held = bytearray()  # the first bit of sound, collected before playing starts
         started_at = None  # the clock starts when the first sound is sent, not before the voice arrives
@@ -319,6 +320,8 @@ class Mouth:
                     if sent and gaps is not None:
                         gaps.gaps += 1  # the sound ran out mid-answer: a pause the listener can hear
                     board_end[0] = now
+                # built up at twice playing speed, so a weak link isn't flooded with one big burst
+                lead = min(DEEP_LEAD_S, 0.8 + now - started_at) if deep else 0.8
                 if board_end[0] - now > lead:
                     await asyncio.sleep(board_end[0] - now - lead)
                 await self.send_audio(seq, part)

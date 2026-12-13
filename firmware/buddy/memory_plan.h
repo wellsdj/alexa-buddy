@@ -12,7 +12,7 @@
 #pragma once
 
 #define MEM_PLAN(X)                                                                                               \
-  X(SPEAKER,     BIG,    96 * 1024, 24 * 1024, "speaker reservoir: 3 s of speech from the server")               \
+  X(SPEAKER,     BIG,    512 * 1024, 24 * 1024, "speaker reservoir: 16 s of speech (8 s of music), so weak Wi-Fi is not heard")               \
   X(MIC,         BIG,    16 * 1024, 8 * 1024,  "mic audio waiting to go to the server: 0.5 s")                   \
   X(REC,         BIG,    64 * 1024, 12 * 1024, "lesson audio waiting for the SD card: 2 s of slow card writes")   \
   X(AEC_REF,     BIG,    AEC_REF_LEN * 2, AEC_REF_LEN * 2, "echo canceller: the last 1 s Buddy played")           \

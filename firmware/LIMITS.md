@@ -46,8 +46,10 @@ Things that surprise people from the laptop world:
 
 Two patterns that make PSRAM work for real-time audio:
 - **Reservoir + small window.** Keep the big buffer in PSRAM, and copy what the hot loop needs into a small
-  internal array first. The speaker is a 96 KB PSRAM reservoir that the play task copies 256 samples at a time
+  internal array first. The speaker is a 512 KB PSRAM reservoir (the Mac sends up to 4 s ahead, so weak Wi-Fi isn't heard) that the play task copies 256 samples at a time
   into an internal array before handing it to the hardware.
+- **`loop()` never waits to send.** Microphone sound goes out only when the socket can take it (`linkReady()`):
+  on a weak link a blocking send froze `loop()` for up to 4 s, which also stopped the sound coming in.
 - **Hot working set in internal RAM.** The echo canceller keeps its 1.5 s of history (48 KB) in PSRAM but its
   filter and working arrays (7 KB, used every 20 ms) in internal RAM.
 
