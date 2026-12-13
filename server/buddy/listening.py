@@ -41,8 +41,9 @@ hey buddy"), reading or dictating something out, or anything unrelated to the co
 Starting with "hey buddy" doesn't settle it: people call friends "buddy" too. If the rest is plainly said to a person
 (their trip, their news, "you went to Barcelona?"), it's not for {name}. A comment on how {name} answered or should
 answer ("a bit less excited", "shorter", "just say hi") IS for {name}.
-If it could reasonably be an answer to {name}'s last question or carry on the conversation, it's for {name}. Only say
-false when it's clearly meant for someone else or clearly unrelated chatter.
+If it answers {name}'s last question, or asks or tells {name} something that follows from the conversation, it's for
+{name}. People talk to each other in this room (children, pets, getting ready): if {name} asked nothing and it could
+just as well be said to a person there, say false. Staying quiet is better than butting in.
 Watch for another person in the room: the conversation may show someone else talking (a question to {user} and
 their answer, "are you dog walking today? yes I am", a mum or friend). Then short remarks that don't answer {name}'s
 question or ask it anything ("okay, I know", "what's up?", "yeah in a minute") are for that person, not {name}.
@@ -83,22 +84,6 @@ class ContextJudge:
         if since_reply_s < 8 and intents.match(intents.strip_wake(t), _now(self.settings)) is not None:
             return self._verdict(True, "a quick command right after Buddy spoke")
         return self._verdict(bool(DIRECT.search(t)), "phrase rules")
-
-    async def is_reply(self, text: str, last_reply: str) -> bool:
-        """Said while Buddy waits after speaking (no "hey buddy"): an answer for it, or talk it should ignore?"""
-        t = text.strip()
-        if not t:
-            return False
-        if intents.has_wake(t) or intents.is_off(intents.strip_wake(t)):
-            return self._verdict(True, "hey buddy or off")
-        if last_reply.rstrip().endswith("?"):
-            # Buddy asked something: whatever comes next is the answer, however odd it sounds (Dec 2026: "Yes." to
-            # "Want to hear it?" was thrown away).
-            return self._verdict(True, "an answer to its question")
-        verdict = await self.addressed(t, last_reply, 0)
-        if verdict is None:  # no check possible: answer, as before
-            return self._verdict(True, "follow-up (not checked)")
-        return self._verdict(verdict, "checked: follow-up")
 
     async def addressed(self, text: str, last_reply: str = "", since_reply_s: float = 1e9) -> bool | None:
         """Ask Claude whether it was said to Buddy. None if it can't tell in time (no key, slow, error)."""

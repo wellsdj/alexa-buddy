@@ -118,12 +118,6 @@ def test_a_note_in_brackets_is_never_said(settings, apis, claude):
     assert r.text == ""
 
 
-def test_any_answer_to_its_own_question_counts(settings):
-    j = ContextJudge(settings)
-    assert asyncio.run(j.is_reply("Yes.", "By the way, I've got Food Tech homework. Want to hear it?"))
-    assert asyncio.run(j.is_reply("Die tomorrow.", "Which day?"))  # misheard, but still the answer
-
-
 def test_a_short_word_keeps_the_speaker(settings):
     from buddy.hub import Hub
     hub = Hub(settings)

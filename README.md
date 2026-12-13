@@ -122,6 +122,7 @@ If it can't find the laptop:
 | "…tomorrow?" / "…this week?" | Tomorrow's forecast, or the week ahead |
 | "Wake me up at half seven on weekdays" | A repeating alarm (also "every day", "on Mondays", …) |
 | "Set an alarm for 6am tomorrow" | A one-off alarm |
+| "Wake me at 8, tell me the weather and remind me to take my PE kit" | One alarm; when you stop it you get the time, the weather and your reminders. Unanswered, a morning alarm rings 3 times, 5 minutes apart |
 | "Set a timer for 10 minutes" | A timer |
 | "Remind me to call Mum at 6" / "in 20 minutes" | Chimes, then says the reminder |
 | "What alarms do I have?" / "Cancel my 7:30 alarm" | Lists or removes alarms |
@@ -142,6 +143,9 @@ If it can't find the laptop:
   "let me ask you a question" works without saying "hey buddy". Chat between people, the TV, or
   "my buddy Dave" mid-sentence are ignored. The speech is turned into text on your laptop; with a
   Groq key, that text is sent to Groq to judge whether it was meant for Buddy.
+- **After an answer** it listens a moment for a follow-up question or command. Other talk is ignored.
+- **It ignores its own voice** coming back, and only a clear "hey buddy" cuts it off while it talks (or press
+  the button).
 - **"Off"** stops that. Then only "hey buddy" wakes it, which also turns it back on.
 - To only ever use "hey buddy", untick **Settings → Listening → listen to everything nearby**.
 

@@ -103,12 +103,6 @@ def test_a_real_follow_up_is_answered(settings):
 
 
 @pytest.mark.real_for_buddy_check
-def test_a_short_yes_to_its_question_needs_no_check(settings):
-    j = ContextJudge(settings, FakeLLM([]))
-    assert asyncio.run(j.is_reply("Yeah, please", "Want me to set an alarm?"))
-
-
-@pytest.mark.real_for_buddy_check
 def test_talking_about_hey_buddy_mid_sentence_is_not_for_buddy(settings):
     # What actually happened: this got "It sounds like you're describing how I should wake up".
     said = ("Make it so it only plays that noise if it's really sure I said hey buddy. If it isn't, then it just "

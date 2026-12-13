@@ -25,6 +25,6 @@ echo "  Leave this window open (you can minimise it). Press Ctrl+C to stop Buddy
 echo
 # On a Mac, stop it dozing off while Buddy runs (the screen can still turn off).
 if command -v caffeinate >/dev/null 2>&1; then
-  exec caffeinate -i "$VENV_PY" -m buddy
+  exec caffeinate -is "$VENV_PY" -m buddy
 fi
 exec "$VENV_PY" -m buddy

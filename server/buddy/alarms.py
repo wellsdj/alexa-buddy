@@ -41,6 +41,8 @@ class Alarm:
     duration: int = 0  # timers: original length in seconds
     sound: int = 0  # alarms: which of your alarm sounds (1, 2, ...); 0 = the desk unit's own beeps
     task: str = ""  # checks: what Buddy should find out, and what to tell (or set up) if it finds something
+    then: str = ""  # alarms: what to tell them once they're up
+    rings: int = 0  # alarms: how many times it has already rung with nobody answering
 
     @property
     def repeating(self) -> bool:
@@ -221,9 +223,9 @@ class AlarmStore:
 
     def snooze(self, alarm: Alarm | None, minutes: int, now: float | None = None) -> Alarm:
         now = now if now is not None else _time.time()
-        label = alarm.label if alarm else ""
         with self._lock:
-            a = Alarm(id=self._new_id(), kind="alarm", label=label, at=now + minutes * 60)
+            a = Alarm(id=self._new_id(), kind="alarm", label=alarm.label if alarm else "", at=now + minutes * 60,
+                      then=alarm.then if alarm else "", sound=alarm.sound if alarm else 0)
             self._items[a.id] = a
             self._save()
         self._changed()
@@ -373,6 +375,27 @@ class AlarmStore:
         if a:
             self._changed()
         return a
+
+    def set_then(self, alarm_id: str, then: str) -> None:
+        with self._lock:
+            a = self._items.get(alarm_id)
+            if a:
+                a.then = then.strip()
+                self._save()
+
+    def take_overdue(self, now: float | None = None, late_s: float = 120) -> list[Alarm]:
+        """One-offs whose time passed without anything ringing (Buddy or the desk unit was off). Removed here, so
+        they're told once as missed instead of vanishing."""
+        now = now if now is not None else _time.time()
+        with self._lock:
+            gone = [a for a in self._items.values() if a.enabled and not a.repeating and a.at < now - late_s]
+            for a in gone:
+                self._items.pop(a.id)
+            if gone:
+                self._save()
+        if gone:
+            self._changed()
+        return gone
 
     def fired(self, alarm_id: str, now: float | None = None) -> Alarm | None:
         """Record that something rang; one-shots are removed so they can't ring twice."""

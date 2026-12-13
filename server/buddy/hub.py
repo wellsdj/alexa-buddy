@@ -71,6 +71,16 @@ QUIET_INTENTS = ("off", "stop", "empty", "snooze", "error", "llm_error", "repeat
 # "One sec" is for real waits only. Dec 2026: at 1 s (then half a second) it came before almost every answer, and the
 # answer then had to wait for it to finish: in 77 of 134 turns a finished answer sat waiting, 0.8 s in the middle case.
 STILL_WORKING_AFTER_S = 3.0
+_CORRECTING = re.compile(r"^\W*(no|nope|actually|i meant|that's (wrong|not)|not that|shorter|slower|quieter|louder|"
+                         r"too (long|loud|fast|quiet)|a bit)\b", re.I)
+# How sure the wake word must be to cut Buddy off mid-sentence (its own voice comes back through the mic).
+CUT_IN_SCORE = 0.6
+STUCK_THINKING_S = 150  # "thinking" for this long means something has gone wrong: give up and say so
+# A morning alarm (or one with things to tell) that nobody answers rings again, this many times in all.
+ALARM_TRIES, ALARM_AGAIN_MIN = 3, 5
+# Kept on disk (data/events.jsonl), so "what happened at 8?" can be answered later. No conversation turns.
+KEPT_EVENTS = {"alarm_fired", "alarm_stopped", "alarm_missed", "alarm_again", "reminder_missed", "paused_for_alarm",
+               "resumed_after_alarm", "error", "stuck", "check_ran"}
 FINISHED_AFTER_MS = 450  # a plainly finished question or command: answer after this much quiet, not the full pause
 A_DAY_S = 24 * 3600  # how long a job's question or result waits for a good moment
 ASK_IF_FOR_ME_WITHIN_S = 90  # two "not for me" lines this close together: ask rather than ignore again
@@ -200,6 +210,7 @@ class Session(Mouth):
         self.turns = 0  # answers given, to tell whether they moved on while the alarm rang
         self.last_intent = ""
         self.turn_running = 0
+        self.thinking_since: float | None = None
         self.floor = Floor(hub, self)  # whose turn it is to talk (floor.py)
         # While an alarm rings, listen for "stop" or "snooze" without "hey buddy".
         self.ring_buf: list[np.ndarray] = []
@@ -401,8 +412,8 @@ class Session(Mouth):
             self._ring_listen(pcm, probs)
         if self.state == "speaking":
             self._barge_listen(pcm, probs)
-        if wake is not None and self.state == "speaking" and self._saying_own_name():
-            wake = None  # it heard itself say "buddy"
+        if wake is not None and self.state == "speaking" and (wake.score < CUT_IN_SCORE or self._saying_own_name()):
+            wake = None  # its own voice, not a clear "hey buddy": don't cut itself off
         if wake is not None:
             quiet = self._quiet_before()
             # While Buddy talks its own voice fills the room, so a clear "hey buddy" interrupts anyway.
@@ -906,7 +917,37 @@ class Hub:
     def record(self, event: str, **data) -> None:
         entry = {"t": time.time(), "event": event, **data}
         self.log.append(entry)
+        if event in KEPT_EVENTS:
+            self._keep(entry)
         self._soon(self.broadcast_ui({"type": "event", "kind": "log", "entry": entry}))
+
+    def _keep(self, entry: dict) -> None:
+        path = self.settings.data_dir / "events.jsonl"
+        try:
+            if path.exists() and path.stat().st_size > 1_000_000:
+                path.write_text("\n".join(path.read_text().splitlines()[-2000:]) + "\n")
+            with path.open("a") as f:
+                f.write(json.dumps(entry, default=str) + "\n")
+        except OSError:
+            log.warning("couldn't write %s", path)
+
+    async def unstick(self, now: float | None = None) -> None:
+        """A desk unit left on "thinking" (a hung request, a turn that died) is put back to idle."""
+        now = now if now is not None else time.monotonic()
+        for s in list(self.sessions.values()):
+            if s.state != "thinking":
+                s.thinking_since = None
+            elif s.thinking_since is None:
+                s.thinking_since = now
+            elif now - s.thinking_since > STUCK_THINKING_S:
+                s.thinking_since = None
+                log.warning("stuck in thinking for %ds: giving up", STUCK_THINKING_S)
+                self.record("stuck", session=s.id, turn_running=s.turn_running)
+                if s.reply_task and not s.reply_task.done():
+                    s.reply_task.cancel()
+                await s.set_state("idle", force=True)
+                self._soon(self.announce(s, "Sorry, I got stuck on that one. Ask me again.", urgent=True,
+                                         give_up_s=30))
 
     async def greet(self, s: Session) -> None:
         await s.send_json({"type": "hello_ack", "server_time": int(time.time()), "volume": self.brain.volume,
@@ -1157,8 +1198,10 @@ class Hub:
         s.turn_audio = audio
         await self._learn_voice(s.speaker)
         asked = getattr(s, "asked_text", "")
-        if asked and time.time() - getattr(s, "asked_at", 0) < 15 and text.strip():
+        if asked and time.time() - getattr(s, "asked_at", 0) < 30 and text.strip():
             cleaned = intents.strip_echo(text, asked)  # the tail of Buddy's own question, heard back
+            if intents.is_echo(cleaned, asked):
+                cleaned = ""  # all of it is what Buddy just said
             s.asked_text = ""
             if cleaned != text:
                 self.record("echo_removed", heard=text, kept=cleaned)
@@ -1235,6 +1278,7 @@ class Hub:
                 # (the light stays on) so they can say it again without "hey buddy".
                 s.relistened = True
                 await s.start_listening(earcon=False, no_speech_s=6.0)
+                s.follow_up = follow_up  # still the same wait: the same rules for what counts
                 return
             s.relistened = False
             if s.woken:  # the "didn't hear anything" sound only after "hey buddy", never mid-conversation
@@ -1242,12 +1286,32 @@ class Hub:
             await s.set_state("idle")
             return
         s.relistened = False
+        if self._chatter(text, follow_up):
+            self.record("heard", session=s.id, heard=text, for_buddy=False, how="talk after an answer")
+            self.brain.overhear(text.strip())
+            await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
+            await s.set_state("idle")
+            return
         if not intents.strip_wake(text):  # just "hey buddy" and a pause: wait for the question
             await s.start_listening(earcon=False, no_speech_s=6.0)
             return
         await self.respond(s, text, stt_ms=stt_ms, judge=self._start_judge(text, follow_up))
 
     JUDGE_MIN_WORDS = 7  # after "hey buddy": shorter than this is plainly for Buddy ("what's the weather")
+
+    def _chatter(self, text: str, follow_up: str) -> bool:
+        """A short remark while Buddy waited after an answer (no "hey buddy", and it hadn't asked anything) that isn't
+        a command, a question or a correction: that's the room talking, dropped without going to Claude at all.
+        Longer lines are checked with Claude, which stays quiet if unsure. (Dec 2026: it answered an hour of family
+        talk, each answer reopening the mic.)"""
+        if follow_up != "after" or self.conv.pending or intents.has_wake(text):
+            return False
+        rest = text.strip()
+        if (not rest or len(rest.split()) >= self.JUDGE_MIN_WORDS or intents.is_off(rest)
+                or intents.match(rest, self.brain.now()) is not None):
+            return False
+        return not (plainly_a_request(rest) or (rest.endswith("?") and len(rest.split()) <= 8)
+                    or (_CORRECTING.match(rest) and len(rest.split()) >= 2))
 
     def _start_judge(self, text: str, follow_up: bool) -> "asyncio.Task | None":
         """Was this said to Buddy, or to someone else? Checked (by Sonnet) at the same time as the answer is worked
@@ -1259,17 +1323,23 @@ class Hub:
         if not rest or intents.is_off(rest):
             return None
         if follow_up and not intents.has_wake(text):
-            if self.conv.last_reply.rstrip().endswith("?") and looks_like_answer(rest):
+            asked = self.conv.last_reply.rstrip().endswith("?")
+            if asked and looks_like_answer(rest):
                 return None  # plainly the answer to its question ("Yes.", "Half seven.")
-            if len(rest.split()) >= 3 and (_TELLING.search(rest) or intents.match(rest, self.brain.now())):
-                return None  # "can you turn it up", "what's the weather": something Buddy does, so don't wait
+            if intents.match(rest, self.brain.now()):
+                return None  # "turn it up", "what's the weather": something Buddy does, so don't wait
             # Anything else is checked too: Dec 2026, after "What time should I set it for?", "Okay. I know" and
             # "What's up?" (said to their mum) both got answered.
         elif len(rest.split()) < self.JUDGE_MIN_WORDS or plainly_a_request(rest):
             return None  # "hey buddy" and then a question or an instruction: that's for Buddy
         self.judge.hear(text)
         since = 0 if follow_up else (time.time() - self.last_spoke_at if self.last_spoke_at else 1e9)
-        return asyncio.create_task(self.judge.addressed(text, self.conv.last_reply, since))
+        quiet_if_unsure = follow_up and not intents.has_wake(text) and not self.conv.last_reply.rstrip().endswith("?")
+
+        async def check() -> "bool | None":
+            verdict = await self.judge.addressed(text, self.conv.last_reply, since)
+            return False if verdict is None and quiet_if_unsure else verdict
+        return asyncio.create_task(check())
 
     def _undo_turn(self, text: str, reply: "Reply") -> None:
         """Take a turn back out of the conversation (it turned out not to be for Buddy)."""
@@ -1708,7 +1778,7 @@ class Hub:
                 said = intents.strip_wake(text).strip() or text
                 again = any(time.time() - t < ASK_IF_FOR_ME_WITHIN_S for t, _ in self.brain.overheard)
                 self.brain.overhear(said)
-                if again and time.time() - self.asked_for_me_at > 180:
+                if again and intents.has_wake(text) and time.time() - self.asked_for_me_at > 180:
                     # Twice running it decided "not for me": it may be wrong, so ask (Dec 2026: "Hey buddy, you're
                     # gonna call me in a minute, okay?" was ignored three times over). Yes = answer what they said.
                     self.asked_for_me_at = time.time()
@@ -2248,8 +2318,11 @@ class Hub:
         a = self._resolve(alarm_id)
         s.ringing = None
         s.reset_ring_ears()
-        if s.paused is not None:
-            # It broke into a conversation: no briefing, just carry on where we were.
+        now = datetime.now(ZoneInfo(self.settings["timezone"]))
+        wake_up = bool(a and a.kind == "alarm" and (a.then or 4 <= now.hour < 12))
+        answered = reason != "timeout" and alarm_id not in self.timed_out
+        if s.paused is not None and not (wake_up and answered and reason != "snooze"):
+            # It broke into a conversation: just carry on where we were. (A wake-up alarm still gets its briefing.)
             rang_at = self.ring_started.pop(alarm_id, None)
             self.timed_out.discard(alarm_id)
             self.record("alarm_stopped", session=s.id, id=alarm_id, reason=reason)
@@ -2257,10 +2330,17 @@ class Hub:
             self._soon(self._resume_after_alarm(s, s.turns, s.paused.pop("prefix", "")))
             return
         rang_at = self.ring_started.pop(alarm_id, None)
-        if a and a.kind == "alarm" and (reason == "timeout" or alarm_id in self.timed_out):
+        if a and a.kind == "alarm" and not answered:
             self.timed_out.discard(alarm_id)
-            when = rang_at or datetime.now(ZoneInfo(self.settings["timezone"]))
-            self.brain.add_missed(f"your {spoken_time(when)} alarm" + (f" ({a.label})" if a.label else ""))
+            when = rang_at or now
+            if wake_up and a.rings + 1 < ALARM_TRIES:
+                again = self.alarms.snooze(a, ALARM_AGAIN_MIN)
+                again.rings = a.rings + 1
+                self.record("alarm_again", session=s.id, id=again.id, tries=again.rings)
+                await self.broadcast_ui({"type": "event", "kind": "ringing", "session": s.id, "id": None})
+                return
+            self.brain.add_missed(f"your {spoken_time(when)} alarm" + (f" ({a.label})" if a.label else "")
+                                  + (f", and you wanted to be told: {a.then}" if a.then else ""))
             self.record("alarm_missed", session=s.id, id=alarm_id, at=spoken_time(when))
             await self.broadcast_ui({"type": "event", "kind": "ringing", "session": s.id, "id": None})
             return  # no briefing: nobody's there to hear it
@@ -2268,24 +2348,35 @@ class Hub:
         await self.broadcast_ui({"type": "event", "kind": "ringing", "session": s.id, "id": None})
         if not a or a.kind != "alarm" or reason == "snooze":
             return
-        now = datetime.now(ZoneInfo(self.settings["timezone"]))
-        if self.settings["morning_briefing"] and 4 <= now.hour < 12:
-            await self.announce(s, await self.morning_briefing(a, now), urgent=True, give_up_s=120)
+        line = ""
+        if wake_up and (self.settings["morning_briefing"] or a.then):
+            line = await self.morning_briefing(a, now)
         elif a.label:
-            await self.announce(s, f"That was your {a.label} alarm.", urgent=True, give_up_s=120)
+            line = f"That was your {a.label} alarm."
+        if line:
+            await self.announce(s, line, urgent=True, give_up_s=120,
+                                missed=f"what you wanted to be told when you woke: {a.then}" if a.then else "")
+        if s.paused is not None:
+            self._soon(self._resume_after_alarm(s, s.turns, s.paused.pop("prefix", "")))
 
     async def morning_briefing(self, a: Alarm, now: datetime) -> str:
         name = self.settings["user_name"]
         parts = [f"Good morning{', ' + name if name else ''}. It's {spoken_time(now)} on {DAY_NAMES[now.weekday()]}."]
         if a.label:
             parts.append(f"That was your {a.label} alarm.")
-        parts.append(await self.weather.spoken("today"))
+        try:
+            parts.append(await asyncio.wait_for(self.weather.spoken("today"), timeout=10))
+        except Exception:  # noqa: BLE001 - no weather mustn't mean no reminders
+            parts.append("I couldn't get the weather this morning.")
+        if a.then:
+            parts.append(f"You wanted reminding: {a.then.rstrip('.')}.")
         end_of_day = now.replace(hour=23, minute=59).timestamp()
         todays = [x for ts, x in self.alarms.upcoming(time.time(), horizon_s=end_of_day - time.time())
                   if x.kind == "reminder"]
         if todays:
-            r = todays[0]
-            parts.append(f"You've got a reminder later to {r.label}.")
+            later = [f"{r.label} at {spoken_time(self.alarms.now_local(self.alarms.next_fire(r) or r.at))}"
+                     for r in todays[:4]]
+            parts.append(f"Still to come today: {'; '.join(later)}.")
         return " ".join(parts)
 
     async def _scheduler(self) -> None:
@@ -2294,6 +2385,8 @@ class Hub:
             try:
                 await asyncio.sleep(1.0)
                 now = time.time()
+                await self.unstick()
+                self.note_overdue(now)
                 for ts, a in self.alarms.upcoming(now - 2.0, horizon_s=3.0):
                     key = (a.id, int(ts))
                     if ts > now or key in self.ui_fired:
@@ -2310,8 +2403,8 @@ class Hub:
                             self._soon(self._ui_reminder(ui, a))
                         else:
                             ui.ringing = a.id
-                    if not self.devices():
-                        self.alarms.fired(a.id, now)
+                    if not self.devices() and any(x.role == "ui" for x in self.sessions.values()):
+                        self.alarms.fired(a.id, now)  # it rang on the page (nowhere at all: note_overdue says so)
                 if len(self.ui_fired) > 500:
                     self.ui_fired = {k for k in self.ui_fired if k[1] > now - 3600}
                 if len(self.fired_cache) > 100:
@@ -2320,6 +2413,16 @@ class Hub:
                 raise
             except Exception:  # noqa: BLE001
                 log.exception("scheduler tick failed")
+
+    def note_overdue(self, now: float) -> None:
+        for a in self.alarms.take_overdue(now):
+            if a.kind == "timer":
+                continue
+            at = spoken_time(self.alarms.now_local(a.at))
+            what = (f"a reminder at {at} to {a.label}" if a.kind == "reminder" else
+                    f"your {a.label or a.task[:60]} check at {at}" if a.kind == "check" else f"your {at} alarm")
+            self.brain.add_missed(what + (f" (and you wanted to be told: {a.then})" if a.then else ""))
+            self.record("alarm_missed", id=a.id, at=at, why="Buddy or the desk unit was off")
 
     async def _ui_reminder(self, ui: Session, a: Alarm) -> None:
         await asyncio.sleep(1.6)

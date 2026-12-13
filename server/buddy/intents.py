@@ -3,6 +3,7 @@ these work even when the internet is down, and they never mis-hear a time."""
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -33,6 +34,18 @@ WAKE_ANYWHERE = re.compile(
 def wake_heard(text: str) -> bool:
     """A "hey buddy" anywhere in what was heard, allowing for the usual mishearings."""
     return bool(WAKE_ANYWHERE.search(text or "")) or has_wake(text)
+
+
+def is_echo(heard: str, spoken: str) -> bool:
+    """Is this just Buddy's own words coming back (through a radio or speaker the mic can hear)?"""
+    if has_wake(heard):
+        return False
+    h = [w for w in (re.sub(r"[^a-z0-9']", "", t) for t in heard.lower().split()) if w]
+    said = [w for w in (re.sub(r"[^a-z0-9']", "", t) for t in spoken.lower().split()) if w]
+    if len(h) < 4:  # a short answer often reuses Buddy's words ("the second one"): only a statement's last words
+        return len(h) >= 2 and not spoken.rstrip().endswith("?") and said[-len(h):] == h
+    same = sum(b.size for b in SequenceMatcher(None, h, said, autojunk=False).get_matching_blocks() if b.size >= 2)
+    return same >= 0.7 * len(h)
 
 
 def strip_echo(heard: str, spoken: str) -> str:

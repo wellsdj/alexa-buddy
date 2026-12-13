@@ -18,6 +18,10 @@ class AlarmSkill:
                 "repeat": {"type": "string", "description": "none, daily, weekdays, weekends, or days like 'mon,wed'"},
                 "date": {"type": "string", "description": "YYYY-MM-DD, only for a one-off on a specific day"},
                 "label": {"type": "string"},
+                "then": {"type": "string", "description": "ONLY the things to remind them of once they're up, short "
+                                                          "('take your PE kit; text Sam'). No greeting, no weather (that's "
+                                                          "told anyway). For 'wake me at 8, tell me the weather and remind "
+                                                          "me to...': ONE alarm with this, not separate reminders."},
                 "sound": {"type": "integer", "description": "alarm sound number, only if the user said one"}},
                 "required": ["time"]}}},
         {"type": "function", "function": {
@@ -99,6 +103,9 @@ class AlarmSkill:
     async def tool_set_alarm(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         al = self.alarms.add_alarm(a["time"], a.get("repeat") or None, a.get("label", ""), a.get("date") or None)
         c = self.alarms.confirm_text(al)
+        if a.get("then"):
+            self.alarms.set_then(al.id, a["then"])
+            c = f"{c} When you're up I'll tell you the weather and remind you: {a['then'].strip().rstrip('.')}."
         ask = self._alarm_sound(al, conv, f"sound {a['sound']}" if a.get("sound") else ctx.get("said", ""))
         if ask:
             c = f"{c} {ask}"
