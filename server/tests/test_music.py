@@ -1,5 +1,6 @@
 """Dec 2026: Spotify is gone. Buddy plays a folder of tracks on the Mac instead, and can fill it with free, legal ones."""
 import asyncio
+from datetime import datetime
 import json
 import time
 import wave
@@ -96,8 +97,8 @@ def test_plays_through_the_board_waits_while_buddy_talks_and_moves_on(settings, 
     async def go():
         board = Board()
         p = player(settings, board)
-        tone(p.library.folder / "A - First.wav", 1.2)
-        tone(p.library.folder / "B - Second.wav", 1.2, 300)
+        tone(p.library.folder / "A - First.wav", 2.0)  # longer than the board's head start
+        tone(p.library.folder / "B - Second.wav", 2.0, 300)
         assert await p.play("first") == "Playing First by A."
         pump = asyncio.create_task(p._pump())
         await asyncio.sleep(0.5)
@@ -313,3 +314,97 @@ def test_web_video_files_are_tracks_too(settings, tmp_path, name, codec):
     lib = Library(settings)
     assert lib.scan() == 1
     assert Decoder(str(folder / name), 32000).read()
+
+
+def test_music_carries_on_through_a_quiet_check(settings, monkeypatch):
+    """The desk unit half-heard "hey buddy" in the song every few seconds, and the music stopped each time."""
+    monkeypatch.setattr(music, "SETTLE_S", 0.05)
+
+    async def go():
+        board = Board()
+        p = player(settings, board)
+        tone(p.library.folder / "A - Long.wav", 6)
+        await p.play("long")
+        pump = asyncio.create_task(p._pump())
+        await asyncio.sleep(0.4)
+        board.state, board.quietly = "listening", True
+        got = board.got
+        await asyncio.sleep(0.6)
+        assert p.playing and board.got > got and [m["type"] for m in board.sent] == ["audio_start"]
+        board.quietly = False  # it was for Buddy after all
+        await asyncio.sleep(0.3)
+        assert not p.playing
+        pump.cancel()
+    asyncio.run(go())
+
+
+def test_skip_back_loop_and_moving_within_a_song(settings):
+    async def go():
+        p = player(settings, Board())
+        for name in ("A - One", "B - Two", "C - Three"):
+            tone(p.library.folder / "Mine" / f"{name}.wav", 0.2)
+        await p.play("mine")
+        assert p.seek(120) == "" and p.pos == 120
+        p.seek(-30)
+        assert p.pos == 90
+        p.seek(0, absolute=True)
+        assert p.pos == 0
+        p.skip(count=2)
+        assert p.now.title == "Three"
+        p.skip(back=True, count=5)
+        assert p.now.title == "One"
+        assert p.repeat("song") == "Looping this song."
+        p._finished()
+        assert p.now.title == "One" and not p.paused
+        p.skip()
+        assert p.now.title == "Two" and p.loop == ""
+        p.repeat("all")
+        p.skip(count=2)
+        assert p.now.title == "One"
+        p.repeat("")
+        p.skip(count=2)
+        p._finished()
+        assert p.paused
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("said,args", [
+    ("skip two minutes", {"action": "seek", "seconds": 120}),
+    ("go back 30 seconds", {"action": "seek", "seconds": -30}),
+    ("rewind", {"action": "seek", "seconds": -15}),
+    ("start it again", {"action": "seek", "seconds": 0, "absolute": True}),
+    ("go back 3 songs", {"action": "previous", "count": 3}),
+    ("loop this", {"action": "loop", "query": "song"}),
+    ("loop the playlist", {"action": "loop", "query": "playlist"}),
+    ("stop looping", {"action": "loop", "query": "off"}),
+    ("what playlists have I got", {"action": "playlists"}),
+])
+def test_moving_and_looping_words(said, args):
+    it = intents.match(said, datetime.now())
+    assert (it.name, it.args) == ("music", args)
+
+
+def test_favourites_genres_mixed_folders_and_noise_that_fades_out(settings, monkeypatch):
+    async def go():
+        p = player(settings, Board())
+        for name in ("Jazz/A - One", "Jazz/B - Two", "White noise/White noise"):
+            tone(p.library.folder / f"{name}.wav", 0.2)
+        await p.play("jazz")
+        assert {t.genre for t in p.queue} == {"jazz"}
+        first = set()
+        for _ in range(30):
+            await p.play("jazz")
+            first.add(p.now.title)
+        assert first == {"One", "Two"}  # a different one first
+        assert p.favourite() == f"Added {p.now.title} to your favourites."
+        loved = p.now.title
+        assert await p.play("my favourites") == "Playing your favourites." and [t.title for t in p.queue] == [loved]
+        p.favourite(False)
+        assert p.favourites() == []
+        assert "three hours" in await p.play("white noise")
+        assert p.loop == "all" and p.fade() == 1.0
+        p.ends_at = time.monotonic() + music.FADE_S / 2
+        assert 0.4 < p.fade() < 0.6
+        await p.play("jazz")
+        assert p.ends_at == 0.0 and p.loop == ""
+    asyncio.run(go())

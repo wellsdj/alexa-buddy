@@ -52,6 +52,7 @@ from .study import StudyStore, StudyWorker
 from .loudness import Booster, clamp
 from .mouth import BYTES_PER_S, NOTHING_SOUND, SR, STARTUP_SOUND, WAKE_SOUND, Mouth, user_sound  # noqa: F401
 from .floor import Floor
+from .checkup import Checkup
 from .music import MusicPlayer
 from .speech import SpeechStream
 from .stt import LocalSTT, STTError
@@ -165,6 +166,7 @@ class Session(Mouth):
         self.capture: list[np.ndarray] = []
         self.endpointer: Endpointer | None = None
         self.silent: str | None = None  # listening without telling anyone: "wake" | "context" | "room"
+        self.quietly = False
         self.mentioned = False  # the wake word fired somewhere inside the sentence being captured
         self.captured = 0  # samples heard since this capture started (not counting the pre-roll)
         self.quiet_until = 0.0  # don't take Buddy's own voice for someone talking
@@ -240,6 +242,7 @@ class Session(Mouth):
             await self.ws.send_bytes(bytes([seq]) + pcm)
 
     async def set_state(self, state: str, force: bool = False) -> None:
+        self.quietly = False  # anything announced is no longer just a quiet check
         if state == self.state and not force:
             return
         self.state = state
@@ -457,6 +460,7 @@ class Session(Mouth):
                     self.mentioned = True
                 return
         if (self.role == "device" and self.state == "idle" and not self.ringing and now >= self.quiet_until
+                and not self.hub.music.active  # the singer isn't talking to Buddy: only "hey buddy" over music
                 and self.hub.room_listening_active() and probs and max(probs) > 0.6):
             await self.start_listening(preroll_s=0.6, silent="room", earcon=False, no_speech_s=3.0)
 
@@ -585,6 +589,7 @@ class Session(Mouth):
                               ptt: bool = False, no_speech_s: float = 6.0, ignore_s: float = 0.0) -> None:
         s = self.hub.settings
         self.silent = silent
+        self.quietly = bool(silent)  # a quiet check: the music carries on through it
         self.mentioned = False
         self.captured = 0
         self.woken = False  # set right after, if "hey buddy" started this listen
@@ -762,6 +767,8 @@ class Hub:
         self.brain.messenger = Messenger(settings, line=self.line)
         self.calls = Calls(self, self.line)
         self.asked_for_me_at = 0.0
+        self.checkup = Checkup(settings)
+        self.brain.checkup = self.checkup
         self.music = MusicPlayer(settings, self)  # the music folder, through Buddy's own speaker
         self.brain.music = self.music
         self.sounds = AlarmSounds(settings)  # your own alarm sounds
@@ -917,6 +924,7 @@ class Hub:
     def record(self, event: str, **data) -> None:
         entry = {"t": time.time(), "event": event, **data}
         self.log.append(entry)
+        self.checkup.count(event, data)
         if event in KEPT_EVENTS:
             self._keep(entry)
         self._soon(self.broadcast_ui({"type": "event", "kind": "log", "entry": entry}))
@@ -1225,11 +1233,15 @@ class Hub:
                         **({"speaker": s.speaker.get("name") or (f"{s.speaker['learning']} (still learning)"
                                                                  if s.speaker.get("learning") else "unknown"),
                             "voice_score": s.speaker.get("score")} if s.speaker else {}))
+        if silent and self.music.active and not intents.wake_heard(text):
+            await s.set_state("idle")  # over music, only words with "hey buddy" in them count: the rest is lyrics
+            return
         if silent == "wake":
             # A soft "hey buddy" out of nowhere. If the words are clearly something else, ignore it;
             # if they're unclear, wake up anyway to be sure.
             words = text.lower().split()
-            starts_buddy = intents.has_wake(text) or any(w.startswith(("budd", "bod", "bud")) for w in words[:3])
+            starts_buddy = not intents.about_buddy(text) and (
+                intents.has_wake(text) or any(w.startswith(("budd", "bod", "bud")) for w in words[:3]))
             if not starts_buddy:
                 # Not clearly "hey buddy": stay quiet unless the words were plainly said to Buddy.
                 self.judge.hear(text)
@@ -1330,11 +1342,12 @@ class Hub:
                 return None  # "turn it up", "what's the weather": something Buddy does, so don't wait
             # Anything else is checked too: Dec 2026, after "What time should I set it for?", "Okay. I know" and
             # "What's up?" (said to their mum) both got answered.
-        elif len(rest.split()) < self.JUDGE_MIN_WORDS or plainly_a_request(rest):
+        elif not intents.about_buddy(text) and (len(rest.split()) < self.JUDGE_MIN_WORDS or plainly_a_request(rest)):
             return None  # "hey buddy" and then a question or an instruction: that's for Buddy
         self.judge.hear(text)
         since = 0 if follow_up else (time.time() - self.last_spoke_at if self.last_spoke_at else 1e9)
-        quiet_if_unsure = follow_up and not intents.has_wake(text) and not self.conv.last_reply.rstrip().endswith("?")
+        quiet_if_unsure = intents.about_buddy(text) or (
+            follow_up and not intents.has_wake(text) and not self.conv.last_reply.rstrip().endswith("?"))
 
         async def check() -> "bool | None":
             verdict = await self.judge.addressed(text, self.conv.last_reply, since)
@@ -2387,6 +2400,8 @@ class Hub:
                 now = time.time()
                 await self.unstick()
                 self.note_overdue(now)
+                if int(now) % 60 == 0:
+                    self.checkup.tick()
                 for ts, a in self.alarms.upcoming(now - 2.0, horizon_s=3.0):
                     key = (a.id, int(ts))
                     if ts > now or key in self.ui_fired:

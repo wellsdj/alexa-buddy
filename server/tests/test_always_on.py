@@ -144,3 +144,15 @@ def test_its_own_words_are_not_heard_as_yours():
     assert intents.is_echo("twelve degrees.", said)
     assert not intents.is_echo("what about tomorrow afternoon then", said)
     assert not intents.is_echo("The second one.", "Do you want the first one or the second one?")
+
+
+@pytest.mark.parametrize("line", ["Buddy merch would be brilliant, honestly.", "Buddy stickers on the fridge look silly.",
+                                  "Body language is what it is about."])
+def test_talking_about_buddy_is_not_calling_it(line):
+    assert intents.about_buddy(line)
+
+
+@pytest.mark.parametrize("line", ["Buddy, what's the time?", "Buddy set a timer for five minutes", "Hey buddy, hello",
+                                  "Buddy.", "Buddy what time is it"])
+def test_calling_buddy_still_works(line):
+    assert not intents.about_buddy(line)

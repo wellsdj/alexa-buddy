@@ -64,7 +64,7 @@ def sim(tmp_path_factory):
 
 @pytest.mark.parametrize("skipped,hand_over", [(0, 1), (100, 1), (100, 0)])
 def test_the_echo_is_found_even_after_blocks_are_skipped(sim, skipped, hand_over):
-    """Dec 2026: 2 s of skipped blocks at switch-on left it at "lag -1, 0 dB" for good."""
+    """2 s of skipped blocks used to leave it at "lag -1, 0 dB" for good."""
     lag, removed_db, resyncs = sim(skipped, hand_over)
     assert 900 < lag < 1050 and removed_db > 10
     assert resyncs == (1 if skipped and not hand_over else 0)
@@ -73,3 +73,12 @@ def test_the_echo_is_found_even_after_blocks_are_skipped(sim, skipped, hand_over
 def test_the_board_hands_over_every_block():
     src = (ROOT / "firmware" / "buddy" / "buddy_main.cpp").read_text()
     assert "aec.processMic(out, frames, cancel);" in src
+
+
+def test_the_board_reports_the_echo_in_every_report():
+    """Sent only on connecting, the figures always read as they had at switch-on."""
+    src = (ROOT / "firmware" / "buddy" / "buddy_main.cpp").read_text()
+    health = src[src.index("static void addHealth("):]
+    health = health[:health.index("\n}")]
+    for key in ("aec_ready", "aec_lag", "aec_db", "aec_match", "aec_played", "aec_checks", "aec_noroom"):
+        assert f'doc["{key}"]' in health

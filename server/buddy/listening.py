@@ -70,6 +70,8 @@ class ContextJudge:
         t = text.strip()
         if not t:
             return False
+        if intents.about_buddy(t):
+            return self._verdict(await self.addressed(t, last_reply, since_reply_s) is True, "checked: starts with its name")
         if intents.has_wake(t) or (mentioned and intents.wake_heard(t) and _wake_near_start(t)):
             # "Hey buddy" starting the sentence (even with the radio or someone talking just before): it's for Buddy.
             return self._verdict(True, "hey buddy")

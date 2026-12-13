@@ -92,6 +92,29 @@ class LiveVoice:
         await self.ws.send(json.dumps({"text": ""}))  # no more text: finish and close
 
     async def audio(self) -> AsyncIterator[bytes]:
+        """The sound, read off the socket as fast as it comes and held here until it's played. Reading only as fast
+        as the speaker plays left the connection unserviced, and a long answer was cut off ("keepalive ping
+        timeout"). Two minutes of speech is under 4 MB."""
+        got: asyncio.Queue = asyncio.Queue()
+
+        async def pump():
+            try:
+                async for chunk in self._read():
+                    got.put_nowait(chunk)
+                got.put_nowait(None)
+            except Exception as e:  # noqa: BLE001 - handed on to whoever is playing it
+                got.put_nowait(e)
+
+        reader = asyncio.create_task(pump())
+        try:
+            while (item := await got.get()) is not None:
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        finally:
+            reader.cancel()
+
+    async def _read(self) -> AsyncIterator[bytes]:
         carry = b""
         async for raw in self.ws:
             msg = json.loads(raw)
@@ -236,6 +259,7 @@ class SpeechStream:
             live = LiveVoice(self.hub.settings)
             await live.open()
         self.sent: list[str] = []
+        self.all_taken = False  # the live voice took the "that's all" marker: the backup mustn't wait for it
         timer = self.timer
 
         async def writer():
@@ -243,6 +267,7 @@ class SpeechStream:
             while True:
                 s = await self.queue.get()
                 if s is None:
+                    self.all_taken = True
                     await live.end()
                     return
                 if first and timer:
@@ -267,6 +292,8 @@ class SpeechStream:
         todo = list(getattr(self, "sent", []))
         first = True
         while True:
+            if not todo and getattr(self, "all_taken", False):
+                break
             s = todo.pop(0) if todo else await self.queue.get()
             if s is None:
                 break

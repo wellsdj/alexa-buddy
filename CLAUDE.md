@@ -17,6 +17,10 @@ Then, for every change:
 - **Say what it costs.** In your reply, give the change's memory, CPU and storage cost, and how much of each
   budget is left. If any budget passes 75%, say so plainly and suggest what to move.
 
+## The check-up
+`~/Buddy check-up.md` holds the user's own list of what to fix and Buddy's daily check. When asked to work on Buddy
+or "the check-up", read it first, tick off (`- [x]`) what you finish, and never copy it into the repo.
+
 ## House rules
 - When a bug is fixed, add a test for it (server: `server/tests/`; board: `server/tests/test_firmware_rules.py`).
 - Run the tests: `cd server && python3 -m pytest -q` (all must pass).

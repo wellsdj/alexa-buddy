@@ -135,7 +135,7 @@ class MemoryStore:
         matches = [m for m in self.list() if is_duplicate(m.text, text)]
         return max(matches, key=lambda m: similarity(m.text, text)) if matches else None
 
-    def render_for_prompt(self, max_chars: int = 1800) -> str:
+    def render_for_prompt(self, max_chars: int = 6000) -> str:
         items = self.list()
         if not items:
             return "(nothing yet)"
@@ -293,7 +293,7 @@ class MemoryManager:
                           for t in transcript if t.get("content"))[-6000:]
         messages = [
             {"role": "system", "content": EXTRACT_PROMPT.format(name=self.settings["assistant_name"])},
-            {"role": "user", "content": f"Existing memories:\n{self.store.render_for_prompt(3000)}\n\nConversation:\n{convo}"},
+            {"role": "user", "content": f"Existing memories:\n{self.store.render_for_prompt(8000)}\n\nConversation:\n{convo}"},
         ]
         try:
             res = await self.llm.chat(messages, tier="smart", json_mode=True, max_tokens=700, temperature=0.2)

@@ -37,6 +37,7 @@ DEFAULTS: dict[str, Any] = {
     "claude_judge_model": "claude-sonnet-5-5",  # "was that said to me?": Haiku got it wrong both ways (Dec 2026)
     "tts_engine": "auto",  # auto | elevenlabs | piper | browser
     "elevenlabs_voice_id": "JBFqnCBsd6RMkjVDRZzb",  # the voice in use; "George": warm British male
+    "checkup_file": "",  # the check-up page (checkup.py); empty = "Buddy check-up.md" in your home folder
     "music_folder": "",  # the tracks Buddy plays (music.py); empty = "Buddy Music" in your home folder
     "music_volume": 100,  # music on its own, 0-100, on top of Buddy's volume
     "alarm_sounds_folder": "",  # empty = look for a "sounds for buddy alarm" folder (Desktop, Documents...)

@@ -11,6 +11,8 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
+#include <lwip/sockets.h>
+#include <mdns.h>
 #include <SD.h>
 #include <SPI.h>
 #include <Preferences.h>
@@ -29,7 +31,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.11"
+#define FW_VERSION "1.8.12"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -308,6 +310,8 @@ static float heartbeatAt(uint32_t t, uint32_t blipMs) {
   return 0;
 }
 
+static volatile bool aecOn = true;  // the server can switch it off ("echo_cancel" setting)
+
 static void addHealth(JsonDocument &doc) {
   doc["heartbeat"] = hbLevel;
   doc["heap"] = ESP.getFreeHeap();  // internal RAM only
@@ -322,6 +326,16 @@ static void addHealth(JsonDocument &doc) {
   doc["loop_max_ms"] = loopMaxMs;
   doc["mic_max_us"] = micMaxUs;
   doc["aec_skipped"] = aecSkipped;
+  // Echo cancelling, in every report (until 1.8.12 only on connecting, so it always read as switch-on did).
+  doc["aec"] = (bool)aecOn;
+  doc["aec_ready"] = aec.ready();
+  doc["aec_lag"] = (int)aec.lag;
+  doc["aec_db"] = (int)aec.ec.erleDb;
+  doc["aec_match"] = (int)(aec.match * 100);  // under 15: the echo isn't clear enough to find
+  doc["aec_played"] = aec.played;
+  doc["aec_checks"] = aec.checks;
+  doc["aec_noroom"] = aec.noRoom;
+  doc["aec_resync"] = aec.resyncs;
   doc["cpu0"] = cpuBusy[0];
   doc["cpu1"] = cpuBusy[1];
   doc["cpu_top"] = cpuTop;
@@ -338,7 +352,6 @@ static void logSendFailed() {
   logOut.printf("[ws] couldn't send a message (free heap %u KB)\n", (unsigned)(ESP.getFreeHeap() / 1024));
 }
 
-static volatile bool aecOn = true;  // the server can switch it off ("echo_cancel" setting)
 
 static void aecTask(void *) {
   for (;;) {
@@ -1154,11 +1167,6 @@ static void sendHello() {
   doc["sd"] = sdOk;
   doc["recording"] = (bool)recording;
   doc["ssid"] = WiFi.SSID();
-  doc["aec"] = (bool)aecOn;
-  doc["aec_lag"] = (int)aec.lag;
-  doc["aec_db"] = (int)aec.ec.erleDb;
-  doc["aec_match"] = (int)(aec.match * 100);  // under 15: the echo isn't clear enough to find
-  doc["aec_resync"] = (int)aec.resyncs;
   if (joinResult.length()) {  // how the last "change Wi-Fi" went (the server says it out loud)
     doc["wifi_join"] = joinResult;
     doc["wifi_join_ssid"] = joinSsid;
@@ -1655,41 +1663,107 @@ static void uploadTask(void *) {
 // ------------------------------------------------------------------ connecting
 // A saved address (from USB setup) is tried first. If it doesn't answer, the next try looks the Mac up by name
 // instead: the Mac's address on the Wi-Fi can change (it did: .102 -> .45, and the light flashed red for days).
+// Looking for the Mac by name takes up to 3 s, so it runs in the background and loop() asks each pass whether it's
+// done (until 1.8.12 it waited, and the button, lights, mic and alarms all froze).
+static mdns_search_once_t *search = nullptr;
+
 static bool resolveServer() {
   static bool lookUpNext = false;
   bool fixed = cfgHost.length() && cfgHost != "auto";
-  if (fixed && !lookUpNext) {
-    lookUpNext = true;  // if this doesn't connect, look the Mac up next time
-    resolvedHost = cfgHost;
-    resolvedPort = cfgPort;
-    return true;
-  }
-  lookUpNext = false;
-  logOut.println("[mdns] looking for the Buddy server...");
-  int n = MDNS.queryService("buddy", "tcp");
-  // A half-finished answer can carry 0.0.0.0 (seen Dec 2026): skip those and use the first real address.
-  int pick = -1;
-  for (int i = 0; i < n && pick < 0; i++)
-    if (MDNS.address(i) != IPAddress(0, 0, 0, 0)) pick = i;
-  if (n > 0 && pick < 0) logOut.println("[mdns] the answer had no usable address");
-  if (pick < 0) {
-    logOut.println("[mdns] not found (is the server running on the same Wi-Fi?)");
-    if (fixed) {  // nothing found by name: back to the saved address
+  if (!search) {
+    if (fixed && !lookUpNext) {
+      lookUpNext = true;  // if this doesn't connect, look the Mac up next time
       resolvedHost = cfgHost;
       resolvedPort = cfgPort;
       return true;
     }
-    return false;
+    lookUpNext = false;
+    logOut.println("[mdns] looking for the Buddy server...");
+    search = mdns_query_async_new(nullptr, "_buddy", "_tcp", MDNS_TYPE_PTR, 3000, 4, nullptr);
+    if (search) return false;
   }
-  resolvedHost = MDNS.address(pick).toString();
-  resolvedPort = MDNS.port(pick);
-  logOut.printf("[mdns] found server at %s:%u\n", resolvedHost.c_str(), resolvedPort);
-  return true;
+  mdns_result_t *found = nullptr;
+  uint8_t n = 0;
+  if (search) {
+    if (!mdns_query_async_get_results(search, 0, &found, &n)) return false;  // still looking
+    mdns_query_async_delete(search);
+    search = nullptr;
+  }
+  // A half-finished answer can carry 0.0.0.0 (seen Dec 2026): skip those and use the first real address.
+  bool got = false;
+  for (mdns_result_t *r = found; r && !got; r = r->next)
+    for (mdns_ip_addr_t *a = r->addr; a && !got; a = a->next)
+      if (a->addr.type == ESP_IPADDR_TYPE_V4 && a->addr.u_addr.ip4.addr) {
+        resolvedHost = IPAddress(a->addr.u_addr.ip4.addr).toString();
+        resolvedPort = r->port;
+        got = true;
+      }
+  if (found) mdns_query_results_free(found);
+  if (got) {
+    logOut.printf("[mdns] found server at %s:%u\n", resolvedHost.c_str(), resolvedPort);
+    return true;
+  }
+  logOut.println("[mdns] not found (is the server running on the same Wi-Fi?)");
+  if (fixed) {  // nothing found by name: back to the saved address
+    resolvedHost = cfgHost;
+    resolvedPort = cfgPort;
+    return true;
+  }
+  return false;
+}
+
+// Is the Mac answering? Asked without waiting. The WebSocket library waits up to 5 s for a Mac that's asleep or
+// switched off, freezing everything, so it's only let near the network once the Mac has answered this.
+static uint32_t reachableAt = 0;
+
+static void probeServer() {
+  static int fd = -1;
+  static uint32_t started = 0;
+  if (fd < 0) {
+    if (millis() - started < 3000) return;
+    started = millis();
+    IPAddress ip;
+    if (!ip.fromString(resolvedHost)) {  // a name, not an address: let the library try it
+      if (resolvedHost.length()) reachableAt = millis() | 1;
+      return;
+    }
+    fd = lwip_socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    lwip_fcntl(fd, F_SETFL, O_NONBLOCK);
+    sockaddr_in to = {};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(resolvedPort);
+    to.sin_addr.s_addr = (uint32_t)ip;
+    lwip_connect(fd, (sockaddr *)&to, sizeof(to));
+    return;
+  }
+  fd_set w;
+  FD_ZERO(&w);
+  FD_SET(fd, &w);
+  timeval now = {0, 0};
+  bool done = lwip_select(fd + 1, nullptr, &w, nullptr, &now) > 0;
+  if (done) {
+    int err = 0;
+    socklen_t len = sizeof(err);
+    lwip_getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
+    if (!err) reachableAt = millis() | 1;
+  }
+  if (done || millis() - started > 2500) {
+    lwip_close(fd);
+    fd = -1;
+  }
+}
+
+static void pumpSocket() {
+  // Connected, or the Mac answered just now: the library can do its work. Otherwise only ask after the Mac.
+  if (wsConnected || (reachableAt && millis() - reachableAt < 8000)) ws.loop();
+  else probeServer();
 }
 
 static void startWebSocket() {
   lastConnectAttempt = millis();
   if (!resolveServer()) return;
+  if (wsConnected) return;  // it reconnected by itself while we were looking
   String path = "/ws?role=device&name=" DEVICE_NAME;
   if (cfgToken.length()) path += "&token=" + cfgToken;
   ws.disconnect();
@@ -1705,7 +1779,8 @@ static void maintainConnection() {
   bool up = WiFi.status() == WL_CONNECTED;
   if (up && !wasUp) {  // just got onto Wi-Fi (booted away from home, or it dropped): start the clock and name lookup again
     configTime(0, 0, "pool.ntp.org", "time.google.com", "time.cloudflare.com");
-    MDNS.end();
+    MDNS.end();  // (this also drops a search that was running)
+    search = nullptr;
     MDNS.begin(DEVICE_NAME);
     resolvedHost = "";
     lastConnectAttempt = 0;
@@ -1725,7 +1800,7 @@ static void maintainConnection() {
   // saved address too, or a Mac that changed address is never found.
   bool noTarget = resolvedHost.length() == 0;
   bool stale = !wsConnected && millis() - lastConnected > 30000;
-  if ((noTarget || stale) && millis() - lastConnectAttempt > (noTarget ? 10000 : 30000)) startWebSocket();
+  if (search || ((noTarget || stale) && millis() - lastConnectAttempt > (noTarget ? 10000 : 30000))) startWebSocket();
 }
 
 static void pumpMic() {
@@ -1940,7 +2015,7 @@ void loop() {
   uint32_t loopStart = millis();
   bool longJob = false;  // the SD test is meant to take a while: don't count it
   readUsb();
-  ws.loop();
+  pumpSocket();
   pumpMic();
   if (!replyPinsChecked && replySamples > 8000) {  // half a second into a reply: is it reaching the pins?
     replyPinsChecked = true;

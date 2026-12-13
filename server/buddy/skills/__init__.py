@@ -15,18 +15,19 @@ from .study import StudySkill
 from .kitchen import KitchenSkill
 from .device import DeviceSkill
 from .chat import ChatSkill
+from .checkup import CheckupSkill
 from ..llm import LLMError
 from .base import Reply
 
 log = logging.getLogger("buddy.brain")
 
-ALL = (AlarmSkill, MusicSkill, WeatherSkill, MemorySkill, MessagingSkill, WebSkill, SchoolSkill, StudySkill, KitchenSkill, DeviceSkill, ChatSkill)
-_ORDER = ("set_alarm", "set_timer", "set_reminder", "contact_someone", "schedule_check", "list_alarms", "cancel_alarm", "get_weather", "remember", "forget", "update_memory", "clear_memory", "set_volume", "music", "go_quiet", "drop_topic", "get_settings", "change_setting", "wifi", "switch_voice", "study_progress", "go_online", "save_account", "timetable", "notes", "cooking", "school", "online_job", "web_search", "think_harder")  # the order Claude sees them in (kept steady for caching)
+ALL = (AlarmSkill, MusicSkill, WeatherSkill, MemorySkill, MessagingSkill, WebSkill, SchoolSkill, StudySkill, KitchenSkill, DeviceSkill, ChatSkill, CheckupSkill)
+_ORDER = ("set_alarm", "set_timer", "set_reminder", "contact_someone", "schedule_check", "list_alarms", "cancel_alarm", "get_weather", "remember", "forget", "update_memory", "clear_memory", "set_volume", "music", "go_quiet", "drop_topic", "get_settings", "change_setting", "wifi", "switch_voice", "study_progress", "go_online", "save_account", "timetable", "notes", "cooking", "school", "online_job", "web_search", "think_harder", "past_chats", "checkup")  # the order Claude sees them in (kept steady for caching)
 _BY_NAME = {t["function"]["name"]: t for skill in ALL for t in skill.TOOLS}
 TOOLS = [_BY_NAME[n] for n in _ORDER]
 
 
-class Skills(AlarmSkill, MusicSkill, WeatherSkill, MemorySkill, MessagingSkill, WebSkill, SchoolSkill, StudySkill, KitchenSkill, DeviceSkill, ChatSkill):
+class Skills(AlarmSkill, MusicSkill, WeatherSkill, MemorySkill, MessagingSkill, WebSkill, SchoolSkill, StudySkill, KitchenSkill, DeviceSkill, ChatSkill, CheckupSkill):
     async def _run_tool(self, name: str, a: dict, conv, ctx: dict) -> tuple[str, str, list]:
         """Returns (result for the model, spoken confirmation or '', device actions)."""
         ctx.setdefault("tools", []).append(name)

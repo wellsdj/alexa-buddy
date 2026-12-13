@@ -14,18 +14,22 @@ log = logging.getLogger("buddy.brain")
 class MusicSkill:
     TOOLS = [
         {"type": "function", "function": {
-            "name": "music", "description": "Play the tracks in the user's own music folder. action: play (query = a song, artist, "
+            "name": "music", "description": "Play the tracks in the user's own music folder: music they love, where each folder is "
+                                            "one of their playlists. action: play (query = a song, artist, "
                                             "album, style or playlist that's in the folder; no query = a mix of everything; "
                                             "playlists and albums play in order, shuffle = true for a random order), shuffle "
                                             "and unshuffle (what's playing now), "
-                                            "pause, resume, next, previous, volume (volume_percent 0-100), now_playing, list "
+                                            "pause, resume, next, previous (count = how many songs), seek (seconds: forward, or "
+                                            "negative to go back), loop (query = song, playlist or off), volume (volume_percent 0-100), now_playing, list "
                                             "(what's in the folder: use it for moods like 'something chill', then play the "
                                             "closest thing there), download (gets free, legal tracks of one style: query = "
-                                            "the style, count = how many, up to 200; only when they ask). There's no Spotify.",
+                                            "the style, count = how many, up to 200; only when they ask). favourite or unfavourite "
+                                            "acts on the song that's on (play query favourites plays them). There's no Spotify.",
             "parameters": {"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["play", "shuffle", "unshuffle", "pause", "resume", "next", "previous", "volume", "now_playing",
-                                                        "list", "download"]},
-                "query": {"type": "string"}, "shuffle": {"type": "boolean"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]},
+                                                        "seek", "loop", "playlists", "favourite", "unfavourite", "list",
+                                                        "download"]},
+                "query": {"type": "string"}, "seconds": {"type": "integer"}, "shuffle": {"type": "boolean"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]},
                 "volume_percent": {"type": "integer"}}, "required": ["action"]}}},
     ]
 
@@ -53,7 +57,21 @@ class MusicSkill:
             if act == "pause":
                 return mu.pause()
             if act in ("next", "previous"):
-                return mu.skip(back=act == "previous")
+                return mu.skip(back=act == "previous", count=a.get("count") or 1)
+            if act == "seek":
+                return mu.seek(float(a.get("seconds") or 0), absolute=bool(a.get("absolute")))
+            if act == "loop":
+                q = (a.get("query") or "song").lower()
+                return mu.repeat("" if q == "off" else "all" if q in ("playlist", "album", "all") else "song")
+            if act in ("favourite", "unfavourite"):
+                return mu.favourite(act == "favourite")
+            if act == "playlists":
+                await mu.scan(if_older_s=5)
+                names = list(mu.library.playlists())
+                if not names:
+                    return "No playlists yet. Make a folder in your music folder and it becomes one."
+                listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+                return f"Your playlists are {listed}."
             if act == "volume":
                 return mu.set_volume(a.get("volume_percent", 50))
             if act == "now_playing":

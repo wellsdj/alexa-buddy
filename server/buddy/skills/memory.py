@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
-from .. import intents
+from .. import chats, intents
 from .base import Reply
 
 
@@ -26,7 +27,22 @@ class MemorySkill:
         {"type": "function", "function": {
             "name": "clear_memory", "description": "Erase all memories. Only after the user explicitly confirmed.",
             "parameters": {"type": "object", "properties": {"confirmed": {"type": "boolean"}}, "required": ["confirmed"]}}},
+        {"type": "function", "function": {
+            "name": "past_chats", "description": "Look back through earlier chats with them (every one is saved). Use "
+                                                 "it when they mention something said before that you can't see now. "
+                                                 "query = a few key words; day = today, yesterday or YYYY-MM-DD.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "day": {"type": "string"}}}}},
     ]
+
+    async def tool_past_chats(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
+        found = chats.search(Path(self.settings.data_dir) / "chats.jsonl", a.get("query", ""), a.get("day", ""),
+                             self.now().replace(tzinfo=None))
+        return found, "", []
+
+    async def intent_new_chat(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        await self.end_conversation(conv)  # summarised and saved, then a clean page
+        conv.pending, conv.cooking = None, ""
+        return Reply("Right, fresh page.", intent="new_chat")
 
     async def tool_remember(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         m, created = self.memory.add(a["text"], a.get("category", "other"), pinned=True, source="user")
@@ -46,6 +62,7 @@ class MemorySkill:
     async def tool_clear_memory(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         if a.get("confirmed") and time.time() - conv.clear_requested < 120:
             n = self.memory.clear()
+            (Path(self.settings.data_dir) / "chats.jsonl").unlink(missing_ok=True)
             conv.clear_requested = 0
             return "cleared", f"Done. I've wiped my memory, {n} things. There's a backup if you change your mind.", []
         conv.clear_requested = time.time()

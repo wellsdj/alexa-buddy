@@ -136,6 +136,8 @@ struct AecPipeline {
   int adrift = 0;                   // blocks in a row with the two counts out of step
   uint32_t resyncs = 0;
   float match = 0;                  // how clearly the last delay check heard the echo (0 to 1; 0.15 is enough)
+  uint32_t played = 0;              // mic blocks during which Buddy was making sound (0: it never noticed)
+  uint32_t checks = 0, noRoom = 0;  // delay checks finished, and ones that got no memory
 
   // Must be called (with zeroed memory) before any audio runs.
   void attach(int16_t *refMem, int16_t *histMem) {
@@ -159,7 +161,7 @@ struct AecPipeline {
 
   // Cleans io[0..n-1] in place (when it can). Every block the mic hears must come through here, even when there's
   // no time to clean it (cancel = false): the echo is found by counting samples, so one left out puts everything
-  // after it in the wrong place (Dec 2026: 2 s skipped at switch-on, and the canceller never found the echo).
+  // after it in the wrong place: after 2 s skipped, the echo was never found again.
   void processMic(int16_t *io, int n, bool cancel = true) {  // n <= 512
     if (!snapSet && refCount > 0) {
       snap = (int32_t)(refCount - micCount) - n;  // this block lines up with the newest block played
@@ -194,6 +196,7 @@ struct AecPipeline {
       return;
     }
     lastLoud = micCount;
+    played++;
     // Measure the delay at the start of each stretch of talking (after 0.3 s of it) and every 10 s.
     if (micCount - loudSince > AEC_WIN && (L < 0 || micCount - lastMeasured > 160000)) {
       wantDelay = true;
@@ -253,6 +256,7 @@ struct AecPipeline {
     if (!micBuf || !refBuf) {
       free(micBuf);
       free(refBuf);
+      noRoom++;
       return false;
     }
     uint32_t end = micCount;
@@ -267,6 +271,7 @@ struct AecPipeline {
     printf("delay check: best %d strength %.3f\n", best, strength);
 #endif
     match = strength;
+    checks++;
     if (best >= 0) {
       int L = AEC_MAX_LAG - best;
       if (L != lag) {

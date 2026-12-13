@@ -31,14 +31,26 @@ log = logging.getLogger("buddy.music")
 AUDIO = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".aif", ".aiff", ".ogg", ".oga", ".opus", ".wma", ".webm", ".mp4"}
 LISTS = {".m3u", ".m3u8"}
 MAX_TRACKS = 20000
-AHEAD_S = 0.6  # how far ahead of the board to keep
+AHEAD_S = 1.2  # how far ahead of the board to keep (it holds 1.5 s of music; more rides out weak Wi-Fi)
 SETTLE_S = 0.7  # Buddy must have been quiet this long before music starts again (it dips to idle between steps)
 CHUNK = 3200
 GENERIC = {"music", "some music", "something", "anything", "a song", "some songs", "songs", "tunes", "some tunes",
            "something good", "my music", "my songs", "my favourites", "my favorites", "something nice", "a tune",
-           "everything", "all my music", "all my songs", "shuffle", "a mix", "some bangers", "bangers"}
+           "everything", "all my music", "all my songs", "shuffle", "a mix", "some bangers", "bangers",
+           "music i love", "the music i love", "something i love", "my favourite music", "my favorite music"}
 _FILLER = re.compile(r"^(?:(?:me|us|some|a bit of|a little|a few|my|the|songs? by|music by|anything by|something by|"
                      r"album|playlist)\s+)+|\s+(?:playlist|album|music|songs|tunes|please)$")
+
+
+# Background folders: a different one first each time ("play it in order" puts them back).
+MIXED = {"jazz", "piano", "more piano", "lofi", "ambience", "ambient", "background", "favourites", "favorites"}
+# Folders whose sound goes round and round for three hours, then fades away (to fall asleep to).
+NOISE = re.compile(r"\b(white|brown|pink) noise\b|\brain sounds?\b", re.I)
+NOISE_FOR_S = 3 * 3600
+FADE_S = 120
+# A folder named for a style gives its songs that style when the file doesn't say.
+STYLES = ("jazz", "piano", "classical", "lofi", "ambient", "rock", "pop", "house", "techno", "hip hop", "rap",
+          "soul", "funk", "blues", "country", "folk", "reggae", "metal", "white noise")
 
 
 class MusicError(Exception):
@@ -142,6 +154,8 @@ class Library:
                     continue
                 t.mtime = mtime
             t.playlists = list(p.relative_to(folder).parts[:-1])
+            if not t.genre:
+                t.genre = next((s for s in STYLES for name in t.playlists if s in norm(name)), "")
             tracks.append(t)
         self.listed = self._read_lists(lists, tracks)
         self.tracks, self.bad, self.scanned_at = tracks, bad, time.monotonic()
@@ -323,6 +337,7 @@ class MusicPlayer:
         self.rate = 0
         self.bytes_out = 0
         self.task: asyncio.Task | None = None
+        self.loop, self._stream, self.ends_at = "", None, 0.0
         self._jump = False  # skipped or changed: drop what's being decoded
         self._scanning = asyncio.Lock()
         self._idle_since: float | None = None
@@ -380,6 +395,11 @@ class MusicPlayer:
                     f"{self.library.folder.name} on the Mac, or ask me to download some free music.")
         if not any(x.role == "device" for x in self.hub.sessions.values()):
             return "My speaker's switched off at the moment, so I can't play music."
+        if re.search(r"\bfavou?rites?\b|\bsongs? i (like|love)d?\b", query, re.I):
+            loved = [t for t in self.library.tracks if t.path in self.favourites()]
+            if loved:
+                self._set(random.sample(loved, len(loved)), loved)
+                return "Playing your favourites."
         if not query or norm(query) in GENERIC:
             self._set(random.sample(self.library.tracks, n))
             return "Here's a mix of your music."
@@ -387,12 +407,16 @@ class MusicPlayer:
         if not found:
             return f"I couldn't find {query} in your music folder."
         what, name, tracks = found
+        if NOISE.search(name) or NOISE.search(query):
+            self._set(tracks)
+            self.loop, self.ends_at = "all", time.monotonic() + NOISE_FOR_S
+            return f"Playing {name} for three hours, then it'll fade out."
         if what == "track":
             # the song asked for, then carry on with the rest, mixed up
             rest = [t for t in self.library.tracks if t.path != tracks[0].path]
             self._set(tracks + random.sample(rest, len(rest)))
             return f"Playing {tracks[0].spoken()}."
-        if shuffle or what not in ("playlist", "album"):  # an artist or a style has no order of its own
+        if shuffle or what not in ("playlist", "album") or norm(name) in MIXED:  # an artist or a style has no order of its own
             self._set(random.sample(tracks, len(tracks)), tracks)
             return f"Shuffling {name}." if shuffle else f"Playing {name}."
         self._set(tracks)
@@ -412,7 +436,8 @@ class MusicPlayer:
         return "Back in order."
 
     def _set(self, tracks: list[Track], ordered: list[Track] | None = None) -> None:
-        self.queue, self.at, self.pos = list(tracks), 0, 0.0
+        self.queue, self.at, self.pos, self.loop = list(tracks), 0, 0.0, ""
+        self.ends_at = 0.0
         self.ordered = list(ordered or tracks)
         self.paused, self._jump, self.error = False, True, ""
 
@@ -420,10 +445,47 @@ class MusicPlayer:
         self.paused = True
         return ""
 
-    def skip(self, back: bool = False) -> str:
+    def heard(self) -> float:
+        """Where in the song you've actually got to (what's been sent runs a bit ahead of what's been played)."""
+        st = self._stream
+        if not st:
+            return self.pos
+        return max(0.0, self.pos - max(0.0, st["sent"] / (st["rate"] * 2) - (time.monotonic() - st["from"])))
+
+    def seek(self, seconds: float, absolute: bool = False) -> str:
         if self.now is None:
             return "Nothing's playing right now."
-        self.at = max(0, self.at - 1) if back else self.at + 1
+        self.pos = max(0.0, seconds if absolute else self.heard() + seconds)
+        self.paused, self._jump = False, True
+        return ""
+
+    def repeat(self, what: str) -> str:
+        """what: "song", "all" (the playlist round and round) or "" to stop looping."""
+        if self.now is None:
+            return "Nothing's playing right now."
+        self.loop = what
+        return {"song": "Looping this song.", "all": "Looping the whole lot."}.get(what, "Looping off.")
+
+    def _finished(self) -> None:
+        """The song ran out."""
+        self.pos = 0.0
+        if self.loop == "song":
+            return
+        self.at += 1
+        if self.now is None and self.loop == "all":
+            self.at = 0
+        if self.now is None:
+            self.paused = True
+
+    def skip(self, back: bool = False, count: int = 1) -> str:
+        if self.now is None:
+            return "Nothing's playing right now."
+        count = max(1, int(count or 1))
+        self.at = max(0, self.at - count) if back else self.at + count
+        if self.at >= len(self.queue) and self.loop == "all":
+            self.at %= len(self.queue)
+        if self.loop == "song":
+            self.loop = ""
         self.pos, self._jump = 0.0, True
         if self.now is None:
             self.paused = True
@@ -436,6 +498,28 @@ class MusicPlayer:
         self.settings.update({"music_volume": percent})
         return f"Music at {percent} percent."
 
+    def favourites(self) -> list[str]:
+        try:
+            return list(json.loads((self.settings.data_dir / "favourites.json").read_text()))
+        except (OSError, ValueError):
+            return []
+
+    def favourite(self, on: bool = True) -> str:
+        """Keep (or drop) the song that's on."""
+        if self.now is None:
+            return "Play the song first, then tell me you love it."
+        loved = [p for p in self.favourites() if p != self.now.path]
+        if on:
+            loved.append(self.now.path)
+        (self.settings.data_dir / "favourites.json").write_text(json.dumps(loved))
+        return f"Added {self.now.title} to your favourites." if on else f"Taken {self.now.title} out of your favourites."
+
+    def fade(self) -> float:
+        """1 normally; sliding to 0 over the last couple of minutes of a timed sound."""
+        if not self.ends_at:
+            return 1.0
+        return max(0.0, min(1.0, (self.ends_at - time.monotonic()) / FADE_S))
+
     def now_playing(self) -> str:
         return f"This is {self.now.spoken()}." if self.active else "Nothing's playing right now."
 
@@ -444,7 +528,7 @@ class MusicPlayer:
         """The desk units free to play music: everything waits while Buddy listens, talks, rings or is on a call."""
         devices = [s for s in self.hub.sessions.values() if s.role == "device"]
         calls = getattr(self.hub, "calls", None)
-        free = [s for s in devices if s.state == "idle" and not s.ringing]
+        free = [s for s in devices if _free(s)]
         if not free or getattr(calls, "current", None):
             self._idle_since = None
             return []
@@ -462,6 +546,8 @@ class MusicPlayer:
                     dec.close()
                     dec = None
                 jumped, self._jump = self._jump, False
+                if self.ends_at and time.monotonic() >= self.ends_at:  # faded right out: off
+                    self.paused, self.ends_at = True, 0.0
                 targets = self._targets() if self.active else []
                 if stream and (jumped or not targets or {s.id for s in stream["to"]} != {s.id for s in targets}):
                     # The board drops what it hadn't played yet: carry on from what was really heard.
@@ -472,13 +558,13 @@ class MusicPlayer:
                             dec.close()
                             dec = None
                     await self._end(stream)
-                    stream, self.playing = None, False
+                    stream, self._stream, self.playing = None, None, False
                 if not targets:
                     self.playing = False
                     await asyncio.sleep(0.1)
                     continue
                 if stream is None:
-                    stream = await self._begin(targets)
+                    stream = self._stream = await self._begin(targets)
                 if dec is None:
                     dec = await asyncio.to_thread(Decoder, self.now.path, stream["rate"], self.pos)
                     log.info("music: playing %s", self.now.spoken())
@@ -487,9 +573,8 @@ class MusicPlayer:
                     continue
                 if not pcm:  # the end: straight on to the next one
                     dec.close()
-                    dec, self.pos, self.at = None, 0.0, self.at + 1
-                    if self.now is None:
-                        self.paused = True
+                    dec = None
+                    self._finished()
                     continue
                 misses = 0
                 await self._send(stream, pcm)
@@ -518,8 +603,9 @@ class MusicPlayer:
 
     async def _send(self, stream: dict, pcm: bytes) -> None:
         volume = int(self.settings["music_volume"])
-        if volume < 100:  # squared: sounds like an even turn of the knob
-            pcm = (np.frombuffer(pcm, "<i2") * (volume / 100) ** 2).astype("<i2").tobytes()
+        gain = (volume / 100) ** 2 * self.fade()  # squared: sounds like an even turn of the knob
+        if gain < 1:
+            pcm = (np.frombuffer(pcm, "<i2") * gain).astype("<i2").tobytes()
         per_s = stream["rate"] * 2
         for i in range(0, len(pcm), CHUNK):
             played = time.monotonic() - stream["from"]
@@ -528,7 +614,7 @@ class MusicPlayer:
                 stream["from"] += -ahead
             elif ahead > AHEAD_S:
                 await asyncio.sleep(ahead - AHEAD_S)
-            if self._jump or self.paused or any(s.state != "idle" or s.ringing for s in stream["to"]):
+            if self._jump or self.paused or not all(_free(s) for s in stream["to"]):
                 return
             part = pcm[i:i + CHUNK]
             for s in stream["to"]:
@@ -541,6 +627,11 @@ class MusicPlayer:
     async def _end(self, stream: dict) -> None:
         for s in stream["to"]:
             await s.send_json({"type": "audio_end", "seq": stream["seq"][s.id], "bytes": stream["sent"]})
+
+
+def _free(s) -> bool:
+    """Music can play: nothing going on, or only a quiet "was that for me?" check."""
+    return (s.state == "idle" or getattr(s, "quietly", False)) and not s.ringing
 
 
 def _fw(session) -> tuple[int, ...]:

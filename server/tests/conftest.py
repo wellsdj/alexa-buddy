@@ -19,7 +19,7 @@ def settings(tmp_path):
     s.set_secret("ANTHROPIC_API_KEY", "sk-ant-test")
     s.set_secret("ELEVENLABS_API_KEY", "el_test")
     s.update({"room_listening_on": True, "reword_replies": False, "fact_check": False,  # exact replies in asserts
-              "music_folder": str(tmp_path / "Buddy Music")})  # never the real music folder
+              "music_folder": str(tmp_path / "Buddy Music"), "checkup_file": str(tmp_path / "check-up.md")})  # never the real music folder
     # Sounds mustn't depend on what time the tests are run: the evening quiet hours are off unless a test sets them.
     s.update({"evening_quiet_from": 0, "evening_quiet_until": 0})
     return s
@@ -58,3 +58,15 @@ def no_real_for_buddy_check(monkeypatch, request):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_for_buddy_check: use ContextJudge.addressed with a fake Claude")
+
+
+@pytest.fixture(autouse=True)
+def no_live_voice(monkeypatch, request):
+    """The live voice is a real connection to ElevenLabs: tests never make it (they use the pretend one)."""
+    from buddy.speech import LiveVoice
+    from buddy.tts import TTSUnavailable
+
+    async def refuse(self):
+        raise TTSUnavailable("no live voice in tests")
+    if request.node.name != "test_live_voice_talks_to_elevenlabs_the_documented_way":  # fakes the socket itself
+        monkeypatch.setattr(LiveVoice, "open", refuse)

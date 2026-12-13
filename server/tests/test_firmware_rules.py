@@ -281,7 +281,7 @@ def test_audio_is_never_half_written_to_a_stream():
 def test_saved_address_falls_back_to_finding_the_mac_by_name():
     start = SRC.index("static bool resolveServer()")
     body = SRC[start:SRC.index("\n}\n", start)]
-    assert "lookUpNext" in body and "MDNS.queryService" in body
+    assert "lookUpNext" in body and "mdns_query_async_new" in body
     fixed_return = body.index("resolvedHost = cfgHost")
     assert body.index("lookUpNext = true") < fixed_return, "a saved address must hand over to a name lookup next"
     start = SRC.index("static void maintainConnection()")
@@ -306,7 +306,7 @@ def test_echo_delay_check_lets_the_idle_task_run():
 def test_mdns_answer_of_0_0_0_0_is_not_used():
     start = SRC.index("static bool resolveServer()")
     body = SRC[start:SRC.index("\n}\n", start)]
-    assert "IPAddress(0, 0, 0, 0)" in body and "MDNS.address(0)" not in body
+    assert "a->addr.u_addr.ip4.addr)" in body  # only a real (non-zero) address is taken
 
 
 def test_echo_canceller_host_simulation(tmp_path):
@@ -323,3 +323,10 @@ def test_echo_canceller_host_simulation(tmp_path):
     removed = [float(x) for x in re.findall(r"echo removed [\d.-]+ s: ([\d.-]+) dB", out)]
     assert removed and min(removed) > 3, out
     assert "untouched: yes" in out, out
+
+
+def test_loop_never_waits_for_the_mac():
+    """Searching by name (3 s) and connecting to a sleeping Mac (5 s) froze the button, lights, mic and alarms."""
+    assert "MDNS.queryService" not in SRC and "mdns_query_async_new" in SRC
+    body = SRC[SRC.index("void loop()"):]
+    assert "pumpSocket();" in body and "  ws.loop();" not in body

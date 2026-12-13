@@ -78,6 +78,19 @@ def has_wake(text: str) -> bool:
     return bool(WAKE_PREFIX.match(text or ""))
 
 
+# The name with no "hey" and no pause after it, going straight into something that isn't a question or an order:
+# talking about Buddy ("Buddy merch would be brilliant"), which used to count as calling it.
+_BARE_NAME = re.compile(r"^\s*(buddy|budd?ie|body|bodie|bud)\b(?!\s*[,.!?:-]|\s*$)\s*(?P<next>[a-z']+)?", re.I)
+_CALLS = set("what what's whats when where who how why which can could would will set play turn tell remind stop cancel "
+             "add make put check find give text call show start change go read wake volume do did off snooze pause "
+             "skip please quick i i'm i've are is have".split())
+
+
+def about_buddy(text: str) -> bool:
+    m = _BARE_NAME.match(text or "")
+    return bool(m) and (m.group("next") or "").lower() not in _CALLS
+
+
 # "Off" and friends: Buddy goes quiet and stops listening to the room until the next "hey buddy".
 _OFF_CORE = (r"(turn|switch|power|shut) (yourself |it )?(off|down)|(you can )?(turn|switch) off|off|"
              r"power down|go (to sleep|away|quiet)|sleep|shut up|be quiet|quiet|silence|hush|shush|"
@@ -253,6 +266,16 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
     voice = _voice(t)
     if voice:
         return voice
+    if re.fullmatch(r"(start (a )?)?(new|fresh) (chat|conversation)( please)?|(a )?fresh start|"
+                    r"let'?s (start (a new chat|fresh)|have a fresh start)", t):
+        return Intent("new_chat")
+    m = re.fullmatch(r"(?:add|put)(?: (?:this|a note))? (?:to|on|in) (?:the |your )?check ?-?up(?: file| list)?[:,]?"
+                     r" (.+)|(?:note for|for) the check ?-?up[:,]? (.+)", t)
+    if m:
+        return Intent("checkup", {"action": "add", "note": m.group(1) or m.group(2)})
+    if re.fullmatch(r"(do|run)( a| your| the)? (daily )?check ?-?up|what (do you|does buddy) need( to)? work on|"
+                    r"what needs work|read( me)? the check ?-?up", t):
+        return Intent("checkup", {"action": "read"})
     music = _music(t)
     if music:
         return music
@@ -301,9 +324,60 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
     return None
 
 
+def _music_move(t: str) -> Intent | None:
+    """Looping, and moving about: "skip 2 minutes", "go back 3 songs", "start it again"."""
+    t = re.sub(r" please$", "", t)
+    if re.fullmatch(r"(stop|no more) (looping|repeating)( it| this| the song)?|(turn |switch )?(loop|repeat) off|"
+                    r"(turn|switch) off( the)? (loop|repeat)|unloop( it| this)?", t):
+        return Intent("music", {"action": "loop", "query": "off"})
+    if re.fullmatch(r"(loop|repeat)( the| this| my)? (playlist|album|list|queue)|loop (everything|them all)|"
+                    r"(put|play) (the|this) (playlist|album) on (loop|repeat)", t):
+        return Intent("music", {"action": "loop", "query": "playlist"})
+    if re.fullmatch(r"loop( it| this| that)?( (song|track|tune|one))?|repeat (this|the) (song|track|tune)|"
+                    r"(put|play) (it|this|that)( song| track)? on (loop|repeat)|(turn |switch )?(loop|repeat) on", t):
+        return Intent("music", {"action": "loop", "query": "song"})
+    if re.fullmatch(r"(start|play) (it|this|that|the song|this song) (again|over|from the (start|beginning|top))( again)?|"
+                    r"restart( it| this| the song| this song)?|(go )?(back )?(to|from) the (start|beginning|top)", t):
+        return Intent("music", {"action": "seek", "seconds": 0, "absolute": True})
+    m = re.fullmatch(r"(skip|next|jump|go forward|go back|back|skip back)( forward| ahead| on)? ([2-9]|1\d) "
+                     r"(songs|tracks|tunes)", words_to_digits(t))
+    if m:
+        return Intent("music", {"action": "previous" if "back" in m.group(1) else "next", "count": int(m.group(3))})
+    if re.fullmatch(r"go back (a|1|one) (song|track|tune)", t):
+        return Intent("music", {"action": "previous"})
+    m = re.fullmatch(r"(?P<verb>fast forward|skip ahead|skip forward|jump ahead|jump forward|go forward|wind forward|"
+                     r"forward|skip|jump|rewind|go back|skip back|jump back|wind back)( on| ahead| forward)?"
+                     r"( (by )?(?P<amount>.+?))?( (of|on|in) (this|the) (song|track))?", t)
+    if not m:
+        return None
+    verb, amount = m.group("verb"), m.group("amount")
+    sign = -1 if "back" in verb or verb == "rewind" else 1
+    if not amount:
+        if verb in ("skip", "jump", "go back", "forward", "go forward"):
+            return None  # "skip" is the next song; "go back" alone could mean anything
+        return Intent("music", {"action": "seek", "seconds": -15 if sign < 0 else 30})
+    amount = words_to_digits(amount)
+    found = find_duration(amount)
+    if not found or not re.fullmatch(r"(a |an |about )?[\d. ]*\s*(and a half )?(hours?|minutes?|mins?|seconds?|secs?)"
+                                     r"( and a half)?( and \d+ (seconds?|secs?))?", amount):
+        return None
+    return Intent("music", {"action": "seek", "seconds": sign * found[0]})
+
+
 def _music(t: str) -> Intent | None:
     """The music folder: the quick ones. Anything fancier ("play something chill for studying") goes to Claude."""
     t = re.sub(r"^(buddy|ok|okay|hey)[ ,]+", "", t)
+    move = _music_move(t)
+    if move:
+        return move
+    if re.fullmatch(r"(add|save|put) (this|it|that)( song| track| one)? (to|in|into) (my )?favou?rites|"
+                    r"(favou?rite|save) (this|it)( song| track| one)?|i love this (song|track|one|tune)", t):
+        return Intent("music", {"action": "favourite"})
+    if re.fullmatch(r"(remove|take) (this|it|that)( song| track| one)? (out of|from) (my )?favou?rites|"
+                    r"unfavou?rite (this|it)", t):
+        return Intent("music", {"action": "unfavourite"})
+    if re.fullmatch(r"(what|which) playlists (have i got|do i have|are there)|what('?s| is) in my music( folder)?", t):
+        return Intent("music", {"action": "playlists"})
     if re.fullmatch(r"(pause|stop|turn off|kill|mute)( the)? (music|song|spotify|tune)s?|pause( it| that)?|music off", t):
         return Intent("music", {"action": "pause"})
     if re.fullmatch(r"(resume|unpause|carry on|continue|play|start|put on|turn on)( the)? (music|song|spotify|tunes)"

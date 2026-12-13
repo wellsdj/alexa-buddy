@@ -181,7 +181,7 @@ just describe what you see and ask what it means.
 
 **Memory.** Buddy learns from your chats in the background and tidies its memory once a day. It merges duplicates and drops trivia, but never anything you asked it to remember. You can see and edit everything on the web page's **Memory** tab.
 
-**Music.** Put songs (mp3, m4a, wav, flac) in the "Buddy Music" folder in your home folder; each folder inside it is a playlist, played in file-name order ("01 - Artist - Title.mp3"). Say "play some lofi", "play my gym playlist", "shuffle my gym playlist", "turn shuffle off", "skip", "go back", "play the song Afterglow", "what's this song", "stop". "Download some free jazz" fetches free, legal tracks from the Internet Archive. There's no Spotify.
+**Music.** Put songs (mp3, m4a, wav, flac) in the "Buddy Music" folder in your home folder; each folder inside it is a playlist, played in file-name order ("01 - Artist - Title.mp3"). Say "play some lofi", "play my gym playlist", "shuffle my gym playlist", "turn shuffle off", "skip", "go back 3 songs", "skip two minutes", "rewind 30 seconds", "start it again", "loop this", "loop the playlist", "stop looping", "what playlists have I got", "previous song", "play the song Afterglow", "what's this song", "stop". "Download some free jazz" fetches free, legal tracks from the Internet Archive. There's no Spotify.
 
 **Volume** goes 0-30. Turn Buddy up and the radio down: the radio's own hiss drops with it. Over 20 Buddy asks "are you sure?" first.
 

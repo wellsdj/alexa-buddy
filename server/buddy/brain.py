@@ -15,11 +15,12 @@ import logging
 import random
 import re
 import time
+from pathlib import Path
 from dataclasses import dataclass, field
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from . import intents, loudness, timing
+from . import chats, intents, loudness, timing
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -117,6 +118,8 @@ class Conversation:
                              **({"speaker": speaker} if speaker else {})})
         self.history = self.history[-200:]  # a safety cap: the summary normally keeps it well under this
         self.transcript.append({"role": role, "content": f"[{speaker}] {content}" if speaker else content})
+        if self.path:
+            chats.add(Path(self.path).with_name("chats.jsonl"), role, content, speaker)
         self.last_active = time.time()
         if role == "assistant":
             self.last_reply = content  # also lines said by a job or an announcement, so "that" means the right thing
@@ -213,6 +216,7 @@ What you remember about the user (numbers are ids for editing):
 Rules:
 - Use tools for alarms, timers, reminders, weather, memory, volume, music and changing your voice. Times are 24h HH:MM local.
 - Music: you can't use Spotify any more (or any streaming site). You play the tracks in their music folder on the Mac.
+- Earlier chats: every conversation is saved. If they mention something you can't see here or in your memories, call past_chats before saying you don't remember.
 - Their words come through speech-to-text and are often wrong: work out the likeliest thing they meant from how it \
 sounds ("set a lemon for seven" is an alarm) and do it. Assume the obvious rather than ask, unless a wrong guess would \
 send, book, pay for or delete something.
@@ -237,11 +241,21 @@ web search for the right name, thinking it through) before giving up. Simple thi
 you to drop one subject ("enough about that") means drop_topic, then carry on normally."""
 
 
+def _joined(confirmations: list[str]) -> str:
+    """"Okay, I'll remind you to X. And I'll remind you to Y." - not "Okay, ... Okay, ..."."""
+    return " ".join(c if not i else re.sub(r"^(Okay|Done|Alright|Sure),? ", "And ", c) for i, c in enumerate(confirmations))
+
+
+# A ceiling only, so a long story is never chopped off mid-sentence (400 did that at about 280 words). The prompt
+# keeps everyday answers short, and only what's actually written is paid for.
+LONGEST_ANSWER = 2000
+
 # The quick version (setting fast_haiku): shorter, and split so the fixed part (with the tool list) is
 # cached by Anthropic between turns. Only the part that changes (time, weather, memories) is sent fresh.
 SYSTEM_STATIC = """You are {name}, {user_ref} voice assistant and a friend, not a gadget. Everything you say is spoken aloud.
 - Warm, relaxed British English, a bit of dry humour when it fits. No assistant phrases ("Certainly!", "Great question").
-- Answer in one or two short spoken sentences; go longer only when asked. No markdown, lists, emojis or links.
+- Answer in one or two short spoken sentences; go longer only when asked, and then give it in full without \
+remarking on its length. No markdown, lists, emojis or links.
 - Tasks (alarms, timers, reminders, volume, weather, quick facts): do it and confirm in a few words, e.g. "Done, alarm's \
 set for 7." No follow-up offers.
 - Chat: be natural, and ask something back now and then. Never call yourself a device or a speaker.
@@ -284,6 +298,7 @@ saying you couldn't, and then say what you tried.
 Tools:
 - Use them for alarms, timers, reminders, weather, memory, volume, music and changing your voice. Times are 24h \
 HH:MM local.
+- Earlier chats: every conversation is saved. If they mention something you can't see here or in your memories, call past_chats before saying you don't remember.
 - Going online: call go_online straight away with what they said. They don't need to give an exact address: a \
 name like "ClubSpark" or "a tennis court booking site near me" is enough, it finds the site itself.
 - Use the whole conversation (older parts summarised in the notes): never ask for what they already said; carry \
@@ -501,8 +516,8 @@ class Brain(Skills):
             reply.follow_up = True
         elif mode == "off":
             reply.follow_up = False
-        if reply.intent == "off":
-            reply.follow_up = False  # it's going to sleep: don't keep listening
+        if reply.intent in ("off", "thanks"):
+            reply.follow_up = False  # that's the end of it: don't keep listening
         if conv.cooking and reply.text and reply.intent not in ("off", "stop"):
             reply.follow_up = True  # hands busy: no "hey buddy" needed between steps
         if LEAVING.search(reply.text or ""):
@@ -839,7 +854,7 @@ class Brain(Skills):
                 f"({self.settings['timezone']})",
             place=self.settings["location_name"],
             weather=await self.weather.context_line(),
-            memories=self.memory.render_for_prompt(1800),
+            memories=self.memory.render_for_prompt(),
         )
 
     def overhear(self, text: str) -> None:
@@ -857,7 +872,7 @@ class Brain(Skills):
                 f"({self.settings['timezone']})",
             place=self.settings["location_name"],
             weather=await self.weather.context_line(),
-            memories=self.memory.render_for_prompt(1800))
+            memories=self.memory.render_for_prompt())
         from .school_calendar import SchoolCalendar
         from datetime import timedelta as _td
         cal = SchoolCalendar(self.settings.data_dir)
@@ -988,11 +1003,11 @@ class Brain(Skills):
 
             with timing.span("haiku"):
                 res = await self.llm.chat(messages, tier=tier, tools=tools,
-                                          max_tokens=900 if tier == "smart" else (400 if self.settings["fast_haiku"] else 500),
+                                          max_tokens=LONGEST_ANSWER,
                                           **({"on_text": tap} if on_text else {}))
             model = res.model
             if not res.tool_calls:
-                text = res.content or " ".join(confirmations)
+                text = res.content or _joined(confirmations)
                 return Reply(text, actions, model=model, intent=intent, streamed=bool(heard) and bool(res.content))
             names = [c["function"]["name"] for c in res.tool_calls]
             if "think_harder" in names and tier != "smart":
@@ -1031,8 +1046,8 @@ class Brain(Skills):
             if not info_needed and confirmations and not asked_too and not ctx.get("scheduled"):
                 # (a scheduled check still writes its own message: what it found, and the reminder it set)
                 # Every call was an action with its own confirmation: skip a second model round trip.
-                return Reply(" ".join(confirmations), actions, model=model, intent="llm_tools")
-        return Reply(" ".join(confirmations) or "Oops, I got myself a bit tangled up there. Mind asking me that again?", actions,
+                return Reply(_joined(confirmations), actions, model=model, intent="llm_tools")
+        return Reply(_joined(confirmations) or "Oops, I got myself a bit tangled up there. Mind asking me that again?", actions,
                      model=model, intent="llm_tools")
 
 
