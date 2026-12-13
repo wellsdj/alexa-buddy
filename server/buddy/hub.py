@@ -431,7 +431,8 @@ class Session(Mouth):
                                            earcon=False)
                 self.mentioned = not quiet
                 return
-            if wake.confident and (quiet or self.state == "speaking") and (
+            # Over music the room is never quiet: a clear "hey buddy" there gets the light and the dip at once.
+            if wake.confident and (quiet or self.state == "speaking" or (sure and self.hub.music.active)) and (
                     self.state in ("idle", "speaking") or self.ringing):
                 was_off = self.state == "idle" and not self.ringing
                 await self.hub.broadcast_ui({"type": "event", "kind": "wake", "session": self.id,

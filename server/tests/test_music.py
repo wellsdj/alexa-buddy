@@ -105,7 +105,7 @@ def test_plays_through_the_board_waits_while_buddy_talks_and_moves_on(settings, 
         assert p.playing and p.now.title == "First" and board.got > 10000
         assert board.sent[0]["type"] == "audio_start" and board.sent[0]["rate"] == 32000 and board.sent[0]["music"]
         assert p.now_playing() == "This is First by A."
-        board.state = "listening"  # "hey buddy"
+        board.state = "speaking"  # Buddy's own voice takes the speaker
         await asyncio.sleep(0.3)
         got, at = board.got, p.pos
         assert not p.playing and p.active and board.sent[-1]["type"] == "audio_end"
@@ -331,7 +331,7 @@ def test_music_carries_on_through_a_quiet_check(settings, monkeypatch):
         got = board.got
         await asyncio.sleep(0.6)
         assert p.playing and board.got > got and [m["type"] for m in board.sent] == ["audio_start"]
-        board.quietly = False  # it was for Buddy after all
+        board.quietly, board.state = False, "speaking"  # it was for Buddy, and Buddy answers
         await asyncio.sleep(0.3)
         assert not p.playing
         pump.cancel()
@@ -407,4 +407,39 @@ def test_favourites_genres_mixed_folders_and_noise_that_fades_out(settings, monk
         assert 0.4 < p.fade() < 0.6
         await p.play("jazz")
         assert p.ends_at == 0.0 and p.loop == ""
+    asyncio.run(go())
+
+
+def test_music_dips_while_you_talk_stops_while_buddy_does_and_fades_back(settings, monkeypatch):
+    monkeypatch.setattr(music, "SETTLE_S", 0.05)
+
+    class Loud(Board):
+        def __init__(self):
+            super().__init__()
+            self.peaks = []
+
+        async def send_audio(self, seq, pcm):
+            await super().send_audio(seq, pcm)
+            self.peaks.append(int(np.abs(np.frombuffer(pcm, "<i2").astype(int)).max()))
+
+    async def go():
+        board = Loud()
+        p = player(settings, board)
+        tone(p.library.folder / "A - Long.wav", 8)
+        await p.play("long")
+        pump = asyncio.create_task(p._pump())
+        await asyncio.sleep(0.4)
+        loud = max(board.peaks)
+        assert board.peaks[0] < loud / 2  # faded in
+        board.state, n = "listening", len(board.peaks)
+        await asyncio.sleep(0.6)
+        assert p.playing and len(board.sent) == 2 and board.sent[-1]["type"] == "audio_start"  # restarted, quieter
+        assert loud * 0.15 < board.peaks[-1] < loud * 0.3 and len(board.peaks) > n
+        board.state = "idle"
+        await asyncio.sleep(0.6)
+        assert board.peaks[-1] > loud * 0.8
+        board.state = "speaking"
+        await asyncio.sleep(0.3)
+        assert not p.playing
+        pump.cancel()
     asyncio.run(go())

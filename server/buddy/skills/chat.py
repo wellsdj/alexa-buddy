@@ -51,7 +51,7 @@ class ChatSkill:
 
     async def intent_thanks(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
         n = it.name
-        return Reply(random.choice(["You're welcome.", "Any time.", "No problem.", "My pleasure."]), intent=n)
+        return Reply("", intent=n)  # nothing needs saying back: it goes quiet (and the music comes back up)
 
     async def intent_repeat(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
         n = it.name

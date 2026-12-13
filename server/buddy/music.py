@@ -32,6 +32,8 @@ AUDIO = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".aif", ".aiff", ".ogg", ".oga
 LISTS = {".m3u", ".m3u8"}
 MAX_TRACKS = 20000
 AHEAD_S = 1.2  # how far ahead of the board to keep (it holds 1.5 s of music; more rides out weak Wi-Fi)
+DUCK = 0.2  # while you're talking to Buddy the music sits at a fifth
+FADE_STEP = 0.2  # of full level per piece sent: a quick fade, about a third of a second
 SETTLE_S = 0.7  # Buddy must have been quiet this long before music starts again (it dips to idle between steps)
 CHUNK = 3200
 GENERIC = {"music", "some music", "something", "anything", "a song", "some songs", "songs", "tunes", "some tunes",
@@ -338,6 +340,8 @@ class MusicPlayer:
         self.bytes_out = 0
         self.task: asyncio.Task | None = None
         self.loop, self._stream, self.ends_at = "", None, 0.0
+        self._gain = 0.0  # where the fade has got to (0 = silent, 1 = the music's own volume)
+        self._want = 1.0
         self._jump = False  # skipped or changed: drop what's being decoded
         self._scanning = asyncio.Lock()
         self._idle_since: float | None = None
@@ -528,7 +532,7 @@ class MusicPlayer:
         """The desk units free to play music: everything waits while Buddy listens, talks, rings or is on a call."""
         devices = [s for s in self.hub.sessions.values() if s.role == "device"]
         calls = getattr(self.hub, "calls", None)
-        free = [s for s in devices if _free(s)]
+        free = [s for s in devices if _free(s, self._stream is not None)]
         if not free or getattr(calls, "current", None):
             self._idle_since = None
             return []
@@ -559,8 +563,15 @@ class MusicPlayer:
                             dec = None
                     await self._end(stream)
                     stream, self._stream, self.playing = None, None, False
+                if stream and _level(targets or stream["to"]) != self._want and targets:
+                    # Quieter (or louder) now, not in a second: start the sound again from what was really heard.
+                    self.pos = self.heard()
+                    if dec:
+                        dec.close()
+                        dec = None
+                    stream = self._stream = await self._begin(targets)
                 if not targets:
-                    self.playing = False
+                    self.playing, self._gain = False, 0.0
                     await asyncio.sleep(0.1)
                     continue
                 if stream is None:
@@ -598,14 +609,12 @@ class MusicPlayer:
             s.seq = (s.seq + 1) % 256
             seqs[s.id] = s.seq
             await s.send_json({"type": "audio_start", "seq": s.seq, "rate": rate, "text": "", "music": True})
-        self.rate = rate
+        self.rate, self._want = rate, _level(sessions)
         return {"to": sessions, "seq": seqs, "from": time.monotonic(), "sent": 0, "rate": rate}
 
     async def _send(self, stream: dict, pcm: bytes) -> None:
         volume = int(self.settings["music_volume"])
         gain = (volume / 100) ** 2 * self.fade()  # squared: sounds like an even turn of the knob
-        if gain < 1:
-            pcm = (np.frombuffer(pcm, "<i2") * gain).astype("<i2").tobytes()
         per_s = stream["rate"] * 2
         for i in range(0, len(pcm), CHUNK):
             played = time.monotonic() - stream["from"]
@@ -614,9 +623,13 @@ class MusicPlayer:
                 stream["from"] += -ahead
             elif ahead > AHEAD_S:
                 await asyncio.sleep(ahead - AHEAD_S)
-            if self._jump or self.paused or not all(_free(s) for s in stream["to"]):
+            if self._jump or self.paused or not all(_free(s, True) for s in stream["to"]):
                 return
             part = pcm[i:i + CHUNK]
+            was, self._gain = self._gain, self._gain + max(-FADE_STEP, min(FADE_STEP, self._want - self._gain))
+            if gain * was < 1 or gain * self._gain < 1:
+                x = np.frombuffer(part, "<i2")
+                part = (x * np.linspace(gain * was, gain * self._gain, len(x))).astype("<i2").tobytes()
             for s in stream["to"]:
                 await s.send_audio(stream["seq"][s.id], part)
             stream["sent"] += len(part)
@@ -629,9 +642,16 @@ class MusicPlayer:
             await s.send_json({"type": "audio_end", "seq": stream["seq"][s.id], "bytes": stream["sent"]})
 
 
-def _free(s) -> bool:
-    """Music can play: nothing going on, or only a quiet "was that for me?" check."""
-    return (s.state == "idle" or getattr(s, "quietly", False)) and not s.ringing
+def _free(s, playing: bool = False) -> bool:
+    """Music can play: nothing going on, or only a quiet "was that for me?" check. Music that's already on also
+    carries on (quieter) while they talk and Buddy thinks; it stops only for Buddy's own voice and alarms."""
+    states = ("idle", "listening", "thinking") if playing else ("idle",)
+    return (s.state in states or getattr(s, "quietly", False)) and not s.ringing
+
+
+def _level(sessions) -> float:
+    talking = any(s.state in ("listening", "thinking") and not getattr(s, "quietly", False) for s in sessions)
+    return DUCK if talking else 1.0
 
 
 def _fw(session) -> tuple[int, ...]:

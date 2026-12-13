@@ -381,7 +381,7 @@ def _music(t: str) -> Intent | None:
     if re.fullmatch(r"(pause|stop|turn off|kill|mute)( the)? (music|song|spotify|tune)s?|pause( it| that)?|music off", t):
         return Intent("music", {"action": "pause"})
     if re.fullmatch(r"(resume|unpause|carry on|continue|play|start|put on|turn on)( the)? (music|song|spotify|tunes)"
-                    r"( again)?|resume( it)?|unpause( it)?|music on", t):
+                    r"( again)?|resume( it)?|unpause( it)?|music on|play", t):
         return Intent("music", {"action": "resume", **({"spotify": True} if "spotify" in t else {})})
     if re.fullmatch(r"(skip|next)( (this|it|that))?( (song|track|tune|one))?( please)?|next( song| track| tune)?"
                     r"( please)?|skip (this|the) (song|track|tune)", t):
