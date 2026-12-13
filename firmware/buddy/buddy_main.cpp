@@ -29,7 +29,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.10"
+#define FW_VERSION "1.8.11"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -395,9 +395,10 @@ static void micTask(void *) {
         quietMicLoud = quietMicLoud * 0.98f + rms * 0.02f;  // the room's usual level
       }
     }
-    if (aecOn && aec.ready() && !recording && spkRate == SAMPLE_RATE) {
-      if ((int32_t)(millis() - aecSkipUntil) >= 0) aec.processMic(out, frames);
-      else aecSkipped++;
+    if (aecOn && aec.ready() && spkRate == SAMPLE_RATE) {
+      bool cancel = !recording && (int32_t)(millis() - aecSkipUntil) >= 0;
+      aec.processMic(out, frames, cancel);  // every block, or it loses its place (see aec.h)
+      if (!cancel && !recording) aecSkipped++;
     }
     // All or nothing, as for the speaker: half a block would shift every later sample by a byte (loud static).
     size_t bytes = frames * 2;
@@ -1156,6 +1157,8 @@ static void sendHello() {
   doc["aec"] = (bool)aecOn;
   doc["aec_lag"] = (int)aec.lag;
   doc["aec_db"] = (int)aec.ec.erleDb;
+  doc["aec_match"] = (int)(aec.match * 100);  // under 15: the echo isn't clear enough to find
+  doc["aec_resync"] = (int)aec.resyncs;
   if (joinResult.length()) {  // how the last "change Wi-Fi" went (the server says it out loud)
     doc["wifi_join"] = joinResult;
     doc["wifi_join_ssid"] = joinSsid;

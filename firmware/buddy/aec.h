@@ -106,6 +106,8 @@ static inline int aecFindDelay(const float *mic, const float *ref, int n, int ma
 #define AEC_HIST 8192       // the last 0.5 s heard
 #define AEC_WIN 4096        // samples compared when measuring the delay
 #define AEC_MAX_LAG 3200    // up to 200 ms between playing and hearing
+#define AEC_DRIFT 1600      // the two sample counts 0.1 s out of step...
+#define AEC_DRIFT_BLOCKS 25  // ...for half a second: line them up again
 
 // The two big histories (ref, hist: 48 KB) live wherever attach() is given: PSRAM on the board, plain arrays in
 // the host test. The small working arrays below (taps, X, tmp) stay in the struct, in fast internal RAM.
@@ -131,6 +133,9 @@ struct AecPipeline {
   float X[512 + AEC_TAPS];
   bool talkingOver = false;         // someone talking over Buddy right now
   float inE = 0, outE = 0;          // energy in and out this block, for ERLE and the safety check
+  int adrift = 0;                   // blocks in a row with the two counts out of step
+  uint32_t resyncs = 0;
+  float match = 0;                  // how clearly the last delay check heard the echo (0 to 1; 0.15 is enough)
 
   // Must be called (with zeroed memory) before any audio runs.
   void attach(int16_t *refMem, int16_t *histMem) {
@@ -152,8 +157,10 @@ struct AecPipeline {
     return ref[(uint32_t)r % AEC_REF_LEN];
   }
 
-  // Cleans io[0..n-1] in place (when it can).
-  void processMic(int16_t *io, int n) {  // n <= 512
+  // Cleans io[0..n-1] in place (when it can). Every block the mic hears must come through here, even when there's
+  // no time to clean it (cancel = false): the echo is found by counting samples, so one left out puts everything
+  // after it in the wrong place (Dec 2026: 2 s skipped at switch-on, and the canceller never found the echo).
+  void processMic(int16_t *io, int n, bool cancel = true) {  // n <= 512
     if (!snapSet && refCount > 0) {
       snap = (int32_t)(refCount - micCount) - n;  // this block lines up with the newest block played
       snapSet = true;
@@ -161,7 +168,18 @@ struct AecPipeline {
     uint32_t m0 = micCount;
     for (int i = 0; i < n; i++) hist[(m0 + i) % AEC_HIST] = io[i];
     micCount = m0 + n;
-    if (!enabled || !snapSet) return;
+    if (snapSet) {  // and if samples go missing anyway (either side), notice and line up again
+      int32_t off = (int32_t)(refCount - m0) - n - snap;
+      adrift = abs(off) > AEC_DRIFT ? adrift + 1 : 0;
+      if (adrift >= AEC_DRIFT_BLOCKS) {
+        snap += off;
+        adrift = 0;
+        resyncs++;
+        lag = -1;
+        ec.reset();
+      }
+    }
+    if (!cancel || !enabled || !snapSet) return;
     // Is Buddy making sound around now? Look at the played sound lined up with this block.
     int L = lag;
     int64_t base = (int64_t)m0 + snap - (L < 0 ? 0 : L);
@@ -248,6 +266,7 @@ struct AecPipeline {
 #ifdef AEC_DEBUG
     printf("delay check: best %d strength %.3f\n", best, strength);
 #endif
+    match = strength;
     if (best >= 0) {
       int L = AEC_MAX_LAG - best;
       if (L != lag) {
@@ -263,6 +282,7 @@ struct AecPipeline {
   // Start a fresh timeline (after music at another rate, or switching it back on).
   void restart() {
     snapSet = false;
+    adrift = 0;
     lag = -1;
     ec.reset();
   }

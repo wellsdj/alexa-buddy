@@ -1,5 +1,10 @@
 """Echo cancelling: the board is told whether to take Buddy's own voice out of the mic."""
 import asyncio
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
 
 from buddy.hub import Hub, Session
 from tests.test_alarm_pause import FakeWS
@@ -35,3 +40,36 @@ def test_the_startup_sound_plays_once_per_switch_on(settings):
         import time as _t
         _t.sleep(1)
     assert len(played) == 1
+
+
+# The canceller itself (firmware/buddy/aec.h), run on this computer against a pretend room (aec_sim.cpp).
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(scope="module")
+def sim(tmp_path_factory):
+    cxx = shutil.which("clang++") or shutil.which("g++")
+    if not cxx:
+        pytest.skip("no C++ compiler")
+    exe = tmp_path_factory.mktemp("aec") / "aec_sim"
+    subprocess.run([cxx, "-std=c++17", "-O2", "-I", str(ROOT / "firmware" / "buddy"), "-o", str(exe),
+                    str(ROOT / "server" / "tests" / "aec_sim.cpp")], check=True)
+
+    def run(skipped, hand_over):
+        out = subprocess.run([str(exe), str(skipped), str(hand_over)], check=True, capture_output=True, text=True).stdout
+        w = out.split()
+        return int(w[1]), float(w[3]), int(w[5])
+    return run
+
+
+@pytest.mark.parametrize("skipped,hand_over", [(0, 1), (100, 1), (100, 0)])
+def test_the_echo_is_found_even_after_blocks_are_skipped(sim, skipped, hand_over):
+    """Dec 2026: 2 s of skipped blocks at switch-on left it at "lag -1, 0 dB" for good."""
+    lag, removed_db, resyncs = sim(skipped, hand_over)
+    assert 900 < lag < 1050 and removed_db > 10
+    assert resyncs == (1 if skipped and not hand_over else 0)
+
+
+def test_the_board_hands_over_every_block():
+    src = (ROOT / "firmware" / "buddy" / "buddy_main.cpp").read_text()
+    assert "aec.processMic(out, frames, cancel);" in src

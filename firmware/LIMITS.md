@@ -85,6 +85,8 @@ Budgets (in `memory_plan.h`, checked by the tests and on the board):
   board. That happened once in 1.8.0, during echo cancelling; it hasn't happened since 1.8.1 added these guards.
 - **`loop()` must never wait.** Buttons, the WebSocket, the lights and alarms all run from it. Anything that can
   take more than a few milliseconds (SD card, HTTP, long sums) belongs in its own task. Warning above 250 ms.
+- **The echo canceller counts samples.** Give `processMic()` every mic block, with `cancel = false` when there's no
+  time. A block left out moves everything after it, and the echo is lost until a restart.
 - **Never spin.** A `while` loop that waits without `vTaskDelay()` or a blocking call starves everything below it.
 - **Heavy thinking belongs on the Mac.** The board is the ears, mouth and alarm clock; speech recognition,
   Claude, music and the web all run in `server/`. If a feature needs real computing, send the data to the server.
