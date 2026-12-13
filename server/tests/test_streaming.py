@@ -233,7 +233,7 @@ def test_hey_buddy_warms_up_claude_and_the_voice(settings, monkeypatch):
         async def close(self):
             self.closed = True
 
-    monkeypatch.setattr("buddy.hub.LiveVoice", FakeLive)
+    monkeypatch.setattr("buddy.mouth.LiveVoice", FakeLive)
     claude = StreamingClaude()
     hub, s, board, apis = streamed_hub(settings, claude)
     hub.tts.eleven = type("E", (), {"available": True})()
