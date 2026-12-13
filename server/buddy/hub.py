@@ -76,13 +76,14 @@ STILL_WORKING_AFTER_S = 3.0
 _CORRECTING = re.compile(r"^\W*(no|nope|actually|i meant|that's (wrong|not)|not that|shorter|slower|quieter|louder|"
                          r"too (long|loud|fast|quiet)|a bit)\b", re.I)
 # How sure the wake word must be to cut Buddy off mid-sentence (its own voice comes back through the mic).
-CUT_IN_SCORE = 0.7
+CUT_IN_SCORE = 0.8
 STUCK_THINKING_S = 150  # "thinking" for this long means something has gone wrong: give up and say so
 # A morning alarm (or one with things to tell) that nobody answers rings again, this many times in all.
 ALARM_TRIES, ALARM_AGAIN_MIN = 3, 5
 # Kept on disk (data/events.jsonl), so "what happened at 8?" can be answered later. No conversation turns.
 KEPT_EVENTS = {"alarm_fired", "alarm_stopped", "alarm_missed", "alarm_again", "reminder_missed", "paused_for_alarm",
-               "resumed_after_alarm", "error", "stuck", "check_ran", "interrupted"}
+               "resumed_after_alarm", "error", "stuck", "check_ran", "interrupted",
+               "false_cut_in"}
 FINISHED_AFTER_MS = 450  # a plainly finished question or command: answer after this much quiet, not the full pause
 A_DAY_S = 24 * 3600  # how long a job's question or result waits for a good moment
 ASK_IF_FOR_ME_WITHIN_S = 90  # two "not for me" lines this close together: ask rather than ignore again
@@ -1237,6 +1238,12 @@ class Hub:
             if cleaned != text:
                 self.record("echo_removed", heard=text, kept=cleaned)
                 text = cleaned
+            # Stopped by "hey buddy", and all that's heard is what it was saying itself: that was its own voice.
+            if s.cut_in and self.conv.interrupted and (not text.strip() or intents.is_echo(text, s.interrupted_text)):
+                rest, self.conv.interrupted, s.cut_in, s.interrupted_text = self.conv.interrupted, "", False, ""
+                self.record("false_cut_in", session=s.id)
+                await s.speak(rest)
+                return
             s.interrupted_text = ""
         # How loud it was and what came out: shows a too-quiet (or clipping) mic in the Activity tab.
         if len(audio):

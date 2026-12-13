@@ -27,6 +27,8 @@ from . import timing
 from .brain import speakable
 from .tts import TTSUnavailable
 
+from .dates import NoNotes
+
 log = logging.getLogger("buddy.speech")
 ELEVEN_WS = "wss://api.elevenlabs.io/v1/text-to-speech/{voice}/stream-input"
 _SENTENCE_END = re.compile(r"(?<=[.!?…])[\"')\]]*(?:\s+|(?=[A-Z][a-z]))")  # also ".Right" with no space
@@ -151,6 +153,7 @@ class SpeechStream:
         self.timer = timer
         self.live = live  # a warm WebSocket, if one was opened when the wake word fired
         self.sentences = Sentences()
+        self.notes = NoNotes()
         self.queue: asyncio.Queue[str | None] = asyncio.Queue()
         self.text = ""  # everything said so far (for the chat and for "carry on")
         self.started = False  # the first words have arrived
@@ -165,7 +168,10 @@ class SpeechStream:
     # ---------- text in ----------
     def feed(self, delta: str) -> None:
         """A few more words from Claude."""
-        if not delta or self.ended:
+        if self.ended:
+            return
+        delta = self.notes.feed(delta or "")
+        if not delta:
             return
         if not self.started:
             self.started = True
@@ -186,6 +192,8 @@ class SpeechStream:
         """Claude has finished writing: the last sentence goes to the voice now, not when the turn is wrapped up."""
         if self.ended:
             return
+        for s in self.sentences.feed(self.notes.rest()):
+            self._sentence(s)
         for s in self.sentences.flush():
             self._sentence(s)
         self.second.set()
@@ -193,6 +201,8 @@ class SpeechStream:
     def end(self) -> None:
         if self.ended:
             return
+        for s in self.sentences.feed(self.notes.rest()):
+            self._sentence(s)
         for s in self.sentences.flush():
             self._sentence(s)
         self.ended = True

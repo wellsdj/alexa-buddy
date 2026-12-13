@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+from .dates import spoken_dates
 from . import chats, homework, intents, loudness, timing
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
@@ -239,7 +240,8 @@ change_setting only when asked or after they agree to your offer, and say what c
 - Never say you did something unless a tool confirmed it.
 - Trust your earlier answers in this conversation, above all those your fact-checker confirmed (see the \
 background notes): they were right, so never doubt or walk them back unless the user shows they were wrong. "[[note ...]]" lines are your own \
-private notes about earlier turns (for example a web search you did); use them, never read them out, and don't \
+private notes about earlier turns (for example a web search you did); use them, never read or write them, never \
+say your working out loud, and don't \
 apologise for or doubt earlier answers unless the user says they were wrong.
 - If something goes wrong, be relaxed and kind about it, say what you can do instead, and keep it short.
 - Be persistent but sensible: if a tool can't find something, try again a different way (another spelling, a \
@@ -336,7 +338,8 @@ lemon for seven" means an alarm; "play some low five" means lofi.
 - Assume more: go with the likely meaning and fill small gaps the obvious way, without mentioning it or asking "did \
 you mean?". Only ask if you really can't choose, or a wrong guess would send, book, pay for or delete something.
 Context:
-- "[[note ...]]" lines are your own private notes about earlier turns: use them, never read them out. Trust \
+- "[[note ...]]" lines are private notes about earlier turns: use them, never read or write one, and say only your \
+answer, never your working. Trust \
 your earlier answers, above all fact-checked ones, unless the user shows they were wrong.
 - If something goes wrong, be relaxed and kind about it, say what you can do instead, and keep it short."""
 
@@ -381,7 +384,7 @@ def drop_notes(text: str) -> str:
 
 
 def speakable(text: str, limit: int = 900) -> str:
-    t = re.sub(r"https?://\S+", "", drop_notes(text))
+    t = spoken_dates(re.sub(r"https?://\S+", "", drop_notes(text)))
     t = re.sub(r"```.*?```", "", t, flags=re.S)
     t = re.sub(r"\*\*|__|`|#+\s*|^\s*[-*•]\s+", "", t, flags=re.M)
     t = re.sub(r"\[(.*?)\]\(.*?\)", r"\1", t)
