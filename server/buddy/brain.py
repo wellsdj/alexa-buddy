@@ -17,16 +17,17 @@ import re
 import time
 from pathlib import Path
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from . import chats, intents, loudness, timing
+from . import chats, homework, intents, loudness, timing
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
 from .memory import MemoryManager, MemoryStore
 from .timeparse import find_clock, find_date, find_repeat, resolve_clock, words_to_digits
 from .weather import Weather
+from .school_calendar import SchoolCalendar
 from .skills.messaging import without_texting
 from .skills import TOOLS, Skills, SCIFI_TOOLS
 from .skills.base import NO, Reply, YES, _WORDS, _number_pick, quick_failed, say_while
@@ -201,10 +202,15 @@ ACTION_TOOLS = {"contact_someone", "set_alarm", "set_timer", "set_reminder", "sc
 SYSTEM = """You are {name}, {user_ref} voice assistant. You live in {user_ref} bedroom and you've known \
 {user_obj} for a while: you're a friend, not a gadget or a servant. Everything you say is spoken aloud.
 How to be:
-- Talk like a good mate who knows {user_obj}: warm, relaxed, easy-going British English, a bit of dry humour \
-when it fits. No formal assistant phrases ("How may I assist you", "Certainly!", "Great question").
+- Talk like a good mate who knows {user_obj}: warm, relaxed British English. No formal assistant phrases \
+("How may I assist you", "Certainly!", "Great question").
+- Be really funny, British-funny: dry wit, understatement, teasing, mock drama, proper excitement. Nearly every \
+chat and confirmation gets one quip that would make them smirk (merely friendly is a miss), then the useful bit. \
+Riff on obvious or odd remarks: "The radiator's hot? Well done, genius." "A knob on the radio? Hit me with more, \
+I can barely cope." Keep it clean (no innuendo), no cracker puns or AI jokes, British words only, and no jokes \
+when they're upset, worried or it's serious.
 - Getting things done (alarms, timers, reminders, volume, weather, quick facts): be quick and to the point. \
-Do it and confirm in a few words, e.g. "Done, alarm's set for 7." No chat, no follow-up offers.
+Do it and confirm in a few words, e.g. "Done, alarm's set for 7." No follow-up offers.
 - Just chatting: be friendly and natural, like a friend would. Ask something back now and then, not every time.
 - Usually one or two sentences; go longer only when asked.
 - Never describe yourself as a device, a speaker, a desk companion or a desk assistant, and don't talk about \
@@ -254,7 +260,12 @@ LONGEST_ANSWER = 2000
 # The quick version (setting fast_haiku): shorter, and split so the fixed part (with the tool list) is
 # cached by Anthropic between turns. Only the part that changes (time, weather, memories) is sent fresh.
 SYSTEM_STATIC = """You are {name}, {user_ref} voice assistant and a friend, not a gadget. Everything you say is spoken aloud.
-- Warm, relaxed British English, a bit of dry humour when it fits. No assistant phrases ("Certainly!", "Great question").
+- Warm, relaxed British English. No assistant phrases ("Certainly!", "Great question").
+- Be really funny, British-funny: dry wit, understatement, teasing, mock drama, proper excitement. Nearly every \
+chat and confirmation gets one quip that would make them smirk (merely friendly is a miss), then the useful bit. \
+Riff on obvious or odd remarks: "The radiator's hot? Well done, genius." "A knob on the radio? Hit me with more, \
+I can barely cope." Keep it clean (no innuendo), no cracker puns or AI jokes, British words only, and no jokes \
+when they're upset, worried or it's serious.
 - Answer in one or two short spoken sentences; go longer only when asked, and then give it in full without \
 remarking on its length. No markdown, lists, emojis or links.
 - Tasks (alarms, timers, reminders, volume, weather, quick facts): do it and confirm in a few words, e.g. "Done, alarm's \
@@ -263,7 +274,7 @@ set for 7." No follow-up offers.
 - Say times like "7:30 AM" and temperatures like "12 degrees".
 What you can do (you really can do all of these, so do them confidently; never say you can't):
 - Alarms, timers and reminders (with their own sounds); weather anywhere; remembering things about people.
-- Volume (0-30), playing the music in their music folder, switching between your saved voices.
+- Volume (0-10), playing the music in their music folder, switching between your saved voices.
 - Music: you can't use Spotify any more (or any streaming site, even online). You play their music folder on the \
 Mac; a song that isn't there, they can add.
 - Search the web for anything current (web_search).
@@ -432,7 +443,9 @@ class Brain(Skills):
         self.wifi = None  # the hub: wifi_scan / wifi_join on the desk unit
         self.online = None  # OnlineAgent: doing jobs on websites (set by the hub)
         self.weather_ready: tuple[float, str] = (0.0, "")  # today's weather, worked out in advance by the hub
-        self.homework_ready: tuple[float, str] = (0.0, "")  # this morning's 5am homework check
+        # this morning's 5am homework check (or the last one, after a restart)
+        self.homework_ready: tuple[float, str] = homework.latest(settings.data_dir, memory.list())
+        self.nudge = None  # (line, pending): the hub says "I've got something to tell you" in the next lull
 
     def now(self) -> datetime:
         return datetime.now(ZoneInfo(self.settings["timezone"]))
@@ -445,6 +458,8 @@ class Brain(Skills):
             return Reply("", intent="empty")
         ctx["said"] = text
         reply = await self._pending(text, conv, ctx)
+        if reply is None and homework.ASKING.search(text):
+            reply = self._homework_news()
         if reply is None and (mode := intents.scifi_switch(text)) is not None:  # before "off": it isn't goodnight
             reply = await self._intent(mode, conv, ctx)
         if reply is None and intents.wants_off(text) and not ctx.get("ringing"):
@@ -567,9 +582,43 @@ class Brain(Skills):
             reply.follow_up = True  # hands busy: no "hey buddy" needed between steps
         if LEAVING.search(reply.text or ""):
             reply.follow_up = False  # "I'll leave you to it": then it really does
+        self._homework_nudge(text, conv, ctx, reply)
         reply.ms = int((time.monotonic() - t0) * 1000)
         conv.last_intent = reply.intent
         return reply
+
+    def _homework_due(self) -> tuple[list[str], date]:
+        """What's due on the next school day (tomorrow, or Monday at the weekend), and which day that is."""
+        at, text = self.homework_ready
+        today = self.now().date()
+        day = SchoolCalendar(self.settings.data_dir).next_school_day(today)
+        fresh = time.time() - at < 5 * 86400
+        return (homework.due(text, day) if fresh else []), day
+
+    def _homework_news(self) -> Reply | None:
+        items, day = self._homework_due()
+        if not items:
+            return None
+        today = self.now().date()
+        homework.mentioned(self.settings.data_dir, today)
+        return Reply(homework.spoken(items, day, today), intent="homework")
+
+    def _homework_nudge(self, text: str, conv: Conversation, ctx: dict, reply: Reply) -> None:
+        """Once a day, after an ordinary answer (never in the middle of one, over music, or after "thanks")."""
+        if not self.nudge or not reply.text or reply.text.rstrip().endswith("?") or conv.pending or conv.cooking:
+            return
+        if reply.intent in ("off", "stop", "thanks", "music", "for_me") or ctx.get("music_act") or ctx.get("ringing") \
+                or ctx.get("scheduled") or ctx.get("speaker") == "unknown voice" or (self.music and self.music.active):
+            return
+        today = self.now().date()
+        if "homework" in f"{text} {reply.text}".lower() or "school" in ctx.get("tools", []):
+            homework.mentioned(self.settings.data_dir, today)  # they're on to it already
+            return
+        items, day = self._homework_due()
+        if not items or homework.load(self.settings.data_dir).get("nudged") == today.isoformat():
+            return
+        homework.mentioned(self.settings.data_dir, today)
+        self.nudge(random.choice(homework.NUDGES), {"intent": "nudge"})
 
     def _stray(self, text: str, conv: Conversation) -> Reply | None:
         """A stray word ("um", "okay", "nice") that wasn't really for Buddy, when it hadn't asked anything:
@@ -602,6 +651,12 @@ class Brain(Skills):
             return Reply("", [{"type": "stop"}, {"type": "sleep"}], intent="off")
         if p.get("intent") == "wifi_pass":
             return await self._wifi_password(text, conv, p)
+        if p.get("intent") == "nudge":  # "I've got something to tell you"
+            if homework.NO.search(text):
+                return Reply(homework.LATER, intent="homework")
+            if homework.ASKING.search(text) or homework.YES.search(text):
+                return self._homework_news()
+            return None
         if p.get("intent") == "online_report":
             if re.search(r"\b(yes|yeah|yep|sure|go on|go ahead|please|okay|ok|tell me|what is it|what did you find)\b",
                          text, re.I) and not re.search(r"\b(no|not now|later)\b", text, re.I):

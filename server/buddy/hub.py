@@ -49,6 +49,7 @@ from .twilio_line import TwilioLine
 from .memory import MemoryManager, MemoryStore
 from .alarm_sounds import AlarmSounds
 from .study import StudyStore, StudyWorker
+from . import homework
 from .loudness import clamp
 from .mouth import BYTES_PER_S, NOTHING_SOUND, SR, STARTUP_SOUND, WAKE_SOUND, Mouth, user_sound  # noqa: F401
 from .floor import Floor
@@ -792,6 +793,7 @@ class Hub:
         self.brain.online = self.online
         self.online.music = self.music
         self.brain.say_later = self.say_later
+        self.brain.nudge = self.nudge
         from .scifi import Lookout
         self.lookout = Lookout(self)
         self.brain.on_missed = lambda: self._soon(self.broadcast({"type": "missed", "on": bool(self.brain.missed)},
@@ -1438,6 +1440,13 @@ class Hub:
 
     RECONNECTS_WITHIN_S = 10
 
+    def nudge(self, line: str, pending: dict) -> None:
+        """"I've got something to tell you": once the answer's been said and it's gone quiet for a moment."""
+        targets = self.devices() or [x for x in self.sessions.values() if x.role == "ui"]
+        if targets:
+            self._soon(self.announce(targets[0], line, "(you have homework news waiting: say it if they ask)",
+                                     listen=True, pending=pending, give_up_s=120, awake_only=True, quiet_s=1.0))
+
     async def say_later(self, text: str, listen: bool = False) -> None:
         """A background job (sci-fi mode) is done: said when there's a gap."""
         targets = self.devices() or [x for x in self.sessions.values() if x.role == "ui"]
@@ -1553,6 +1562,7 @@ class Hub:
     def save_homework(self, result: str) -> None:
         """Today's homework: ready to say when asked, and remembered."""
         self.brain.homework_ready = (time.time(), result)
+        homework.save(self.settings.data_dir, result)
         self.memory.add(f"Homework from Bromcom, checked {time.strftime('%a %d %b')} at "
                         f"{time.strftime('%H:%M')}: {result}", "plans", source="learned")
         self.record("homework_checked", result=result[:300])

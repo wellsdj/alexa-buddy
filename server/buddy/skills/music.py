@@ -6,6 +6,7 @@ import re
 
 from .. import intents
 from ..music import MusicError
+from .. import banter
 from .base import Reply, quick_failed
 
 log = logging.getLogger("buddy.brain")
@@ -93,6 +94,7 @@ class MusicSkill:
     async def tool_music(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         ctx["music_act"] = a.get("action", "play")
         said = await self._music(a)
+        said = banter.music(said)
         if a.get("action") == "list":
             return said, "", []
         if quick_failed(said):
@@ -106,4 +108,4 @@ class MusicSkill:
         if a.get("action") == "now_playing" and not (self.music and self.music.active):
             return None  # "what's that?" with nothing playing isn't about a song
         ctx["music_act"] = a.get("action", "play")
-        return Reply(await self._music(a), intent=n)
+        return Reply(banter.music(await self._music(a)), intent=n)

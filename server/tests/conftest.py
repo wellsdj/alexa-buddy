@@ -61,6 +61,12 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
+def no_banter(monkeypatch):
+    """Exact replies in asserts: no random cheek in front of them."""
+    monkeypatch.setattr("buddy.banter.CHANCE", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def no_live_voice(monkeypatch, request):
     """The live voice is a real connection to ElevenLabs: tests never make it (they use the pretend one)."""
     from buddy.speech import LiveVoice

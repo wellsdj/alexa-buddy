@@ -22,6 +22,11 @@ alexa-buddy/
 
 ---
 
+## Homework nudge and banter
+- If there's homework due next school day (Monday, at the weekend), Buddy says once a day, after an answer, that it has
+  something to tell you. Say "what did you want to tell me?" and it does.
+- Buddy is properly funny in a British way, and banters back at odd or obvious remarks. There's no setting for it.
+
 ## Sci-fi mode
 Off until you say **"hey buddy, sci-fi mode on"** (and it stays that way until "sci-fi mode off"). While it's on:
 - **Talk over it** to stop it (only a voice saved on the Your voice tab).
