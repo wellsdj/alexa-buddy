@@ -1,0 +1,88 @@
+"""The music folder (the player itself is buddy/music.py)."""
+from __future__ import annotations
+
+import logging
+import re
+
+from .. import intents
+from ..music import MusicError
+from .base import Reply, quick_failed
+
+log = logging.getLogger("buddy.brain")
+
+
+class MusicSkill:
+    TOOLS = [
+        {"type": "function", "function": {
+            "name": "music", "description": "Play the tracks in the user's own music folder. action: play (query = a song, artist, "
+                                            "album, style or playlist that's in the folder; no query = a mix of everything; "
+                                            "playlists and albums play in order, shuffle = true for a random order), shuffle "
+                                            "and unshuffle (what's playing now), "
+                                            "pause, resume, next, previous, volume (volume_percent 0-100), now_playing, list "
+                                            "(what's in the folder: use it for moods like 'something chill', then play the "
+                                            "closest thing there), download (gets free, legal tracks of one style: query = "
+                                            "the style, count = how many, up to 200; only when they ask). There's no Spotify.",
+            "parameters": {"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["play", "shuffle", "unshuffle", "pause", "resume", "next", "previous", "volume", "now_playing",
+                                                        "list", "download"]},
+                "query": {"type": "string"}, "shuffle": {"type": "boolean"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]},
+                "volume_percent": {"type": "integer"}}, "required": ["action"]}}},
+    ]
+
+    def _music_off(self) -> None:
+        if self.music is not None and self.music.active:
+            self.music.pause()
+
+    async def _music(self, a: dict) -> str:
+        """The music folder. Returns what to say ("" for pause and skip: the music says it all)."""
+        mu = self.music
+        if mu is None:
+            return "My music isn't set up yet."
+        try:
+            act = a.get("action", "play")
+            if act == "play":
+                query = re.sub(r"\s*\b(on|from|off|using|with) spotify\b", "", a.get("query") or "", flags=re.I).strip()
+                asked = bool(a.get("spotify")) or query != (a.get("query") or "").strip()
+                said = await mu.play(query, a.get("kind", ""), shuffle=bool(a.get("shuffle")))
+                return f"I can't use Spotify any more. {said}".strip() if asked else said
+            if act == "resume":
+                said = await mu.play()
+                return f"I can't use Spotify any more. {said}".strip() if a.get("spotify") else said
+            if act in ("shuffle", "unshuffle"):
+                return await mu.shuffle(act == "shuffle")
+            if act == "pause":
+                return mu.pause()
+            if act in ("next", "previous"):
+                return mu.skip(back=act == "previous")
+            if act == "volume":
+                return mu.set_volume(a.get("volume_percent", 50))
+            if act == "now_playing":
+                return mu.now_playing()
+            if act == "list":
+                await mu.scan(if_older_s=5)
+                return mu.library.summary()
+            if act == "download":
+                return mu.free.start(a.get("query", ""), a.get("count") or 25)
+            return "I'm not sure how to do that with the music."
+        except MusicError as e:
+            return str(e)
+        except Exception as e:  # noqa: BLE001 - say what happened instead of a vague "something went wrong"
+            log.exception("music request failed")
+            mu.error = f"{type(e).__name__}: {e}"[:200]
+            return "Sorry, the music tripped up there. Give it another go?"
+
+    async def tool_music(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
+        said = await self._music(a)
+        if a.get("action") == "list":
+            return said, "", []
+        if quick_failed(said):
+            return said + (" (Maybe it was misheard: call music with action list to see what's there and play "
+                           "the closest match. If nothing's close, say it isn't in the folder.)"), "", []
+        return said or "done", said, []
+
+    async def intent_music(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        a = it.args
+        n = it.name
+        if a.get("action") == "now_playing" and not (self.music and self.music.active):
+            return None  # "what's that?" with nothing playing isn't about a song
+        return Reply(await self._music(a), intent=n)

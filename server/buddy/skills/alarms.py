@@ -1,0 +1,206 @@
+"""Alarms, timers, reminders and smart reminders."""
+from __future__ import annotations
+
+import re
+import time
+
+from .. import intents
+from ..alarms import human_duration
+from .base import Reply, _WORDS, _number_pick
+
+
+class AlarmSkill:
+    TOOLS = [
+        {"type": "function", "function": {
+            "name": "set_alarm", "description": "Set an alarm (rings until stopped).",
+            "parameters": {"type": "object", "properties": {
+                "time": {"type": "string", "description": "24h local time HH:MM"},
+                "repeat": {"type": "string", "description": "none, daily, weekdays, weekends, or days like 'mon,wed'"},
+                "date": {"type": "string", "description": "YYYY-MM-DD, only for a one-off on a specific day"},
+                "label": {"type": "string"},
+                "sound": {"type": "integer", "description": "alarm sound number, only if the user said one"}},
+                "required": ["time"]}}},
+        {"type": "function", "function": {
+            "name": "set_timer", "description": "Start a countdown timer.",
+            "parameters": {"type": "object", "properties": {
+                "seconds": {"type": "integer"}, "label": {"type": "string"}}, "required": ["seconds"]}}},
+        {"type": "function", "function": {
+            "name": "set_reminder", "description": "Remind the user of something, at a time or after a delay.",
+            "parameters": {"type": "object", "properties": {
+                "text": {"type": "string", "description": "what to remind them, e.g. 'take the bins out'"},
+                "time": {"type": "string", "description": "24h local HH:MM"},
+                "date": {"type": "string", "description": "YYYY-MM-DD"},
+                "repeat": {"type": "string"},
+                "in_seconds": {"type": "integer"}}, "required": ["text"]}}},
+        {"type": "function", "function": {
+            "name": "schedule_check", "description": "A smart reminder: at a set time (once, or repeating) you check "
+            "something yourself (their homework on Bromcom, their timetable, the weather, the web) and only speak up if "
+            "there's something worth telling them. Use it whenever a reminder depends on something, e.g. 'every Friday, "
+            "check if I've got Food Tech homework and if I do, remind me a few days before it's due'. If they didn't say "
+            "a time, pick a sensible one (after school, 4:30 PM) and say it.",
+            "parameters": {"type": "object", "properties": {
+                "task": {"type": "string", "description": "everything to do then, in full: what to check, and what to "
+                         "tell them or set up if you find something (e.g. 'Check Bromcom for Food Tech homework. If "
+                         "there is some, tell them what it is and when it's due, and set a reminder 3 days before')"},
+                "label": {"type": "string", "description": "a few words, e.g. 'Food Tech homework'"},
+                "time": {"type": "string", "description": "24h local HH:MM"},
+                "repeat": {"type": "string", "description": "e.g. 'fridays', 'weekdays', 'daily'; empty = once"},
+                "date": {"type": "string", "description": "YYYY-MM-DD, only for a one-off on a specific day"}},
+                "required": ["task", "time"]}}},
+        {"type": "function", "function": {
+            "name": "list_alarms", "description": "List alarms, timers, reminders and smart reminders (checks) with their ids.",
+            "parameters": {"type": "object", "properties": {}}}},
+        {"type": "function", "function": {
+            "name": "cancel_alarm", "description": "Cancel alarms/timers/reminders/checks by id (see list_alarms), or all of a kind.",
+            "parameters": {"type": "object", "properties": {
+                "ids": {"type": "array", "items": {"type": "string"}},
+                "all_of_kind": {"type": "string", "description": "alarm, timer, reminder, check or all"}}}}},
+    ]
+
+    def _alarm_sound(self, al, conv: Conversation, said: str) -> str:
+        """Pick the alarm's sound: the one they named, else ask "one or two?" when there's a choice.
+        Returns the question to add to the reply, or ""."""
+        names = self.sounds.names() if self.sounds else []
+        if al.kind != "alarm" or not names:
+            return ""
+        m = re.search(r"\b(?:sound|tone|ringtone|ring)\s*(?:number\s*)?(\w+)", said or "", re.I)
+        n = _number_pick(m.group(1)) if m else None
+        if n and 1 <= n <= len(names):
+            self.alarms.set_sound(al.id, n)
+            return ""
+        if len(names) == 1:
+            self.alarms.set_sound(al.id, 1)
+            return ""
+        self.alarms.set_sound(al.id, int(self.settings["default_alarm_sound"]))  # until they answer
+        conv.pending = {"intent": "alarm_sound", "id": al.id}
+        options = [_WORDS[i] for i in range(1, min(len(names), 9) + 1)]
+        return f"Which alarm sound, {', '.join(options[:-1])} or {options[-1]}?"
+
+    def _list_alarms_spoken(self, kind: str | None = None) -> str:
+        now = time.time()
+        items = [x for _, x in self.alarms.upcoming(now, horizon_s=400 * 86400, limit=100)]
+        seen, uniq = set(), []
+        for x in items:
+            if x.id not in seen:
+                seen.add(x.id)
+                uniq.append(x)
+        if kind == "timer":
+            uniq = [x for x in uniq if x.kind == "timer"]
+            if not uniq:
+                return "You don't have any timers running."
+        if not uniq:
+            return "You don't have any alarms, timers or reminders set."
+        descs = [self.alarms.describe(x, now) for x in uniq[:6]]
+        head = f"You have {len(uniq)}: " if len(uniq) > 1 else "You have "
+        body = ", ".join(descs[:-1]) + (", and " if len(descs) > 1 else "") + descs[-1]
+        more = f" Plus {len(uniq) - 6} more." if len(uniq) > 6 else ""
+        return head + body + "." + more
+
+    async def tool_set_alarm(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
+        al = self.alarms.add_alarm(a["time"], a.get("repeat") or None, a.get("label", ""), a.get("date") or None)
+        c = self.alarms.confirm_text(al)
+        ask = self._alarm_sound(al, conv, f"sound {a['sound']}" if a.get("sound") else ctx.get("said", ""))
+        if ask:
+            c = f"{c} {ask}"
+        return f"ok id={al.id}: {c}", c, []
+
+    async def tool_set_timer(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
+        al = self.alarms.add_timer(int(a["seconds"]), a.get("label", ""))
+        c = self.alarms.confirm_text(al)
+        return f"ok id={al.id}", c, []
+
+    async def tool_set_reminder(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
+        if a.get("in_seconds"):
+            al = self.alarms.add_reminder_in(int(a["in_seconds"]), a["text"])
+            c = f"Okay, I'll remind you to {a['text']} in {human_duration(int(a['in_seconds']))}."
+        elif a.get("time"):
+            al = self.alarms.add_alarm(a["time"], a.get("repeat") or None, a["text"], a.get("date") or None,
+                                       kind="reminder")
+            c = self.alarms.confirm_text(al)
+        else:
+            return "error: need time or in_seconds; ask the user when", "", []
+        return f"ok id={al.id}", c, []
+
+    async def tool_schedule_check(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
+        if ctx.get("scheduled"):
+            return "error: you can't set up a new check from inside a check; use set_reminder", "", []
+        al = self.alarms.add_check(a["time"], a["task"], a.get("repeat") or None, a.get("label", ""),
+                                   a.get("date") or None)
+        c = self.alarms.confirm_text(al)
+        return f"ok id={al.id}: {c}", c, []
+
+    async def tool_list_alarms(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
+        now = time.time()
+        rows = [f"{x.id}: {self.alarms.describe(x, now)}" for x in self.alarms.list()]
+        return "\n".join(rows) or "none", "", []
+
+    async def tool_cancel_alarm(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
+        if a.get("all_of_kind"):
+            k = a["all_of_kind"]
+            count = self.alarms.cancel_all(None if k == "all" else k)
+            return f"cancelled {count}", f"Done, cancelled {count}." if count else "There was nothing to cancel.", []
+        gone = [self.alarms.cancel(i) for i in a.get("ids", [])]
+        gone = [g for g in gone if g]
+        if not gone:
+            return "error: no such id; call list_alarms", "", []
+        c = "Cancelled " + " and ".join(self.alarms.describe(g) for g in gone) + "."
+        return "cancelled", c, []
+
+    async def intent_snooze(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        a = it.args
+        n = it.name
+        minutes = a.get("minutes") or int(self.settings["snooze_minutes"])
+        last = self.alarms.get(ctx["ringing"]) if ctx.get("ringing") else self.alarms.last_fired()
+        if not ctx.get("ringing") and not last:
+            return Reply("There's nothing ringing to snooze.", intent=n)
+        self.alarms.snooze(last, minutes)
+        return Reply(f"Okay, snoozing for {minutes} minutes.", [{"type": "alarm_stop", "quiet": True}], intent=n)
+
+    async def intent_alarm_list(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        a = it.args
+        n = it.name
+        return Reply(self._list_alarms_spoken(a.get("kind")), intent=n)
+
+    async def intent_alarm_cancel_all(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        a = it.args
+        n = it.name
+        count = self.alarms.cancel_all(a.get("kind"))
+        what = a.get("kind", "alarm")
+        if not count:
+            return Reply(f"You don't have any {what}s set.", intent=n)
+        return Reply(f"Done, I've cancelled {count} {what}{'s' if count != 1 else ''}.", intent=n)
+
+    async def intent_timer(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        a = it.args
+        n = it.name
+        al = self.alarms.add_timer(a["seconds"], a.get("label", ""))
+        return Reply(self.alarms.confirm_text(al), intent=n)
+
+    async def intent_alarm_in(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        a = it.args
+        n = it.name
+        self.alarms.add_timer(a["seconds"], "", kind="alarm")
+        return Reply(f"Okay, I'll wake you in {human_duration(a['seconds'])}.", intent=n)
+
+    async def intent_alarm(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        a = it.args
+        n = it.name
+        al = self.alarms.add_alarm(a["time"], a.get("repeat") or None, a.get("label", ""), a.get("date"))
+        ask = self._alarm_sound(al, conv, ctx.get("said", ""))
+        if ask:
+            return Reply(f"{self.alarms.confirm_text(al)} {ask}", intent="alarm_ask", follow_up=True)
+        return Reply(self.alarms.confirm_text(al), intent=n)
+
+    async def intent_alarm_needs_time(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        n = it.name
+        conv.pending = {"intent": "alarm_time"}
+        return Reply("What time should I set it for?", intent=n, follow_up=True)
+
+    async def intent_reminder(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        a = it.args
+        n = it.name
+        if "seconds" in a:
+            al = self.alarms.add_reminder_in(a["seconds"], a["text"])
+            return Reply(f"Okay, I'll remind you to {a['text']} in {human_duration(a['seconds'])}.", intent=n)
+        al = self.alarms.add_alarm(a["time"], a.get("repeat") or None, a["text"], a.get("date"), kind="reminder")
+        return Reply(self.alarms.confirm_text(al), intent=n)

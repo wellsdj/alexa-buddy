@@ -25,6 +25,8 @@ Then, for every change:
   `--save` once they're all meant. The lines are private: never copy them into the repo.
 - Anything Buddy says that isn't the answer to what was just said goes through `hub.announce` (the queue in
   `server/buddy/floor.py`), never `session.speak`, so nothing talks over anything else. Never await it inside a turn.
+- What Buddy can do lives in `server/buddy/skills/`, one file per area: its tool definitions, `tool_<name>` and
+  `intent_<name>`. Put a new ability there, not in `brain.py`.
 - Board changes: bump `FW_VERSION` in `firmware/buddy/buddy_main.cpp`, build with `firmware/build.sh` (never by
   hand: it sets PSRAM, the 16 MB flash and the partitions), and commit `firmware/prebuilt/` with the source.
 - After flashing, check the board log (`[mem]`, `[cpu]` lines) and `curl -s localhost:8000/api/board_health`.
