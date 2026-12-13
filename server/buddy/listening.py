@@ -132,6 +132,44 @@ class ContextJudge:
         return value
 
 
+# Starts like something you'd only say to Buddy after "hey buddy": a question or an instruction, not news for a friend.
+_REQUEST = re.compile(
+    r"^\W*(?:(?:um+|uh+|er+m?|so|okay|ok|right|well|yeah|no|and|also|thanks|thank you|please|sorry|hello|hi)\b\W*)*"
+    r"(?:who|what|what's|whats|when|when's|where|where's|which|why|how|is|are|was|were|does|do|did|can|could|will|would|"
+    r"have|has|tell|set|play|turn|put|make|add|remind|text|email|call|message|check|find|look|book|show|start|stop|"
+    r"cancel|change|go|give|read|write|remember|forget|open|search|pause|skip|wake|say|let me ask|"
+    r"i want you to|i need you to|i'd like you to|i would like you to|i asked you|i said)\b", re.I)
+# Words a sentence can't end on, whatever the punctuation says: there's more coming.
+_MORE_COMING = re.compile(r"\b(and|but|or|so|because|if|to|the|a|an|of|for|with|at|in|on|my|your|um+|uh+|er+m?|like|"
+                          r"that|about|is|are|was|then)\W*$", re.I)
+
+
+_TRAILING = re.compile(r"\b(and|but|or|so|because|if|the|a|an|um+|uh+|er+m?)\W*$", re.I)  # (a question can end on "to")
+
+
+def plainly_a_request(text: str) -> bool:
+    """After "hey buddy": a question or an instruction. No need to ask Claude whether it was meant for Buddy."""
+    return bool(_REQUEST.match(text.strip()))
+
+
+def finished(text: str, asked: bool = False) -> bool:
+    """Is this plainly a whole question or command, so there's no need to wait out the full pause before answering?
+    asked: Buddy had just asked something, so a plain answer is finished too. The ears put a question mark or full
+    stop on a sentence that sounds complete, and leave it off one that trails away ("Remind me to")."""
+    t = intents.strip_wake(text.strip()).strip()
+    if not t or (_TRAILING if t[-1] == "?" else _MORE_COMING).search(t):
+        return False
+    if intents.is_off(t):
+        return True
+    if asked and t[-1] in ".!" and looks_like_answer(t):
+        return True
+    if t[-1] == "?":
+        return len(t.split()) >= 3
+    return t[-1] == "." and len(t.split()) >= 3 and bool(_COMMAND.match(t))
+
+
+_COMMAND = re.compile(r"^\W*(?:(?:okay|ok|please|right|so|now)\b\W*)*(?:can you|could you|set|play|turn|stop|pause|skip|"
+                      r"volume|cancel|start|go to)\b", re.I)
 _YES_NO = re.compile(r"^\W*(yes|yeah|yep|yup|no|nope|nah|sure|ok(ay)?|please|go on|go ahead|do it|thanks|"
                      r"thank you|cheers|definitely|of course|not now|maybe)\b", re.I)
 

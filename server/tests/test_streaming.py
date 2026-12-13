@@ -332,7 +332,9 @@ def test_after_a_gap_the_backlog_isnt_dumped_on_the_board(settings):
     assert burst[-1] - burst[0] > 0.9
 
 
-def test_by_default_the_whole_answer_is_written_first(settings):
+def test_whole_answers_can_still_be_chosen(settings):
+    from buddy.config import DEFAULTS
+    assert DEFAULTS["speak_mode"] == "stream"  # Dec 2026: waiting for the whole answer felt slow
     from buddy.hub import Session
     claude = StreamingClaude()
     hub, s, board, apis = streamed_hub(settings, claude)

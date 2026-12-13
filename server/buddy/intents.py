@@ -336,6 +336,10 @@ def _weather(t: str) -> Intent | None:
         return None
     if re.search(r"\b(oven|fridge|freezer|body|water|bath|room|cook|cooking|bake|baking|core|cpu|recipe)\b", t):
         return None  # "oven temperature", "bake at what temperature": not the weather
+    if re.search(r"\b(wake|alarm|don'?t|do not)\b", t) or (
+            re.search(r"\btell (me|you)\b.*\btomorrow\b|\btomorrow\b.*\btell (me|you)\b", t)
+            and find_clock(words_to_digits(t))):
+        return None  # "tomorrow at 8, tell me the weather": a job for later, so Claude sets it up (Dec 2026)
     # Any place ("in Paris", "for Manchester") and any day up to 10 days ahead.
     m = re.search(r"\b(?:in|for|at|over) (?!the (?:morning|afternoon|evening|week|weekend)\b|the next\b|my\b|here\b|"
                   r"today\b|tomorrow\b|tonight\b|this\b|next\b|a\b|\d)([a-z][a-z'. -]*?)"
@@ -401,6 +405,8 @@ def _alarm(t: str, now: datetime) -> Intent | None:
         return None
     if re.search(r"\b(cancel|delete|remove|turn off|stop|disable|change|move|what|which|list|any)\b", t):
         return None
+    if re.search(r"\bno alarms?\b|\b(did you|have you|didn'?t|don'?t(?! forget)|do not(?! forget))\b.*\b(alarm|wake)\b", t):
+        return None  # Dec 2026: "No alarm." and "Did you set the alarm properly?" got "What time should I set it for?"
     digits = words_to_digits(t)
     if re.search(r"\bin \d", digits):
         d = find_duration(digits)

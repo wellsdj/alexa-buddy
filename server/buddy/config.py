@@ -57,14 +57,15 @@ DEFAULTS: dict[str, Any] = {
     # it listens quietly and only answers if the words show it was for Buddy (no noise either way).
     "wake_sure_threshold": 0.8,
     "follow_up": "always",  # off | questions | always: a conversation, you just answer back without "hey buddy"
-    "end_of_speech_ms": 600,  # quiet this long = you've finished (was 800; lower is faster but may cut you off)
+    "end_of_speech_ms": 600,  # quiet this long = you've finished (was 800; lower is faster but may cut you off).
+    # A plainly finished question or command doesn't wait this long (hub.FINISHED_AFTER_MS).
     "early_transcribe": True,  # start writing down your words at the first pause, before the end is decided
     # Just after "hey buddy", how speech-like a sound must be to count as you talking (0-1). Was 0.5,
     # which missed quiet voices: the light came on, then went off after 6 s.
     "listen_sensitivity": 0.3,
     "timing_log": True,
-    "speak_mode": "whole",  # whole: the full answer is written, then said in one go (smoothest) | stream: start
-    # with the first sentence while the rest is still being written (quicker, can sound stitched together)
+    "speak_mode": "stream",  # stream: start with the first sentence while the rest is still being written (quicker;
+    # the default again since Dec 2026, waiting for the whole answer felt slow) | whole: write it all, then say it
     "stream_replies": True,  # speak Claude's answer while it's still being written (off: wait for all of it)
     "play_hold_ms": 350,  # sound collected before Buddy starts playing a streamed answer (raise if it stutters)
     "warm_connections": True,

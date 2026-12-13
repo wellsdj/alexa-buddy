@@ -119,8 +119,12 @@ class LiveVoice:
 class SpeechStream:
     """Text goes in (bit by bit, or all at once); sound comes out, ready to play."""
 
-    def __init__(self, hub, timer: "timing.TurnTimer | None" = None, live: LiveVoice | None = None):
+    def __init__(self, hub, timer: "timing.TurnTimer | None" = None, live: LiveVoice | None = None,
+                 allowed: "asyncio.Task | None" = None):
+        """allowed: the "was that said to me?" check. The answer is written and turned into sound while it runs, so
+        it's ready to go, but nothing is played until the check is over (and nothing at all if it says no)."""
         self.hub = hub
+        self.allowed = allowed
         self.timer = timer
         self.live = live  # a warm WebSocket, if one was opened when the wake word fired
         self.sentences = Sentences()
@@ -155,6 +159,14 @@ class SpeechStream:
             text = " " + text  # never glued onto the end of the sentence before
         self.feed(text)
 
+    def all_written(self) -> None:
+        """Claude has finished writing: the last sentence goes to the voice now, not when the turn is wrapped up."""
+        if self.ended:
+            return
+        for s in self.sentences.flush():
+            self._sentence(s)
+        self.second.set()
+
     def end(self) -> None:
         if self.ended:
             return
@@ -188,6 +200,11 @@ class SpeechStream:
                     await asyncio.wait_for(self.second.wait(), timeout=1.5)
                 except asyncio.TimeoutError:
                     pass
+                if self.allowed is not None:
+                    done, _ = await asyncio.wait({self.allowed}, timeout=4.0)
+                    if done and not self.allowed.cancelled() and not self.allowed.exception() \
+                            and self.allowed.result() is False:
+                        return  # it was said to someone else: not a word
                 self.played = True
             yield chunk
 

@@ -20,6 +20,9 @@ Then, for every change:
 ## House rules
 - When a bug is fixed, add a test for it (server: `server/tests/`; board: `server/tests/test_firmware_rules.py`).
 - Run the tests: `cd server && python3 -m pytest -q` (all must pass).
+- Changing how Buddy hears, routes or answers? Also replay the user's real lines (`server/buddy/replay.py`) against
+  the approved run, and explain every difference: `cd ~/Buddy/server && .venv/bin/python -m buddy.replay`, then
+  `--save` once they're all meant. The lines are private: never copy them into the repo.
 - Board changes: bump `FW_VERSION` in `firmware/buddy/buddy_main.cpp`, build with `firmware/build.sh` (never by
   hand: it sets PSRAM, the 16 MB flash and the partitions), and commit `firmware/prebuilt/` with the source.
 - After flashing, check the board log (`[mem]`, `[cpu]` lines) and `curl -s localhost:8000/api/board_health`.

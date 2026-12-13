@@ -45,7 +45,7 @@ def test_weather_ready_is_quick(settings, apis, claude):
     r = asyncio.run(brain.handle("what's the weather", Conversation()))
     took = time.monotonic() - t0
     assert r.text.startswith("Sunny") or "Sunny" in r.text
-    assert 0.3 < took < 1.0
+    assert took < 0.3  # (had a 0.4 s pause on purpose until Dec 2026: "it's terribly slow")
 
 
 def test_term_dates(tmp_path):

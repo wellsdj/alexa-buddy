@@ -610,11 +610,18 @@ CANCEL_JOB = re.compile(r"\b(cancel|stop|forget|never ?mind|abort|scrap|leave)\b
                         r"task|check|booking|login)|checking|looking|searching)\b|^(cancel|stop it|forget it|never ?mind)"
                         r"( that| it)?( please)?\W*$")
 TIMETABLE_Q = re.compile(r"\b(what('?s| is| do i have| have i got| lessons?)\b.*\b(today|tomorrow|monday|tuesday|"
-                         r"wednesday|thursday|friday|on)\b|what'?s my day|my timetable|timetable|what lessons|"
+                         r"wednesday|thursday|friday)\b|what'?s my day|my timetable|timetable|what lessons|"
                          r"which lessons|what have i got (today|tomorrow|next)|^(this|it'?s) week [ab]\b)")
 DO_SOMETHING = re.compile(r"\b(remind|reminder|alarm|timer|set (a|an|me|up)|schedule|book|cancel|email|message|text|"
                           r"tell me (if|when|whether)|check (if|whether|for|my)|let me know|every (day|week|monday|"
                           r"tuesday|wednesday|thursday|friday|saturday|sunday|weekday))\b")
+# Dec 2026: "What's the weather today?" was answered with today's lessons.
+NOT_LESSONS = re.compile(r"\b(weather|forecast|rain\w*|umbrella|temperature|sunny|snow\w*|windy?|how (hot|cold|warm))\b")
+# The weather for right now or tomorrow in so many words: the quick answer always fits, so it's said at once. Anything
+# else about the weather is checked against the question first (REWORD).
+PLAIN_WEATHER = re.compile(r"^\W*(?:(?:hey|anybody|buddy|body|so|okay|ok|um+|uh+|and|thanks|can you|please)\b\W*)*"
+                           r"(?:tell me |what's |whats |what is |how's |how is )(?:the )?weather(?: like)?"
+                           r"(?: (?:today|right now|now|outside|tomorrow))?\W*$", re.I)
 # Words on their own that are almost never a request: heard by accident.
 STRAY_WORDS = {"um", "umm", "uh", "uhh", "er", "erm", "hmm", "hm", "mm", "mmm", "ah", "oh", "ooh", "okay", "ok",
                "yeah", "yep", "right", "so", "well", "nice", "cool", "alright", "anyway", "huh", "the",
@@ -738,7 +745,7 @@ class Brain:
             else:
                 reply = await self._make_sure(text, conv, ctx, reply)
         reply.text = speakable(reply.text, 1400 if reply.intent == "llm_deep" else 900)
-        if reply.text and reply.intent in REWORD and self.settings["reword_replies"]:
+        if reply.text and reply.intent in REWORD and not PLAIN_WEATHER.match(text) and self.settings["reword_replies"]:
             reworded = await self._reword(text, reply.text)
             if reworded is None:
                 # The quick answer didn't fit the question (asked about tomorrow, got today): answer it
@@ -801,7 +808,7 @@ class Brain:
         # Not a timetable question if it asks Buddy to *do* something (Dec 2026: "set a reminder on Friday to check my
         # Food Tech ingredients" got "No, no Food Tech on Friday"), or corrects itself mid-sentence ("today, or
         # tomorrow, sorry"): those go to Claude, with the whole conversation.
-        if DO_SOMETHING.search(t0):
+        if DO_SOMETHING.search(t0) or NOT_LESSONS.search(t0):
             return None
         if re.search(r"\bwhat(?:'s| is)? (?:the )?(?:day|date)\b|\bwhat(?:'s| is) today\b|\bwhat day is it\b", t0) \
                 and not re.search(r"\b(lesson|class|school|timetable|period)", t0):
@@ -1017,6 +1024,8 @@ class Brain:
         if n == "voice":
             return self._switch_voice(a)
         if n == "music":
+            if a.get("action") == "now_playing" and not (self.music and self.music.active):
+                return None  # "what's that?" with nothing playing isn't about a song
             return Reply(await self._music(a), intent=n)
         if n == "volume":
             said, acts = self._set_volume(a["level"] if "level" in a else self.volume + a.get("delta", 0), conv)
@@ -1047,7 +1056,6 @@ class Brain:
                                   r"saturday|sunday|next|later|days?|yesterday|last|ago|past|was|were|wind|windy|"
                                   r"gusts?|breezy|cloud|cloudy|clouds|overcast)\b", str(when or "").lower())
             if ready and not place and not other_day and time.time() - at < 2 * 3600:
-                await asyncio.sleep(0.4)  # already worked out: a natural moment's pause, not an instant blurt
                 return Reply(ready, intent=n)
             return Reply(await self.weather.report(place, when), intent=n)
         if n == "timer":

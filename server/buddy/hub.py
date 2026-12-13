@@ -42,7 +42,7 @@ from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
 from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
 from .contacts import ContactBook
-from .listening import ContextJudge, looks_like_answer
+from .listening import ContextJudge, finished, looks_like_answer, plainly_a_request
 from .messaging import Messenger
 from .calls import Calls
 from .twilio_line import TwilioLine
@@ -68,8 +68,10 @@ AS_I_WAS_SAYING = ["Sorry about that! As I was saying,", "Oh sorry, where was I?
                    "Sorry about that. Anyway, as I was saying,"]
 YOU_WERE_SAYING = ["Oh sorry, you were saying?", "Sorry about that! What were you saying?", "Sorry! Go on, you were saying?"]
 QUIET_INTENTS = ("off", "stop", "empty", "snooze", "error", "llm_error", "repeat", "carry_on", "more_memory")
-STILL_WORKING_AFTER_S = 0.5  # half what it was (Dec 2026): a silence feels longer than it is
-STILL_WORKING_CHECKING_S = 1.5  # ...while it's still checking the words were meant for Buddy
+# "One sec" is for real waits only. Dec 2026: at 1 s (then half a second) it came before almost every answer, and the
+# answer then had to wait for it to finish: in 77 of 134 turns a finished answer sat waiting, 0.8 s in the middle case.
+STILL_WORKING_AFTER_S = 3.0
+FINISHED_AFTER_MS = 450  # a plainly finished question or command: answer after this much quiet, not the full pause
 ASK_IF_FOR_ME_WITHIN_S = 90  # two "not for me" lines this close together: ask rather than ignore again
 STILL_WORKING = ["One sec.", "Hmm, one sec.", "Just a sec."]
 _ASKING = re.compile(r"\?\s*$|^\W*(who|what|when|where|which|why|how|is|are|was|were|does|do|did)\b", re.I)
@@ -78,7 +80,7 @@ _TELLING = re.compile(r"^\W*(can you|could you|will you|would you|please|set|pla
 
 
 def heard_you(text: str) -> str:
-    """A little word so they know Buddy heard, when the answer's taking over half a second: "Hmm." to a question,
+    """A little word so they know Buddy heard, when the answer's taking several seconds: "Hmm." to a question,
     "Okay." to something to do, "One sec." otherwise."""
     t = intents.strip_wake(text).strip()
     if _TELLING.search(t):
@@ -495,6 +497,8 @@ class Session:
                 await self._finish_capture(result)
             else:
                 self._maybe_transcribe_early()
+                if self._said_it_all():
+                    await self._finish_capture("end")
             return
 
         if not self.hands_free:
@@ -566,6 +570,16 @@ class Session:
         audio = np.concatenate(self.capture)
         self.early = {"speech_chunks": ep.speech_chunks, "samples": len(audio),
                       "task": asyncio.create_task(self.hub.stt.transcribe(audio, "", ep.speech_seconds))}
+
+    def _said_it_all(self) -> bool:
+        """The words so far are a whole question or command and they've gone quiet: no need to wait any longer."""
+        ep, early = self.endpointer, self.early
+        if (self.silent or self.hub.conv.pending or not early or not early["task"].done()
+                or early["task"].cancelled() or early["task"].exception()
+                or early["speech_chunks"] != ep.speech_chunks
+                or ep.silent_run * ep.chunk_s * 1000 < FINISHED_AFTER_MS):
+            return False
+        return finished(early["task"].result(), asked=self.follow_up == "question")
 
     def _take_early(self) -> "asyncio.Task | None":
         """The early transcription, if nothing new was said after it started."""
@@ -780,6 +794,12 @@ class Session:
             return None
         return live if live.fresh() else None
 
+    def stop_stream(self, speech) -> None:
+        """An answer that was being got ready isn't wanted: stop writing it out as sound."""
+        speech.end()
+        if self.speak_task and not self.speak_task.done():
+            self.speak_task.cancel()
+
     def _drop_live(self) -> None:
         task, self.live_task = self.live_task, None
         if task is None:
@@ -803,14 +823,24 @@ class Session:
             # Dec 2026: played on its own it overlapped the answer, so Buddy cut itself off and jumped about.
             stream.add_text(text)
             return
+        self.interim_heard = False
         self.interim_task = asyncio.create_task(self._speak(text, False, after="thinking"))
 
+    async def _after_interim(self) -> None:
+        """The answer's ready. A "one sec" that's being said gets finished; one that hasn't made a sound yet is
+        dropped, so it never holds the answer up."""
+        task = self.interim_task
+        if not task or task.done():
+            return
+        if not self.interim_heard:
+            task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=8.0)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            pass
+
     async def speak(self, text: str, then_listen: bool = False) -> None:
-        if self.interim_task and not self.interim_task.done():
-            try:  # let the "one sec" line finish rather than cutting it off
-                await asyncio.wait_for(asyncio.shield(self.interim_task), timeout=8.0)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
-                pass
+        await self._after_interim()
         if self.speak_task and not self.speak_task.done():
             self.speak_task.cancel()
         self.speak_task = asyncio.create_task(self._speak(text, then_listen))
@@ -828,11 +858,7 @@ class Session:
 
     async def speak_stream(self, speech) -> None:
         """Speak an answer while it's still being written (speech.SpeechStream)."""
-        if self.interim_task and not self.interim_task.done():
-            try:  # let the "one sec" line finish rather than cutting it off
-                await asyncio.wait_for(asyncio.shield(self.interim_task), timeout=8.0)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
-                pass
+        await self._after_interim()
         if self.speak_task and not self.speak_task.done():
             self.speak_task.cancel()
         hold = max(0.05, int(self.hub.settings["play_hold_ms"]) / 1000)
@@ -873,6 +899,8 @@ class Session:
             seq = self.seq
             self.playback_done.clear()
             self.barge_buf, self.barge_voiced = [], 0.0
+            if not answer:
+                self.interim_heard = True
             await self.set_state("speaking")
             await self.send_json({"type": "audio_start", "seq": seq, "rate": SR, "text": text_of()})
             if answer:
@@ -1612,10 +1640,12 @@ class Hub:
         if follow_up and not intents.has_wake(text):
             if self.conv.last_reply.rstrip().endswith("?") and looks_like_answer(rest):
                 return None  # plainly the answer to its question ("Yes.", "Half seven.")
+            if len(rest.split()) >= 3 and (_TELLING.search(rest) or intents.match(rest, self.brain.now())):
+                return None  # "can you turn it up", "what's the weather": something Buddy does, so don't wait
             # Anything else is checked too: Dec 2026, after "What time should I set it for?", "Okay. I know" and
             # "What's up?" (said to their mum) both got answered.
-        elif len(rest.split()) < self.JUDGE_MIN_WORDS:
-            return None
+        elif len(rest.split()) < self.JUDGE_MIN_WORDS or plainly_a_request(rest):
+            return None  # "hey buddy" and then a question or an instruction: that's for Buddy
         self.judge.hear(text)
         since = 0 if follow_up else (time.time() - self.last_spoke_at if self.last_spoke_at else 1e9)
         return asyncio.create_task(self.judge.addressed(text, self.conv.last_reply, since))
@@ -2034,9 +2064,10 @@ class Hub:
                "speaker": speaker.get("name") or self._same_speaker() or (
                    "unknown voice" if speaker.get("score", 0) > 0 else "")}
         speech, speaking = None, None
-        if judge is None and self._can_stream(s, starting, speaker):  # (being checked: hold it until it's clear)
-            # Speak Claude's answer while it's being written (speech.py).
-            speech = SpeechStream(self, timing.current.get(), live=await s.take_live())
+        if self._can_stream(s, starting, speaker):
+            # Speak Claude's answer while it's being written (speech.py). Still being checked? Get it ready, but
+            # don't say it until that's clear.
+            speech = SpeechStream(self, timing.current.get(), live=await s.take_live(), allowed=judge)
             name = speaker.get("name", "")
             if (starting and name and self.settings["greet_by_voice"]
                     and time.time() - self.greeted.get(name, 0) > 3600):
@@ -2047,11 +2078,8 @@ class Hub:
         work = asyncio.create_task(self.brain.handle(text, self.conv, ctx))
         s.reply_task = work
         try:
-            # Nothing to say yet after half a second (and no "one sec" yet)? Say "one sec" rather than leave a silence;
-            # a quick answer is just said. (Dec 2026: was 3.5 s, then 1 s.) While the "was it for me?" check runs, wait
-            # longer: a "one sec" to talk meant for someone else would be odd.
-            done, _ = await asyncio.wait({work}, timeout=STILL_WORKING_AFTER_S if judge is None
-                                         else STILL_WORKING_CHECKING_S)
+            # Only a properly long wait gets a "one sec" (see STILL_WORKING_AFTER_S).
+            done, _ = await asyncio.wait({work}, timeout=STILL_WORKING_AFTER_S)
             if not done and not ctx.get("said_while") and not (speech and speech.started):
                 ctx["said_while"] = True
                 await s.interim(heard_you(text))
@@ -2064,12 +2092,17 @@ class Hub:
             log.exception("brain failed")
             reply = Reply("Ah, sorry, something went a bit wrong on my end. Give it another go?", intent="error")
             self.record("error", where="brain", error=str(e))
+        if speech is not None and reply.streamed:
+            speech.all_written()
         if judge is not None:
             try:
                 verdict = await asyncio.wait_for(judge, timeout=4.0)
             except Exception:  # noqa: BLE001 - can't tell: answer, as before
                 verdict = None
             if verdict is False:
+                if speaking is not None:
+                    speaking.cancel()
+                    s.stop_stream(speech)
                 self._undo_turn(text, reply)
                 said = intents.strip_wake(text).strip() or text
                 again = any(time.time() - t < ASK_IF_FOR_ME_WITHIN_S for t, _ in self.brain.overheard)
