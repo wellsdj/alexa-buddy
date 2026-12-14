@@ -1856,6 +1856,13 @@ class Hub:
                 reply.text = reply.text.rstrip() + " By the way, want me to speak up a bit, or talk a bit slower?"
                 reply.follow_up = True
                 self.record("offered_help", kind="hearing_buddy")
+        if reply.keep and reply.text:
+            self.tts.record_once(reply.text)
+            if speech is not None and not reply.streamed:
+                # The live voice charges every time: a recording is said the ordinary way, which saves it.
+                speaking.cancel()
+                s.stop_stream(speech)
+                speech = None
         if speech is not None:
             if s.paused is not None and not speech.played:
                 # An alarm broke in before any of the answer was heard: hold it, as before streaming.
@@ -1888,7 +1895,7 @@ class Hub:
             reply.text = random.choice(SORRY) + " " + reply.text
         for act in reply.actions:
             await self.apply_action(s, act)
-        if starting and reply.text and reply.intent not in QUIET_INTENTS and self.settings["greet_by_voice"]:
+        if starting and reply.text and not reply.keep and reply.intent not in QUIET_INTENTS and self.settings["greet_by_voice"]:
             self._greet(reply, speaker, audio)
         secret = reply.intent == "wifi_pass"  # Wi-Fi password spelling: not shown or logged
         self.record("turn", session=s.id, heard="(hidden)" if secret else text,

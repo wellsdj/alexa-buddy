@@ -61,3 +61,4 @@ class Reply:
     intent: str = ""
     ms: int = 0
     streamed: bool = False  # this text was already spoken as Claude wrote it
+    keep: bool = False  # said again and again: record it once and replay that (no voice credits)

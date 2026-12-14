@@ -157,6 +157,7 @@ class TTSRouter:
     """Picks an engine per utterance and caches short phrases to save ElevenLabs credits."""
 
     CACHE_MAX_CHARS = 60
+    KEEP_DAYS = 21  # a recording not played for this long is thrown away (three weeks covers week A and week B)
 
     def __init__(self, settings: Settings, eleven: ElevenLabsTTS | None = None, piper: PiperTTS | None = None):
         self.settings = settings
@@ -166,6 +167,19 @@ class TTSRouter:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.last_engine = ""
         self.first_byte_ms = 0
+        self.keep: set[str] = set()  # long answers worth recording once: homework, the day's lessons
+
+    def record_once(self, text: str) -> None:
+        """Save the recording of these words the first time they're said, and play it back after that."""
+        self.keep.add(text.strip())
+
+    def _kept_path(self, text: str) -> Path:
+        return self.cache_dir / ("kept-" + self._cache_path(text, "elevenlabs").name)
+
+    def _tidy_kept(self) -> None:
+        for p in self.cache_dir.glob("kept-*.pcm"):
+            if time.time() - p.stat().st_mtime > self.KEEP_DAYS * 86400:
+                p.unlink(missing_ok=True)
 
     def _engines(self) -> list:
         choice = self.settings["tts_engine"]
@@ -186,14 +200,24 @@ class TTSRouter:
         text = text.strip()
         if not text:
             return
+        kept = self._kept_path(text)
+        if kept.exists() and self.settings["tts_engine"] in ("auto", "elevenlabs"):
+            # Recorded already: free, and it still plays when the credits have run out.
+            kept.touch()
+            self.last_engine, self.first_byte_ms = "elevenlabs (recorded)", 0
+            data = kept.read_bytes()
+            for i in range(0, len(data), 6400):
+                yield data[i:i + 6400]
+            return
         errors = []
         t0 = time.monotonic()
         for engine in self._engines():
             name = "elevenlabs" if engine is self.eleven else "piper"
             if not engine.available:
                 continue
-            cacheable = len(text) <= self.CACHE_MAX_CHARS
-            path = self._cache_path(text, name)
+            keep = text in self.keep and name == "elevenlabs"
+            cacheable = keep or len(text) <= self.CACHE_MAX_CHARS
+            path = kept if keep else self._cache_path(text, name)
             if cacheable and path.exists():
                 self.last_engine = name + " (cached)"
                 self.first_byte_ms = 0
@@ -225,6 +249,8 @@ class TTSRouter:
             if got_any:
                 if cacheable and collected:
                     path.write_bytes(bytes(collected))
+                    if keep:
+                        self._tidy_kept()
                 return
         raise TTSUnavailable("; ".join(errors) or "no voice engine available")
 

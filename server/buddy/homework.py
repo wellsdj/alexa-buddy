@@ -63,10 +63,34 @@ def due(text: str, day: date) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", text or "") if when.search(s)]
 
 
+PLAIN_ASK = re.compile(
+    r"(?:(?:whats|what is|what are|tell me|give me|read me|read out)(?: my| the)? homework(?: checks?)?|"
+    r"(?:what )?homework (?:do i have|have i got)|what (?:do i have|have i got) for homework|"
+    r"(?:do i have|have i got|is there)(?: any| some)? homework|any homework|my homework|homework check)"
+    r"(?: (?:today|tonight|tomorrow|due|due tomorrow))?")
+_FILLER = re.compile(r"\b(?:um+|uh+|so|ok|okay|right|hey|buddy|please|can you|could you|will you|again|now|then)\b")
+FRESH_S = 72 * 3600  # read at 5am on school days, so Friday's reading lasts the weekend
+
+
+def plain_ask(text: str) -> bool:
+    """Just "what's my homework?", nothing about one subject or checking again: that needs no thinking."""
+    t = _FILLER.sub(" ", re.sub(r"[^a-z ]", "", (text or "").lower()))
+    return bool(PLAIN_ASK.fullmatch(" ".join(t.split())))
+
+
+def rundown(text: str, today: date) -> str:
+    """The saved reading as it's said: no remarks about the checking, and nothing already past."""
+    gone = {s for back in range(1, 4) for s in due(text, today - timedelta(days=back))}
+    keep = [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", text or "")
+            if s.strip() and s.strip() not in gone and not re.match(r"I\b|Here's what|That's the list", s.strip())]
+    return "Here's your homework, soonest first. " + " ".join(keep) if keep else ""
+
+
 def day_word(day: date, today: date) -> str:
     return "tomorrow" if day == today + timedelta(days=1) else f"on {day:%A}"
 
 
 def spoken(items: list[str], day: date, today: date) -> str:
-    opener = random.choice(["Right, brace yourself.", "Bad news, delivered kindly.", "It's the H word, I'm afraid."])
+    # The same words all day, so it's recorded once.
+    opener = ["Right, brace yourself.", "Bad news, delivered kindly.", "It's the H word, I'm afraid."][today.toordinal() % 3]
     return f"{opener} You've got homework due {day_word(day, today)}. " + " ".join(items)

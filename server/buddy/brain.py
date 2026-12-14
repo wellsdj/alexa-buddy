@@ -467,6 +467,8 @@ class Brain(Skills):
             reply = await self._intent(mode, conv, ctx)
         if reply is None and intents.wants_off(text) and not ctx.get("ringing"):
             reply = Reply("", [{"type": "stop"}, {"type": "sleep"}], intent="off")  # "no, I said off": off
+        if reply is None and homework.plain_ask(text):
+            reply = self._homework_saved()
         if reply is None:
             reply = self._stray(text, conv)
         one = bool(self.settings["one_brain"])
@@ -534,7 +536,7 @@ class Brain(Skills):
                 reply.text = speakable(reply.text, 900)
             else:
                 reply.text = reworded
-        if self.missed and reply.text and reply.intent not in ("off", "stop", "repeat", "think_offer", "wifi_pass"):
+        if self.missed and reply.text and not reply.keep and reply.intent not in ("off", "stop", "repeat", "think_offer", "wifi_pass"):
             reply.text = await self._mention_missed(text, reply.text)
         if reply.intent == "wifi_pass" or (conv.pending or {}).get("intent") == "wifi_pass":
             # Spelling a password: kept out of the conversation history (which goes to Claude) and memory.
@@ -598,13 +600,23 @@ class Brain(Skills):
         fresh = time.time() - at < 5 * 86400
         return (homework.due(text, day) if fresh else []), day
 
+    def _homework_saved(self) -> Reply | None:
+        """This morning's reading, as it stands: no Claude, and (after the first time) no voice credits."""
+        at, text = self.homework_ready
+        today = self.now().date()
+        said = homework.rundown(text, today) if time.time() - at < homework.FRESH_S else ""
+        if not said:
+            return None
+        homework.mentioned(self.settings.data_dir, today)
+        return Reply(said, intent="homework", keep=True)
+
     def _homework_news(self) -> Reply | None:
         items, day = self._homework_due()
         if not items:
             return None
         today = self.now().date()
         homework.mentioned(self.settings.data_dir, today)
-        return Reply(homework.spoken(items, day, today), intent="homework")
+        return Reply(homework.spoken(items, day, today), intent="homework", keep=True)
 
     def _homework_nudge(self, text: str, conv: Conversation, ctx: dict, reply: Reply) -> None:
         """Once a day, after an ordinary answer (never in the middle of one, over music, or after "thanks")."""

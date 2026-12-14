@@ -32,7 +32,7 @@ def test_nudged_once_after_an_answer_and_told_when_asked(settings, apis, claude,
     nudges, conv = [], Conversation()
     brain.nudge = lambda line, pending: (nudges.append(line), setattr(conv, "pending", pending))
     r = run(brain.handle("set a timer for five minutes", conv))
-    assert "timer" in r.text.lower() and len(nudges) == 1 and "something to tell you" in nudges[0]
+    assert "timer" in r.text.lower() and len(nudges) == 1 and nudges[0] in homework.NUDGES
     r = run(brain.handle("yeah what did you want to tell me", conv))
     assert "due on Monday" in r.text and "ratios" in r.text and "verbs" not in r.text
     run(brain.handle("set a timer for six minutes", conv))

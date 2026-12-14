@@ -117,7 +117,7 @@ class SchoolSkill:
         said = tt.spoken(which_day(t, self.now()))
         if said.startswith("I don't know yet"):
             return Reply("Is this week A or week B?", intent="timetable", follow_up=True)
-        return Reply(said, intent="timetable")
+        return Reply(said, intent="timetable", keep=True)
 
     def _school_task(self, what: str, detail: str) -> str:
         portal = self.settings["school_portal_url"] or "the Bromcom student portal (search for the Bromcom " \

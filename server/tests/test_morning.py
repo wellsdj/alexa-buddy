@@ -26,6 +26,13 @@ def test_cancel_a_job(settings, apis, claude):
     assert brain.online.stopped and r.intent == "online" and not claude.requests
 
 
+def test_the_plain_homework_question_costs_nothing(settings, apis, claude):
+    brain = make_brain(settings, apis, claude)
+    brain.homework_ready = (time.time(), "Maths worksheet due Tuesday.")
+    r = asyncio.run(brain.handle("have I got any homework", Conversation()))
+    assert "Maths worksheet" in r.text and r.keep and not claude.requests
+
+
 def test_homework_from_this_morning_needs_no_going_online(settings, apis, claude):
     from tests.fakes import claude_text
     brain = make_brain(settings, apis, claude)
@@ -34,7 +41,7 @@ def test_homework_from_this_morning_needs_no_going_online(settings, apis, claude
     brain.homework_ready = (time.time(), "Maths worksheet due Tuesday.")
     claude.script = [claude_message(claude_tool("school", {"what": "homework"})),
                      claude_message(claude_text("You've got a Maths worksheet due Tuesday."))]
-    r = asyncio.run(brain.handle("have I got any homework", Conversation()))
+    r = asyncio.run(brain.handle("have I got any maths homework", Conversation()))
     assert not started and "Maths worksheet" in claude.requests[1]["messages"][-1]["content"][0]["content"]
 
 
