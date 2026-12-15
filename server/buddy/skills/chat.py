@@ -59,7 +59,7 @@ class ChatSkill:
         return Reply(conv.last_reply or "I haven't said anything yet.", intent=n)
 
     async def intent_update_number(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
-        return Reply(f"I'm on update {version.spoken()}.", intent=it.name)
+        return Reply(f"My version number is {version.spoken()}.", intent=it.name)
 
     async def intent_carry_on(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
         rest, conv.interrupted = conv.interrupted, ""

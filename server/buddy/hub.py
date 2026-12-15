@@ -2595,7 +2595,7 @@ class Hub:
             "sessions": [{"id": s.id, "role": s.role, "name": s.name, "state": s.state, "hands_free": s.hands_free,
                           "since": s.connected_at, "info": s.info, "ringing": s.ringing}
                          for s in self.sessions.values()],
-            "update": version.UPDATE_NUMBER,
+            "version": version.UPDATE_NUMBER,
             "keys": self.settings.secret_status(),
             "llm": self.llm_status(),
             "stt": self.stt.status(),

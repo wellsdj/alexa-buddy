@@ -268,6 +268,21 @@ def scifi_switch(text: str) -> Intent | None:
     return None
 
 
+# "What update / version number are you on?", however it's put, with the usual "um" and "okay" in front.
+_UPD = r"(update|version)( number| version| update)?( of buddy)?"
+_FILLER = re.compile(r"^((um+|uh+|er+|hmm+|okay|ok|so|right|and|well|yeah|please|buddy|can you|could you|"
+                     r"can you tell me|could you tell me|do you know)[, ]+)+")
+_UPDATE_NUMBER = re.compile(
+    rf"((what|which)('?s| is| are)? (your|the|buddy'?s)( current)? {_UPD}( are you( on| running| at)?)?|"
+    rf"(what|which) {_UPD} (are you|is this|is buddy|is it|do you have)( on| running| at)?|"
+    rf"(tell me|say|read( out)?|give me|show me) (me )?(your|the|buddy'?s) {_UPD}|"
+    rf"(update|version) number)")
+
+
+def _asks_update_number(t: str) -> bool:
+    return bool(_UPDATE_NUMBER.fullmatch(_FILLER.sub("", t.rstrip("?. ")).strip()))
+
+
 def match(text: str, now: datetime, context: dict | None = None) -> Intent | None:
     context = context or {}
     t = _norm(text)
@@ -313,12 +328,7 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
 
     if re.fullmatch(r"(thanks|thank you|cheers|ta|thank you (buddy|so much|very much)|nice one|thanks (mate|buddy))", t):
         return Intent("thanks")
-    if re.fullmatch(r"(what('?s| is| are) (your|the) (current )?(update|version)( number)?|"
-                    r"what (update|version)( number)?( are you| do you have|'?s this| is this)( on| at| running)?|"
-                    r"which (update|version)( number)?( are you| is this)( on| running)?|"
-                    r"(what|which) update (number )?(are you|is this|is buddy)( on)?|"
-                    r"(tell me|say|read( out)?) (your|the) (update|version)( number)?|"
-                    r"(update|version) number)", t):
+    if _asks_update_number(t):
         return Intent("update_number")
     if re.fullmatch(r"(say that again|repeat( that)?|what did you (just )?say|pardon|sorry|come again|"
                     r"can you repeat that|what was that)", t):
