@@ -50,6 +50,7 @@ DEFAULTS: dict[str, Any] = {
     "reword_replies": True,  # quick replies (timers, weather...) said in Claude's own words, not word-for-word
     "voices": [],  # up to 8 of {"name": ..., "id": ...}; "change your voice" cycles through them
     "elevenlabs_model": "eleven_flash_v2_5",
+    "daily_credit_budget": 2000,  # ElevenLabs credits Buddy may spend a day (credits.py); past it the free offline voice speaks till midnight. 0 = no limit
     "voice_speed": 0.9,
     "piper_voice": "",  # path to a Piper .onnx voice; empty = first one found in data/voices
     "wake_threshold": 0.5,

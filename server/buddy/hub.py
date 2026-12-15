@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from fastapi import WebSocket
 
-from . import board_limits, intents, timing
+from . import board_limits, intents, timing, version
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
@@ -55,7 +55,7 @@ from .mouth import BYTES_PER_S, NOTHING_SOUND, SR, STARTUP_SOUND, WAKE_SOUND, Mo
 from .floor import Floor
 from .checkup import Checkup
 from .music import MusicPlayer
-from .speech import SpeechStream
+from .speech import LONG_ASK, SpeechStream
 from .stt import LocalSTT, STTError
 from .tts import ElevenLabsTTS, TTSRouter
 from .vad import CHUNK as VAD_CHUNK
@@ -1789,6 +1789,8 @@ class Hub:
             # Speak Claude's answer while it's being written (speech.py). Still being checked? Get it ready, but
             # don't say it until that's clear.
             speech = SpeechStream(self, timing.current.get(), live=await s.take_live(), allowed=judge)
+            if LONG_ASK.search(text):
+                speech.cap = 0  # they asked for it at length: don't cut it short
             name = speaker.get("name", "")
             if (starting and name and self.settings["greet_by_voice"]
                     and time.time() - self.greeted.get(name, 0) > 3600):
@@ -2057,6 +2059,7 @@ class Hub:
                                  "text": "(talking about the Wi-Fi password)" if secret else said,
                                  "model": reply.model, "intent": reply.intent})
         await speaking
+        self._after_streamed(speech, reply)
         if not speech.n_sentences:
             if reply.intent in ("off", "stop"):
                 await self.note(s, f'Went quiet: I took "{text}" as {"off" if reply.intent == "off" else "stop"}.')
@@ -2080,6 +2083,18 @@ class Hub:
             elif follow and s.hands_free and s.state == "idle":
                 await s.start_listening(earcon=False, no_speech_s=5.0)
                 s.follow_up = "after"
+
+    def _after_streamed(self, speech, reply: Reply) -> None:
+        """What was actually said: "say that again" replays the same sound for free, and an answer that was cut
+        short is kept for "carry on"."""
+        if speech.rest:
+            self.conv.interrupted = speech.rest
+            self.conv.last_reply = speech.text  # "say that again" repeats what was heard
+            self.record("answer_cut_short", said_chars=len(speech.text), kept_chars=len(speech.rest))
+        if speech.live_on and speech.audio and getattr(self, "tts", None) is not None:
+            for words in {speech.text, reply.text}:
+                if words:
+                    self.tts.remember(words, bytes(speech.audio))
 
     def _greet(self, reply: Reply, speaker: dict, audio: np.ndarray | None) -> None:
         """Start of a conversation. Someone it knows: "Hey Wells!" (at most once an hour each). A voice it
@@ -2580,6 +2595,7 @@ class Hub:
             "sessions": [{"id": s.id, "role": s.role, "name": s.name, "state": s.state, "hands_free": s.hands_free,
                           "since": s.connected_at, "info": s.info, "ringing": s.ringing}
                          for s in self.sessions.values()],
+            "update": version.UPDATE_NUMBER,
             "keys": self.settings.secret_status(),
             "llm": self.llm_status(),
             "stt": self.stt.status(),

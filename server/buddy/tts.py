@@ -6,7 +6,9 @@ Everything is produced as 16 kHz mono int16 PCM so the ESP32 can play it directl
 from __future__ import annotations
 
 import asyncio
+import collections
 import hashlib
+import re
 import logging
 import time
 from pathlib import Path
@@ -16,6 +18,7 @@ import httpx
 import numpy as np
 
 from .audio import resample
+from . import credits
 from .config import Settings
 
 log = logging.getLogger("buddy.tts")
@@ -36,7 +39,8 @@ class ElevenLabsTTS:
 
     @property
     def available(self) -> bool:
-        return bool(self.settings.secret("ELEVENLABS_API_KEY")) and time.time() >= self.blocked_until
+        return (bool(self.settings.secret("ELEVENLABS_API_KEY")) and time.time() >= self.blocked_until
+                and not credits.get(self.settings).over())
 
     async def stream(self, text: str) -> AsyncIterator[bytes]:
         key = self.settings.secret("ELEVENLABS_API_KEY")
@@ -68,6 +72,7 @@ class ElevenLabsTTS:
                 elif r.status_code == 429:
                     self.blocked_until = time.time() + 20
                 raise TTSUnavailable(f"ElevenLabs {self.last_error}")
+            credits.get(self.settings).add(len(text))
             carry = b""
             async for chunk in r.aiter_bytes():
                 data = carry + chunk
@@ -168,6 +173,30 @@ class TTSRouter:
         self.last_engine = ""
         self.first_byte_ms = 0
         self.keep: set[str] = set()  # long answers worth recording once: homework, the day's lessons
+        self.recent: "collections.OrderedDict[str, tuple[float, bytes]]" = collections.OrderedDict()
+
+    RECENT_S = 15 * 60  # "say that again" within this long replays the sound instead of paying again
+    RECENT_MAX_BYTES = 6_000_000  # about three minutes of speech, in memory only
+
+    @staticmethod
+    def _norm(text: str) -> str:
+        return re.sub(r"[^a-z0-9]+", " ", re.sub(r"['\u2019]", "", text.lower())).strip()
+
+    def remember(self, text: str, pcm: bytes) -> None:
+        """Keep the sound of something just said, so saying it again is free."""
+        key = self._norm(text)
+        if not key or not pcm:
+            return
+        self.recent.pop(key, None)
+        self.recent[key] = (time.time(), bytes(pcm))
+        while len(self.recent) > 1 and sum(len(v[1]) for v in self.recent.values()) > self.RECENT_MAX_BYTES:
+            self.recent.popitem(last=False)
+
+    def _recent(self, text: str) -> bytes | None:
+        hit = self.recent.get(self._norm(text))
+        if hit and time.time() - hit[0] <= self.RECENT_S:
+            return hit[1]
+        return None
 
     def record_once(self, text: str) -> None:
         """Save the recording of these words the first time they're said, and play it back after that."""
@@ -209,6 +238,12 @@ class TTSRouter:
             for i in range(0, len(data), 6400):
                 yield data[i:i + 6400]
             return
+        replay = self._recent(text) if self.settings["tts_engine"] in ("auto", "elevenlabs") else None
+        if replay:
+            self.last_engine, self.first_byte_ms = "elevenlabs (just said)", 0
+            for i in range(0, len(replay), 6400):
+                yield replay[i:i + 6400]
+            return
         errors = []
         t0 = time.monotonic()
         for engine in self._engines():
@@ -217,6 +252,7 @@ class TTSRouter:
                 continue
             keep = text in self.keep and name == "elevenlabs"
             cacheable = keep or len(text) <= self.CACHE_MAX_CHARS
+            remember = name == "elevenlabs"  # a repeat of this within a few minutes is free
             path = kept if keep else self._cache_path(text, name)
             if cacheable and path.exists():
                 self.last_engine = name + " (cached)"
@@ -233,7 +269,7 @@ class TTSRouter:
                         self.first_byte_ms = int((time.monotonic() - t0) * 1000)
                         self.last_engine = name
                     got_any = True
-                    if cacheable:
+                    if cacheable or remember:
                         collected += chunk
                     yield chunk
             except TTSUnavailable as e:
@@ -247,6 +283,8 @@ class TTSRouter:
                     return
                 continue
             if got_any:
+                if remember and collected:
+                    self.remember(text, bytes(collected))
                 if cacheable and collected:
                     path.write_bytes(bytes(collected))
                     if keep:
@@ -264,5 +302,6 @@ class TTSRouter:
                 "quota": self.eleven.quota,
             },
             "piper": {"available": self.piper.available, "error": self.piper.error},
+            "credits_today": credits.get(self.settings).status(),
             "last_engine": self.last_engine,
         }

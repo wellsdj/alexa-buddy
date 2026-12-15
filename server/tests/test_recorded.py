@@ -36,7 +36,9 @@ def test_recorded_once_then_free_even_after_a_restart_and_with_no_credits(settin
 def test_other_long_answers_are_not_kept(settings):
     voice = Voice()
     router = TTSRouter(settings, eleven=voice, piper=Voice())
-    said(router, LONG), said(router, LONG)
+    said(router, LONG)
+    router.recent.clear()  # (a repeat straight away is replayed for a few minutes: see test_credit_saving)
+    said(router, LONG)
     assert voice.calls == 2
 
 

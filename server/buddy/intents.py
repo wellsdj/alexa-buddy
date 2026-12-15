@@ -313,6 +313,13 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
 
     if re.fullmatch(r"(thanks|thank you|cheers|ta|thank you (buddy|so much|very much)|nice one|thanks (mate|buddy))", t):
         return Intent("thanks")
+    if re.fullmatch(r"(what('?s| is| are) (your|the) (current )?(update|version)( number)?|"
+                    r"what (update|version)( number)?( are you| do you have|'?s this| is this)( on| at| running)?|"
+                    r"which (update|version)( number)?( are you| is this)( on| running)?|"
+                    r"(what|which) update (number )?(are you|is this|is buddy)( on)?|"
+                    r"(tell me|say|read( out)?) (your|the) (update|version)( number)?|"
+                    r"(update|version) number)", t):
+        return Intent("update_number")
     if re.fullmatch(r"(say that again|repeat( that)?|what did you (just )?say|pardon|sorry|come again|"
                     r"can you repeat that|what was that)", t):
         return Intent("repeat")

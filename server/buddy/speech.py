@@ -23,7 +23,7 @@ import re
 import time
 from typing import AsyncIterator
 
-from . import timing
+from . import credits, timing
 from .brain import speakable
 from .tts import TTSUnavailable
 
@@ -31,6 +31,13 @@ from .dates import NoNotes
 
 log = logging.getLogger("buddy.speech")
 ELEVEN_WS = "wss://api.elevenlabs.io/v1/text-to-speech/{voice}/stream-input"
+# Claude's spoken answers stop after this many sentences, with "Want me to carry on?", unless they were asked for at
+# length (a story, an explanation...). Spoken words cost credits; the rest is kept for "carry on".
+MAX_SENTENCES = 4
+SHORT_TAIL = 120  # one short last sentence past the limit is just said
+LONG_ASK = re.compile(r"\b(stor(y|ies)|poem|rhyme|song lyrics|lyrics|essay|in detail|detailed|in depth|explain|"
+                      r"everything|walk me through|step by step|read (me|it|that|this|out)|go through|recipe|"
+                      r"how (do|does|did|would|can|to)|tell me (all|more|about)|summar(y|i[sz]e)|list)\b", re.I)
 _SENTENCE_END = re.compile(r"(?<=[.!?…])[\"')\]]*(?:\s+|(?=[A-Z][a-z]))")  # also ".Right" with no space
 
 
@@ -88,6 +95,7 @@ class LiveVoice:
         return self.ws is not None and time.monotonic() - self.opened_at < 50  # it closes after 60 s idle
 
     async def send(self, text: str, flush: bool = False) -> None:
+        credits.get(self.settings).add(len(text.strip()) + 1)
         await self.ws.send(json.dumps({"text": text.strip() + " ", **({"flush": True} if flush else {})}))
 
     async def end(self) -> None:
@@ -164,6 +172,12 @@ class SpeechStream:
         self.engine = ""
         self.gaps = 0
         self.played = False  # some of it has gone to the speaker
+        self.cap = MAX_SENTENCES  # 0 = no limit
+        self.held: list[str] = []  # sentences past the cap, not spoken
+        self.rest = ""  # what was left unsaid (for "carry on")
+        self._capping = True
+        self.live_on = False
+        self.audio = bytearray()  # the live voice's sound, kept so "say that again" is free
 
     # ---------- text in ----------
     def feed(self, delta: str) -> None:
@@ -186,7 +200,11 @@ class SpeechStream:
         text = text if text.endswith(" ") else text + " "
         if self.sentences.buf and not self.sentences.buf[-1].isspace():
             text = " " + text  # never glued onto the end of the sentence before
-        self.feed(text)
+        self._capping = False  # only Claude's own streamed answer is cut short, never a set line
+        try:
+            self.feed(text)
+        finally:
+            self._capping = True
 
     def all_written(self) -> None:
         """Claude has finished writing: the last sentence goes to the voice now, not when the turn is wrapped up."""
@@ -196,6 +214,7 @@ class SpeechStream:
             self._sentence(s)
         for s in self.sentences.flush():
             self._sentence(s)
+        self._release_held()
         self.second.set()
 
     def end(self) -> None:
@@ -205,13 +224,28 @@ class SpeechStream:
             self._sentence(s)
         for s in self.sentences.flush():
             self._sentence(s)
+        self._release_held()
         self.ended = True
         self.second.set()
         self.queue.put_nowait(None)
 
-    def _sentence(self, s: str) -> None:
+    def _release_held(self) -> None:
+        """The answer is all in: a single short sentence over the limit is said; more than that is saved for "carry on"."""
+        held, self.held = self.held, []
+        if not held:
+            return
+        if len(held) == 1 and len(held[0]) <= SHORT_TAIL:
+            self._sentence(held[0], capped=False)
+            return
+        self.rest = " ".join(held)
+        self._sentence("Want me to carry on?", capped=False)
+
+    def _sentence(self, s: str, capped: bool = True) -> None:
         s = speakable(s)
         if not s:
+            return
+        if capped and self._capping and self.cap and self.n_sentences >= self.cap:
+            self.held.append(s)
             return
         self.n_sentences += 1
         if self.n_sentences == 1 and self.timer:
@@ -239,6 +273,8 @@ class SpeechStream:
                             and self.allowed.result() is False:
                         return  # it was said to someone else: not a word
                 self.played = True
+            if self.live_on and len(self.audio) < 4_000_000:
+                self.audio += chunk
             yield chunk
 
     async def _sound(self) -> AsyncIterator[bytes]:
@@ -247,6 +283,7 @@ class SpeechStream:
         use_live = (s["tts_engine"] in ("auto", "elevenlabs") and eleven is not None and eleven.available)
         if use_live:
             got_any = False
+            self.live_on = True
             try:
                 async for chunk in self._live_sound():
                     got_any = True
@@ -258,6 +295,8 @@ class SpeechStream:
                     log.warning("ElevenLabs live stopped part way: %s", e)
                     return
                 log.warning("ElevenLabs live unavailable (%s); speaking sentence by sentence", e)
+                self.live_on = False
+                self.audio.clear()
         async for chunk in self._sentence_by_sentence():
             yield chunk
 
