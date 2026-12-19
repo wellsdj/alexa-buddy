@@ -206,6 +206,7 @@ def _norm(text: str) -> str:
     t = text.lower().strip()
     t = re.sub(r"[“”\"]", "", t)
     t = re.sub(r"[.!?]+$", "", t).strip()
+    t = re.sub(r"^(?:(?:uh|um|er|erm|oh|so|now|right|and|well|yeah|okay|ok|hey|buddy)[ ,]+)+", "", t)  # "um, what's the time"
     t = re.sub(r"^(please|can you|could you|would you|will you|can u)\s+", "", t)
     t = re.sub(r"\s+please$", "", t)
     return t
@@ -541,16 +542,35 @@ def _volume(t: str) -> Intent | None:
         return Intent("volume", {"level": 10})
     if re.fullmatch(r"(mute|mute (yourself|the volume))", t):
         return Intent("volume", {"level": 0})
-    m = re.fullmatch(r"(set )?(the )?volume (to |at )?(level )?(\d+)( out of 10)?", words_to_digits(t))
+    m = re.fullmatch(r"(?:(?:make|turn|bring|put|chuck|push|crank|take) (?:it|that|the (?:music|song|sound)) |"
+                     r"(?:a )?(?:little )?bit )?(louder|quieter|softer)(?: a (?:bit|little))?|"
+                     r"(?:make|turn|bring|put|chuck|push|crank|take) (?:it|that|the (?:music|song|sound|volume)) "
+                     r"(up|down)(?: a (?:bit|little|notch))?|"
+                     r"(?:bring|turn|put|take|chuck) (?:the )?volume (up|down)(?: a (?:bit|little|notch))?", t)
     if m:
-        return Intent("volume", {"level": min(10, int(m.group(5)))})
+        word = m.group(1) or m.group(2) or m.group(3)
+        return Intent("volume", {"delta": 2 if word in ("louder", "up") else -2})
+    # "volume 9", "go back to volume five", "I'm back to volume ten", "put the volume on three", "volume of 4"
+    toks = words_to_digits(t).split()
+    if "volume" in toks:
+        i = toks.index("volume")
+        before, after = toks[:i], toks[i + 1:]
+        lead = {"go", "going", "come", "back", "to", "put", "set", "make", "turn", "bring", "move", "take", "it",
+                "i'm", "im", "the", "at", "on", "up", "down", "now", "again", "my", "set"}
+        mid = {"to", "at", "on", "of", "level", "the", "is", "be", "back"}
+        while after and after[0] in mid:
+            after = after[1:]
+        if all(w in lead for w in before) and len(after) in (1, 4) and after[0].isdigit() and (
+                len(after) == 1 or after[1:] == ["out", "of", "10"]):
+            return Intent("volume", {"level": min(10, int(after[0]))})
     return None
 
 
 def _weather(t: str) -> Intent | None:
     weathery = re.search(r"\b(weather|forecast|rain|raining|umbrella|temperature|how (hot|cold|warm)|"
                          r"sunny|snow|cold out|warm out|coat|jacket|windy|how windy|the wind|wind speed|gusts?|gusty|breezy|cloudy|"
-                         r"clouds|cloud cover|overcast)\b", t)
+                         r"clouds|cloud cover|overcast|what'?s it like (out|outside)|how'?s it looking (out|outside)|"
+                         r"is it nice (out|outside))\b", t)
     if not weathery:
         return None
     if re.search(r"\b(oven|fridge|freezer|body|water|bath|room|cook|cooking|bake|baking|core|cpu|recipe)\b", t):
