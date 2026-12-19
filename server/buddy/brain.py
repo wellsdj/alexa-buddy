@@ -463,6 +463,7 @@ class Brain(Skills):
         self.groq = None  # groq.GroqLLM, set by the hub: small talk and weather wording go there when it's ready
         self.health_fn = None  # async () -> str, set by the hub: "check yourself"
         self.moment_fn = None  # async (kind) -> str, set by the hub: the morning / evening rundown
+        self._habits = None  # habits.Habits, made when first needed
         self._progress = None  # progress.ProgressBoard (the progress website), made when first needed
         self._skillbook = None  # skillbook.Skillbook, made when first needed
         self._board = None  # jobboard.JobBoard (jobs with a watcher), made when first needed
@@ -624,8 +625,30 @@ class Brain(Skills):
         self._homework_nudge(text, conv, ctx, reply)
         reply.ms = int((time.monotonic() - t0) * 1000)
         conv.last_intent = reply.intent
+        self._habit(text, conv, reply)
         conv.small_run = conv.small_run + 1 if reply.intent == "smalltalk" else 0
         return reply
+
+    @property
+    def habits(self):
+        if self._habits is None:
+            from .habits import Habits
+            self._habits = Habits(self.settings.data_dir)
+        return self._habits
+
+    def _habit(self, text: str, conv, reply) -> None:
+        """Said the same thing to Claude three times? Offer to save it as a skill (once, never over anything else)."""
+        if reply.intent not in ("llm", "llm_deep") or self.say_later is None or conv.pending:
+            return
+        try:
+            offer = self.habits.see(text)
+        except Exception:  # noqa: BLE001 - counting must never break an answer
+            return
+        if not offer:
+            return
+        conv.pending = {"intent": "habit_skill", "key": offer["key"], "example": offer["example"]}
+        asyncio.get_running_loop().create_task(self.say_later(
+            "That's the third time you've asked me that sort of thing. Want me to save it as a skill, so it's quicker?", True))
 
     def _homework_due(self) -> tuple[list[str], date]:
         """What's due on the next school day (tomorrow, or Monday at the weekend), and which day that is."""
@@ -736,6 +759,8 @@ class Brain(Skills):
             return Reply(random.choice(["Okay.", "Got it.", "Righto."]), intent="online")
         if p.get("intent") == "job_go":
             return await self.job_go_pending(text, conv, p)
+        if p.get("intent") == "habit_skill":
+            return await self.habit_pending(text, conv, p)
         if p.get("intent") == "teach_skill":
             return await self.teach_pending(text, conv, p)
         if p.get("intent") == "send":
