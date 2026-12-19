@@ -76,6 +76,8 @@ DEFAULTS: dict[str, Any] = {
     "fast_haiku": True,
     "groq_enabled": True,  # use Groq (free plan) for small, non-personal text jobs; needs a Groq key
     "moments_on": True,  # an evening rundown said once a day from 7pm (skipped when voice credits are low)
+    "coding_daily_budget_gbp": 2.0,  # the coder (Plan B): it never spends more than this in a day on coding
+    "coding_task_max_gbp": 1.5,  # a coding job that could cost more than this is only started from the /coder page
     "projects": {},  # folders Buddy may work in besides ~/BuddyTest: {"name": "/path"} (added by voice, with a yes)
     "inbox_on": True,  # watch Gmail (read only) for the senders in inbox_watch; needs the Gmail app password
     "inbox_watch": [  # who to tell you about: a label to say, and a pattern matched against the From line

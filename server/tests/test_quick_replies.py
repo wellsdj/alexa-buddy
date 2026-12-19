@@ -88,7 +88,9 @@ def test_the_answer_is_got_ready_during_the_check_but_only_said_after_a_yes(sett
     claude = StreamingClaude()
     claude.script = [sse(["I think it's ", "a good film."])]
     hub, s, board, apis = streamed_hub(settings, claude)
-    settings.update({"fact_check": False})
+    # (Plan A: by default Buddy only keeps listening after a question; this test is about timing, so it listens after
+    # every answer)
+    settings.update({"fact_check": False, "follow_up": "always"})
     hub.conv.last_reply = "Sure."
     apis.transcripts = ["I saw that new film at the weekend with my cousin."]
     at = {}

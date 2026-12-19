@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Buddy: coder</title>
+<style>
+:root{--bg:#120104;--panel:#1c0408;--line:rgba(255,255,255,.14);--red:#d01a30;--soft:#f4e9ea;--ok:#3ccf7a;--bad:#ff6b5e;
+  --add:#123d22;--del:#4a1016;--sans:"Helvetica Neue","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:#fff;font-family:var(--sans);font-size:15px;line-height:1.45}
+header{display:flex;align-items:center;gap:14px;padding:16px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:24px;letter-spacing:-.01em}
+.meter{font-family:var(--mono);font-size:12px;opacity:.85;margin-left:auto}
+main{display:grid;grid-template-columns:300px 1fr;min-height:calc(100vh - 62px)}
+aside{border-right:1px solid var(--line);padding:14px;overflow:auto}
+.new textarea{width:100%;min-height:70px;background:#000;color:#fff;border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit}
+.new select{width:100%;margin:6px 0;background:#000;color:#fff;border:1px solid var(--line);border-radius:8px;padding:6px;font:inherit}
+button{font:inherit;font-size:13px;border:0;border-radius:999px;padding:7px 13px;cursor:pointer;color:#fff;background:#4d0912}
+button.go{background:var(--red)}button:disabled{opacity:.4;cursor:default}
+.job{padding:10px;border-radius:10px;margin:6px 0;cursor:pointer;border:1px solid transparent}
+.job:hover{border-color:var(--line)}.job.sel{background:var(--panel);border-color:var(--line)}
+.job .t{font-size:14px}.job .s{font-size:11px;font-family:var(--mono);opacity:.7}
+section{padding:16px 20px;overflow:auto}
+.top{display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap}
+.top h2{font-size:19px;flex:1;min-width:260px}
+.pill{font-family:var(--mono);font-size:11px;border-radius:6px;padding:2px 7px;background:#000}
+.pill.built,.pill.kept,.pill.installed{background:#14502c}.pill.failed,.pill.rolled_back{background:#5a1414}
+.pill.building,.pill.planning{background:var(--red)}
+.words{opacity:.85;margin:8px 0 12px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.cols{display:grid;grid-template-columns:1fr 260px;gap:16px}
+.todo{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px;font-size:13px;align-self:start}
+.todo div{padding:3px 0}.todo .d{opacity:.5;text-decoration:line-through}
+.term{background:#050001;border:1px solid var(--line);border-radius:12px;padding:12px;font-family:var(--mono);font-size:12.5px;
+  white-space:pre-wrap;word-break:break-word;max-height:70vh;overflow:auto}
+.ev{margin:0 0 10px}.ev .k{color:#ff8a96}.ev.think{color:var(--soft)}
+.ev.run .k{color:#8ad1ff}.ev.edit .k{color:#ffd27a}.ev.finish .k{color:var(--ok)}.ev.error .k{color:var(--bad)}
+.diff .a{background:var(--add);display:block}.diff .r{background:var(--del);display:block}.diff .h{opacity:.6;display:block}
+.out{opacity:.8}
+.empty{opacity:.6;padding:30px 0}
+@media (max-width:800px){main{grid-template-columns:1fr}.cols{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<header><h1>Buddy's coder</h1><span class="meter" id="meter"></span></header>
+<main>
+<aside>
+  <div class="new">
+    <textarea id="task" placeholder="What should Buddy change? (it says the price first)"></textarea>
+    <select id="project"></select>
+    <button class="go" id="start">Get a price</button>
+  </div>
+  <div id="jobs"></div>
+</aside>
+<section id="view"><p class="empty">Pick a job, or ask Buddy by voice: "change the weather answer so it says chilly". It says the price and waits for your yes.</p></section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
+let sel = null, seen = 0, events = [];
+const money = usd => { const p = usd * 0.79; return p < 0.01 ? "<1p" : p < 1 ? Math.round(p*100) + "p" : "£" + p.toFixed(2) };
+async function api(path, opts){ const r = await fetch(path, opts); const d = await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.detail || r.statusText); return d }
+async function loadList(){
+  const d = await api("/api/code");
+  $("#meter").textContent = `today ${money(d.spent_today_gbp/0.79)} of £${d.budget_gbp.toFixed(2)} coding budget`;
+  const proj = $("#project"); if(!proj.options.length){ proj.innerHTML = '<option value="buddy">Buddy itself</option>' + d.projects.map(p => `<option>${esc(p)}</option>`).join("") }
+  $("#jobs").innerHTML = d.jobs.map(j => `<div class="job ${j.id===sel?"sel":""}" data-id="${j.id}"><div class="t">${esc(j.task.slice(0,70))}</div>
+    <div class="s">${esc(j.where)} · ${esc(j.status.replace("_"," "))} · ${money(j.spent_usd)}</div></div>`).join("") || '<p class="empty">No jobs yet.</p>';
+}
+function diffHtml(d){ return '<span class="diff">' + esc(d).split("\n").map(l => l.startsWith("+++")||l.startsWith("---")||l.startsWith("@@") ? `<span class="h">${l}</span>` :
+  l.startsWith("+") ? `<span class="a">${l}</span>` : l.startsWith("-") ? `<span class="r">${l}</span>` : l).join("\n") + '</span>' }
+function evHtml(e){
+  const k = {think:"●", look:"⌕ "+(e.tool||""), run:"$ "+(e.command||""), edit:"✎ "+(e.path||""), todo:"☐ to-do", plan:"plan", estimate:"price",
+    setup:"setup", finish:"done", error:"error", budget:"budget", install:"live", kept:"kept", pr:"pull request", undo:"undo", stopped:"stopped"}[e.kind] || e.kind;
+  let body = "";
+  if(e.kind==="edit") body = diffHtml(e.diff||"");
+  else if(e.kind==="run") body = `<span class="out">exit ${e.code} · ${(e.ms/1000).toFixed(1)} s\n${esc(e.text||"")}</span>`;
+  else if(e.kind==="todo") body = (e.items||[]).map(i => (i.done?"☑ ":"☐ ")+esc(i.text)).join("\n");
+  else if(e.kind==="plan") body = esc(e.text) + "\n" + (e.steps||[]).map(s=>"  - "+esc(s)).join("\n");
+  else body = esc(e.text||"");
+  return `<div class="ev ${e.kind}"><span class="k">${esc(k)}</span>\n${body}</div>`;
+}
+async function loadJob(scroll){
+  if(!sel) return;
+  const d = await api(`/api/code/${sel}?since=${seen}`);
+  events = events.concat(d.events); seen += d.events.length;
+  const j = d.job, st = j.status;
+  const can = {plan: st==="estimated", build: st==="estimated"||st==="planned", stop: ["planning","building"].includes(st),
+    keep: st==="built" && !j.self, live: st==="built" && j.self, undo: ["built","kept","installed"].includes(st), github: !!j.commit && !j.pr, more: st==="over_budget"};
+  const est = j.estimate || {};
+  $("#view").innerHTML = `<div class="top"><h2>${esc(j.task)}</h2><span class="pill ${st}">${esc(st.replace("_"," "))}</span></div>
+    <p class="words">${esc(d.words)}</p>
+    <div class="stats"><span class="pill">${esc(j.where)}${j.branch?" · "+esc(j.branch):""}</span>
+      <span class="pill">spent ${money(j.spent_usd)} · guessed ${money(est.usd||0)} · stops at ${money(j.cap_usd||0)}</span>
+      ${j.tests?`<span class="pill ${j.tests.ok?"built":"failed"}">tests: ${esc(j.tests.summary)}</span>`:""}
+      ${j.pr?`<a class="pill" href="${esc(j.pr)}" target="_blank" rel="noopener">pull request</a>`:""}</div>
+    ${d.install_problem && st==="built" ? `<p class="words">Not live yet: ${esc(d.install_problem)}.</p>` : ""}
+    <div class="btns">
+      ${can.plan?'<button data-a="plan">Plan it (cheap)</button>':""}${can.build?'<button class="go" data-a="build">Build it</button>':""}
+      ${can.more?'<button class="go" data-a="more">Carry on</button>':""}${can.stop?'<button data-a="stop">Stop</button>':""}
+      ${can.keep?'<button class="go" data-a="keep">Keep it</button>':""}${can.live?'<button class="go" data-a="live">Put it live</button>':""}
+      ${can.undo?'<button data-a="undo">Undo</button>':""}${can.github?'<button data-a="github">Send to GitHub (pull request)</button>':""}</div>
+    <div class="cols"><div class="term" id="term">${events.map(evHtml).join("")}</div>
+      <div class="todo"><b>To-do</b>${(j.todo||[]).map(t=>`<div class="${t.done?"d":""}">${t.done?"☑":"☐"} ${esc(t.text)}</div>`).join("")||"<div>none yet</div>"}
+      ${j.diffstat?`<b>Changed</b><div style="font-family:var(--mono);font-size:11px;white-space:pre-wrap">${esc(j.diffstat)}</div>`:""}</div></div>`;
+  const term = $("#term"); if(scroll) term.scrollTop = term.scrollHeight;
+}
+$("#jobs").addEventListener("click", e => { const el = e.target.closest(".job"); if(!el) return; sel = el.dataset.id; seen = 0; events = []; loadList(); loadJob(true) });
+$("#view").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-a]"); if(!b) return;
+  let body = {};
+  if(b.dataset.a === "live" && !confirm("Copy this change into Buddy and restart? If Buddy doesn't come back healthy it's put back automatically.")) return;
+  if(b.dataset.a === "live") body.confirm = true;
+  if(b.dataset.a === "github" && !confirm("Push this branch to GitHub and open a pull request? That's public. Nothing is merged.")) return;
+  b.disabled = true;
+  try { const r = await api(`/api/code/${sel}/${b.dataset.a}`, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)}); if(r.said) alert(r.said) }
+  catch(err){ alert(err.message) }
+  loadJob(true); loadList();
+});
+$("#start").onclick = async () => {
+  try { const d = await api("/api/code/start", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({task: $("#task").value, project: $("#project").value})});
+    sel = d.job.id; seen = 0; events = []; $("#task").value = ""; loadList(); loadJob(true) }
+  catch(err){ alert(err.message) }
+};
+loadList(); setInterval(() => { loadList(); loadJob(false) }, 2500);
+</script>
+</body>
+</html>

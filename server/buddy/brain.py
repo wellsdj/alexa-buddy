@@ -459,6 +459,10 @@ class Brain(Skills):
         self.inbox_fn = None  # async (who) -> str, set by the hub: a read-only look at the Gmail inbox
         self.health_fn = None  # async () -> str, set by the hub: "check yourself"
         self.launch_ready_fn = None  # () -> bool, set by the hub: is the Buddy 2 opening recording on this Mac?
+        self._coder = None  # coder.CodeBoard, made when first needed
+        self._gh = None
+        self.code_changed = None  # (job) -> None, set by the hub: the code page hears about every step
+        self.conv_for_jobs = None
         self.guard = None   # wakeguard.Guard, set by the hub ("quiet mode", strikes)
         self.wakes = None   # wakeguard.WakeLog, set by the hub ("why did you answer that?")
         self.moment_fn = None  # async (kind) -> str, set by the hub: the morning / evening rundown
@@ -759,6 +763,10 @@ class Brain(Skills):
             return Reply(random.choice(["Okay.", "Got it.", "Righto."]), intent="online")
         if p.get("intent") == "job_go":
             return await self.job_go_pending(text, conv, p)
+        if p.get("intent") in ("code_plan", "code_build", "code_more", "code_keep", "code_push"):
+            return await self.code_pending(text, conv, p)   # the coder: nothing is spent without a yes
+        if p.get("intent") == "repo_get":
+            return await self.repo_get_pending(text, conv, p)
         if p.get("intent") == "model_choice":
             return await self.model_pending(text, conv, p)
         if p.get("intent") == "project_add":

@@ -17,7 +17,9 @@ onnxruntime>=1.19; sys_platform != "darwin" or platform_machine != "x86_64"
 piper-tts>=1.3
 # Puts the program onto the ESP32-S3 (firmware/flash.sh).
 esptool>=5.0,<6
-# For running the tests: pip install pytest pytest-timeout
+# The tests. Installed with Buddy so its coder can check its own changes before they go live.
+pytest>=8
+pytest-timeout>=2.3
 # Music through Buddy's speaker: opens mp3, m4a, flac and the rest, and reads their titles.
 av>=14
 # Buddy doing jobs on websites (booking etc.): a real browser it can click through.

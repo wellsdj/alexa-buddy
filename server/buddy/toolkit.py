@@ -51,9 +51,19 @@ GROUPS: dict[str, tuple[str, tuple[str, ...], re.Pattern]] = {
         ("progress",),
         re.compile(r"\b(web ?site|progress page|roadmap|what'?s next|next list|buddy'?s plan|the plan)\b", re.I)),
     "projects": (
-        "their code projects: list, add, BUDDY.MD rules, review code (job tool also changes files and runs tests there)",
+        "their code projects: list, add, BUDDY.MD rules, review code (the code tool changes code)",
         ("project",),
         re.compile(r"\b(project|projects|repo|repository|code|codebase|buddy\.? ?md|review|git|commit|pytest|tests?)\b", re.I)),
+    "coding": (
+        "write or change code like Claude Code (in a project or in Buddy itself, price said first), and their GitHub repos",
+        ("code", "github"),
+        re.compile(r"\b(code|coding|coder|program\w*|fix|bugs?|features?|functions?|scripts?|change (the code|how you)|"
+                   r"add (a|an|the)|github|repos?|repository|pull requests?|branch|clone|keep it|put it live|undo that|"
+                   r"send it to github|your own code)\b", re.I)),
+    "files": (
+        "find, list and read their own files (Documents, Desktop, Downloads), read-only",
+        ("files",),
+        re.compile(r"\b(files?|documents?|downloads?|desktop|folders?|pdfs?|cv|essay|notes?|find my|open my|read my)\b", re.I)),
     "study": (
         "revision progress, saving notes, cooking mode, planning a day, looking back at earlier chats",
         ("study_progress", "notes", "cooking", "plan_day", "past_chats"),

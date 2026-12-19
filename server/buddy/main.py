@@ -501,6 +501,81 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
     async def progress_data():
         return hub.brain.progress.public()
 
+    # ---------- Plans B, C, D: the coder (price first, then a Claude Code style build) ----------
+    @app.get("/coder")
+    async def coder_page():
+        return FileResponse(WEB_DIR / "coder.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/code")
+    async def code_list():
+        b = hub.brain.coder
+        jobs = sorted(b.jobs.values(), key=lambda j: -j["created"])[:30]
+        return {"jobs": [b.public(j) for j in jobs], "spent_today_gbp": round(b.spent_today_gbp(), 3),
+                "budget_gbp": float(hub.settings.get("coding_daily_budget_gbp", 2.0)),
+                "projects": sorted(hub.brain.projects.all())}
+
+    @app.get("/api/code/{jid}")
+    async def code_job(jid: str, since: int = 0):
+        b = hub.brain.coder
+        job = b.jobs.get(jid)
+        if job is None:
+            raise HTTPException(404, "No such job.")
+        return {"job": b.public(job), "events": b.events(jid, since), "words": b.status_text(job),
+                "price": b.price_words(job) if job["estimate"].get("usd") else "",
+                "install_problem": b.install_problem(job, from_web=True) if job["self"] else ""}
+
+    @app.post("/api/code/start")
+    async def code_start(body: dict):
+        from .jobboard import Refused
+        b, brain = hub.brain.coder, hub.brain
+        task, project = str(body.get("task") or "").strip(), str(body.get("project") or "")
+        if len(task.split()) < 3:
+            raise HTTPException(400, "Say a bit more about what to change.")
+        where = brain._where(project)
+        if isinstance(where, str):
+            raise HTTPException(400, where)
+        if b.busy():
+            raise HTTPException(409, "Already working on a coding job.")
+        job = b.create(task, where[0], where[1], is_self=where[2], model=body.get("model") or None)
+        if job["estimate"]["kind"] in ("firmware", "setting"):
+            job["status"] = "refused"
+            b.save(job)
+        return {"job": b.public(job), "price": b.price_words(job) if job["estimate"].get("usd") else ""}
+
+    @app.post("/api/code/{jid}/{action}")
+    async def code_action(jid: str, action: str, body: dict | None = None):
+        """The buttons on the code page. You're at the Mac, so these are your yes (nothing happens without a click)."""
+        from .github import GitHubError
+        from .jobboard import Refused
+        from .llm import LLMError
+        b = hub.brain.coder
+        job = b.jobs.get(jid)
+        if job is None:
+            raise HTTPException(404, "No such job.")
+        try:
+            if action == "plan":
+                await b.plan(job)
+                return {"ok": True, "said": b.plan_words(job)}
+            if action == "build":
+                b.start_build(job)
+            elif action == "stop":
+                b.stop(job)
+            elif action == "keep":
+                return {"ok": True, "said": await b.keep(job)}
+            elif action == "live":
+                return {"ok": True, "said": await b.install(job, from_web=bool((body or {}).get("confirm")))}
+            elif action == "undo":
+                return {"ok": True, "said": await b.undo(job)}
+            elif action == "github":
+                return {"ok": True, "said": await b.push(job)}
+            elif action == "more":
+                await b.carry_on(job)
+            else:
+                raise HTTPException(400, "Unknown action.")
+        except (Refused, GitHubError, LLMError) as e:
+            raise HTTPException(400, str(e)) from None
+        return {"ok": True}
+
     # ---------- Plan A: what woke Buddy, and why (labelled here: "for Buddy" / "wasn't") ----------
     @app.get("/wakes")
     async def wakes_page():

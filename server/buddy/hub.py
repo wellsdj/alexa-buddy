@@ -805,7 +805,9 @@ class Hub:
         self.brain.inbox_fn = self.inbox.recent
         self.brain.health_fn, self.brain.moment_fn = self.health_check, self.moment
         self.brain.launch_ready_fn = self.launch.ready
-        self.brain.guard, self.brain.wakes = self.guard, self.wakes  # "quiet mode", "why did you answer that?"
+        self.brain.guard, self.brain.wakes = self.guard, self.wakes
+        self.brain.code_changed = lambda job: self._soon(self.broadcast_ui(
+            {"type": "event", "kind": "code", "job": job["id"], "status": job["status"]}))  # "quiet mode", "why did you answer that?"
         self.brain.contacts = self.contacts
         self.line = TwilioLine(settings)
         self.brain.messenger = Messenger(settings, line=self.line)
@@ -1720,6 +1722,13 @@ class Hub:
             if j["status"] == "paused" and j.get("note") == "interrupted by a restart":
                 await self.say_later(f"I was in the middle of {j['goal']} when I restarted. "
                                      "Say carry on with the job to finish it.", False)
+        try:
+            back = self.brain.coder.after_restart()   # a change to Buddy's own code just went live (or was put back)
+        except Exception:  # noqa: BLE001 - never stop start-up for this
+            log.exception("checking a self-install failed")
+            back = ""
+        if back:
+            await self.say_later(back, False)
 
     async def say_later(self, text: str, listen: bool = False) -> None:
         """A background job (sci-fi mode) is done: said when there's a gap."""

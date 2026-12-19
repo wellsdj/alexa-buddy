@@ -108,6 +108,20 @@ def convert_messages(messages: list[dict]) -> tuple[str | list[dict], list[dict]
     return "\n\n".join(s for s in system if s), out
 
 
+def cache_last(msgs: list[dict]) -> list[dict]:
+    """A long back-and-forth (the coder): mark the newest message so that next time everything up to it is read from
+    Anthropic's cache, at a tenth of the price, instead of being paid for again on every step."""
+    if not msgs:
+        return msgs
+    last = dict(msgs[-1])
+    blocks = last["content"] if isinstance(last["content"], list) else [{"type": "text", "text": last["content"]}]
+    blocks = [dict(b) for b in blocks]
+    if blocks and blocks[-1].get("type") in ("text", "tool_result"):
+        blocks[-1]["cache_control"] = {"type": "ephemeral"}
+    last["content"] = blocks
+    return msgs[:-1] + [last]
+
+
 def _error_text(e: anthropic.APIStatusError) -> str:
     body = e.body if isinstance(e.body, dict) else {}
     return str((body.get("error") or {}).get("message") or e.message)
@@ -184,7 +198,7 @@ class ClaudeLLM:
     async def chat(self, messages: list[dict], *, tier: str = "fast", tools: list[dict] | None = None,
                    json_mode: bool = False, max_tokens: int = 600, temperature: float | None = None,
                    builtin_tools: list[dict] | None = None, on_text=None, kind: str = "",
-                   effort: str = "") -> ClaudeResult:
+                   effort: str = "", cache_tail: bool = False) -> ClaudeResult:
         """on_text: called with each bit of the answer's text as Claude writes it (streaming)."""
         # temperature and builtin_tools are Groq knobs; Claude only takes default sampling.
         api = self._api()
@@ -192,6 +206,8 @@ class ClaudeLLM:
             raise LLMError(self.last_error)  # key rejected or out of credit: don't hammer the API
         model = self.model(tier)
         system, msgs = convert_messages(messages)
+        if cache_tail:
+            msgs = cache_last(msgs)
         if json_mode:
             if isinstance(system, list):
                 system = system + [{"type": "text", "text": JSON_ONLY}]

@@ -7,7 +7,7 @@ from .. import intents, projects
 from ..jobboard import JobBoard, Refused
 from .base import Reply
 
-HOW = ("Run commands in their test folder (~/BuddyTest) and report back. You write the steps; a small program runs "
+HOW = ("Writing or fixing code is the code tool, not this (it prices it first). This one runs fixed commands in their test folder (~/BuddyTest) and reports back: housekeeping, look-ups, running tests. You write the steps; a small program runs "
        "them (nothing costs while they run) and tells them when it's done. Look: ls, cat, head, tail, wc, du, df, grep, "
        "find, file, stat, sort, uniq, date. Change things (always planned and agreed first): mkdir, touch, cp, mv, "
        "write FILE TEXT (a new file), append FILE TEXT, replace FILE OLD NEW (one exact change, backed up), trash PATH (to the Trash, never a real delete). In a project: "
