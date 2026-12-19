@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from fastapi import WebSocket
 
-from . import board_limits, intents, timing, version
+from . import board_limits, intents, spend, timing, version
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
@@ -2596,6 +2596,7 @@ class Hub:
                           "since": s.connected_at, "info": s.info, "ringing": s.ringing}
                          for s in self.sessions.values()],
             "version": version.UPDATE_NUMBER,
+            "spend": spend.get(self.settings).summary(),
             "keys": self.settings.secret_status(),
             "llm": self.llm_status(),
             "stt": self.stt.status(),

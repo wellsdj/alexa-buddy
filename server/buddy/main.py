@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from . import spend
 from .audio import pcm_to_wav
 from .config import DATA_DIR, SECRET_KEYS, WEB_DIR, Settings
 from .hub import Hub, Session
@@ -510,6 +511,11 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
     @app.get("/api/status")
     async def status():
         return hub.status()
+
+    @app.get("/api/spend")
+    async def spend_summary():
+        """What Buddy's thinking has cost (Buddy's own estimate, not Anthropic's bill)."""
+        return spend.get(settings).summary()
 
     @app.get("/api/board_health")
     async def board_health():

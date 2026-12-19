@@ -283,6 +283,19 @@ def _asks_update_number(t: str) -> bool:
     return bool(_UPDATE_NUMBER.fullmatch(_FILLER.sub("", t.rstrip("?. ")).strip()))
 
 
+# "What have I spent?", "how much has Buddy cost this month?"
+_SPEND = re.compile(
+    r"(what|how much)( have| has| did| do)?( i| we| you| buddy)?( spent| spend| spending| cost| used)( so far| today|"
+    r" this month| on (buddy|claude|this))?( so far| today| this month)?|"
+    r"how much (money )?(have i|did i|have we|has buddy|have you) (spent|spend|cost|used)( so far| today| this month)?|"
+    r"(what'?s|what is|show me|tell me|give me) (my|the|buddy'?s) (spend|spending|bill|cost|costs)( so far| today| "
+    r"this month)?|how much is buddy costing( me)?( so far| today| this month)?")
+
+
+def _asks_spend(t: str) -> bool:
+    return bool(_SPEND.fullmatch(_FILLER.sub("", t.rstrip("?. ")).strip()))
+
+
 def match(text: str, now: datetime, context: dict | None = None) -> Intent | None:
     context = context or {}
     t = _norm(text)
@@ -330,6 +343,8 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
         return Intent("thanks")
     if _asks_update_number(t):
         return Intent("update_number")
+    if _asks_spend(t):
+        return Intent("spend")
     if re.fullmatch(r"(say that again|repeat( that)?|what did you (just )?say|pardon|sorry|come again|"
                     r"can you repeat that|what was that)", t):
         return Intent("repeat")

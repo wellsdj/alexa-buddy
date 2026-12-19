@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import random
 
-from .. import intents, version
+from .. import intents, spend, version
 from ..alarms import DAY_NAMES, ordinal, spoken_time
 from .base import Reply
 
@@ -60,6 +60,9 @@ class ChatSkill:
 
     async def intent_update_number(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
         return Reply(f"My version number is {version.spoken()}.", intent=it.name)
+
+    async def intent_spend(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        return Reply(spend.get(self.settings).spoken(), intent=it.name)
 
     async def intent_carry_on(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
         rest, conv.interrupted = conv.interrupted, ""

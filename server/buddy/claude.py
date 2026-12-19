@@ -21,7 +21,7 @@ try:
 except ImportError:  # an old install that hasn't been updated yet
     anthropic = None
 
-from . import timing
+from . import spend, timing
 from .config import Settings
 from .llm import ChatResult, LLMError
 
@@ -180,7 +180,7 @@ class ClaudeLLM:
 
     async def chat(self, messages: list[dict], *, tier: str = "fast", tools: list[dict] | None = None,
                    json_mode: bool = False, max_tokens: int = 600, temperature: float | None = None,
-                   builtin_tools: list[dict] | None = None, on_text=None) -> ClaudeResult:
+                   builtin_tools: list[dict] | None = None, on_text=None, kind: str = "") -> ClaudeResult:
         """on_text: called with each bit of the answer's text as Claude writes it (streaming)."""
         # temperature and builtin_tools are Groq knobs; Claude only takes default sampling.
         api = self._api()
@@ -235,6 +235,8 @@ class ClaudeLLM:
         self.last_model = model
         timing.note("haiku_tokens_in", int(getattr(r.usage, "input_tokens", 0) or 0))
         timing.note("haiku_tokens_out", int(getattr(r.usage, "output_tokens", 0) or 0))
+        spend.get(self.settings).record(model, r.usage.model_dump(exclude_none=True),
+                                        kind or {"smart": "think", "judge": "check"}.get(tier, "talk"))
         return ClaudeResult(content=text, tool_calls=calls, model=model,
                             usage=r.usage.model_dump(exclude_none=True), ms=int((time.monotonic() - t0) * 1000),
                             blocks=[b.model_dump(exclude_none=True) for b in r.content])
@@ -263,6 +265,7 @@ class ClaudeLLM:
                     model=model, max_tokens=4096, system=SEARCH_SYSTEM, messages=msgs,
                     tools=[{"type": kind, "name": "web_search", "max_uses": 3}],
                     output_config={"effort": "low"})
+                spend.get(self.settings).record(model, r.usage.model_dump(exclude_none=True), "search")
                 if r.stop_reason != "pause_turn":
                     break
                 # A long search can pause; sending its own reply back lets it carry on.
