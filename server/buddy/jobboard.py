@@ -30,6 +30,7 @@ log = logging.getLogger("buddy.jobs")
 
 MAX_STEPS = 40
 MAX_JOB_S = 600
+THINK_LIMIT_S = 180       # a research/thinking step (the old background jobs) gets three minutes
 MAX_JOBS_AT_ONCE = 2
 MAX_PARALLEL = 3
 COMMAND_S = 8
@@ -199,7 +200,8 @@ class JobBoard:
         self.dir = Path(data_dir) / "jobs"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.root = Path(root) if root else default_root()
-        self.announce = announce            # async (text) -> None, set by the brain (goes through hub.announce)
+        self.announce = announce            # async (text, listen) -> None, set by the brain (goes through hub.announce)
+        self.thinker = None                 # async (task, words) -> text: research and writing steps (the old background jobs)
         self.tasks: dict[str, asyncio.Task] = {}
         self.jobs: dict[str, dict] = {}
         self._load()
@@ -246,7 +248,7 @@ class JobBoard:
     def active(self) -> list[dict]:
         return [j for j in self.jobs.values() if j["status"] in ACTIVE]
 
-    def create(self, goal: str, steps: list[dict], plan_first: bool = False) -> dict:
+    def create(self, goal: str, steps: list[dict], plan_first: bool = False, ask: str = "") -> dict:
         if len(steps) > MAX_STEPS:
             raise Refused(f"that's {len(steps)} steps and the limit is {MAX_STEPS}")
         if not steps:
@@ -263,7 +265,8 @@ class JobBoard:
         self.root.mkdir(parents=True, exist_ok=True)
         job = {"id": time.strftime("%Y%m%d-%H%M%S") + f"-{len(self.jobs) % 100:02d}", "goal": goal.strip()[:300],
                "status": "planning", "steps": clean, "notes": [], "created": time.time(), "heartbeat": time.time(),
-               "budget": {"steps": MAX_STEPS, "seconds": MAX_JOB_S, "used_s": 0.0}, "note": "", "writes": risky}
+               "budget": {"steps": MAX_STEPS, "seconds": MAX_JOB_S, "used_s": 0.0}, "note": "", "writes": risky,
+               "ask": ask.strip()[:200]}
         self.jobs[job["id"]] = job
         self._set(job, "waiting_for_yes" if plan_first else "running")
         self.log(job, event="created", goal=job["goal"], steps=len(clean))
@@ -274,6 +277,7 @@ class JobBoard:
         cmd = str(s.get("command") or "").strip()
         if cmd:
             check_command(cmd, self.root)   # refused here, at planning time, not half way through
+        think = str(s.get("think") or "").strip()[:4000]
         verify = str(s.get("verify") or "").strip()
         if verify:
             check_command(verify, self.root)
@@ -281,6 +285,7 @@ class JobBoard:
                 raise Refused("a check can only look, not change anything")
         sub = [str(x).strip()[:80] for x in (s.get("sub") or []) if str(x).strip()][:MAX_SUB]
         return {"text": text, "command": cmd, "parallel": bool(s.get("parallel")), "long": bool(s.get("long")),
+                "think": think, "words": int(s.get("words") or 110),
                 "verify": verify, "expect": str(s.get("expect") or "")[:80], "sub": sub, "checked": None,
                 "status": "todo", "output": "", "exit": None, "seconds": None}
 
@@ -351,10 +356,10 @@ class JobBoard:
             return
         self.tasks[job_id] = asyncio.get_running_loop().create_task(self._run(job_id))
 
-    async def _say(self, text: str) -> None:
+    async def _say(self, text: str, listen: bool = False) -> None:
         if self.announce:
             try:
-                await self.announce(text)
+                await (self.announce(text, listen) if listen else self.announce(text))
             except Exception:  # noqa: BLE001 - a failed announcement must not kill a job
                 log.exception("couldn't announce a job result")
 
@@ -379,6 +384,11 @@ class JobBoard:
                 if job["status"] != "running":
                     return          # paused or stopped between steps: edits and steering land here
                 bad = [s for s in batch if s["status"] == "failed"]
+                if bad and bad[0].get("think"):
+                    job["note"] = "couldn't finish the thinking"
+                    self._set(job, "failed")
+                    await self._say(f"Sorry, I couldn't finish {job['goal']}. Ask me again?")
+                    return
                 if bad:
                     job["note"] = f"step failed: {bad[0]['text']}"
                     self._set(job, "stuck")
@@ -390,7 +400,7 @@ class JobBoard:
                 ok, why = self.check(job)
                 self._set(job, "done" if ok else "failed")
                 self.log(job, event="finished", ok=ok, why=why)
-                await self._say(self.finish_text(job, ok, why))
+                await self._say(self.finish_text(job, ok, why), listen=bool(ok and job.get("ask") and self._thinking(job)))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - the watcher itself failed: say so, never go quiet
@@ -420,6 +430,22 @@ class JobBoard:
     async def _do(self, job: dict, step: dict) -> None:
         step["status"] = "doing"
         self._save(job)
+        if step.get("think"):            # research or writing: the old background jobs, now on the same board
+            began = time.monotonic()
+            try:
+                if self.thinker is None:
+                    raise RuntimeError("nothing to think with")
+                text = await asyncio.wait_for(self.thinker(step["think"], step.get("words", 110)), timeout=THINK_LIMIT_S)
+                step.update(status="done" if text else "failed", output=text or "no answer", exit=0 if text else 1)
+            except asyncio.CancelledError:
+                step["status"] = "todo"
+                raise
+            except Exception as e:  # noqa: BLE001 - one failed thought must not break the board
+                log.warning("thinking step failed: %s", e)
+                step.update(status="failed", output=str(e)[:200] or "it didn't work", exit=1)
+            step["seconds"] = round(time.monotonic() - began, 2)
+            self.log(job, event="think", step=step["text"], ok=step["status"] == "done", output=step["output"][:500])
+            return
         if not step["command"]:          # a note-to-self step: nothing to run
             step["status"] = "done"
             return
@@ -511,9 +537,15 @@ class JobBoard:
         return False, f"{len(steps) - len(done)} step(s) not done"
 
     # ---------- words (Buddy answers from these, not from memory) ----------
+    def _thinking(self, job: dict) -> bool:
+        return any(s.get("think") for s in job["steps"])
+
     def finish_text(self, job: dict, ok: bool, why: str) -> str:
         if not ok:
             return f"I couldn't finish {job['goal']}: {why}."
+        if self._thinking(job):            # research and writing: the answer itself, as the old background jobs said it
+            said = next((s["output"] for s in job["steps"] if s.get("think") and s["output"]), "")
+            return f"I've done {job['goal']}. {said}" + (f" {job['ask']}" if job.get("ask") else "")
         last = next((s for s in reversed(job["steps"]) if s["status"] == "done" and s["output"].strip()), None)
         result = _first_line(last["output"], 160) if last else ""
         checked = sum(1 for s in job["steps"] if s.get("checked"))

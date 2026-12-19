@@ -23,7 +23,7 @@ def root(tmp_path, monkeypatch):
 
 
 def board(tmp_path, root, said=None):
-    async def announce(text):
+    async def announce(text, listen=False):
         if said is not None:
             said.append(text)
     return JobBoard(tmp_path / "data", root=root, announce=announce)

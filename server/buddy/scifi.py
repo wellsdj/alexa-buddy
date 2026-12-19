@@ -28,46 +28,47 @@ What you know about them:
 
 
 class Jobs:
-    """Thinking or looking things up that takes a while. The answer is said when it's ready."""
+    """Thinking or looking things up that takes a while. The answer is said when it's ready.
+
+    Since 1.3 these are jobs on the same board as the commands (jobboard.py): one record, one status, one way to
+    pause or stop, and "what are you doing?" answers for all of them.
+    """
 
     def __init__(self, brain):
         self.brain = brain
-        self.running: dict[asyncio.Task, str] = {}
+
+    def _board(self):
+        b = self.brain.board
+        b.thinker = self._think          # the board runs the thinking step through this
+        return b
 
     def start(self, title: str, task: str, words: int = 110, ask: str = "") -> bool:
-        if len(self.running) >= MAX_JOBS or self.brain.say_later is None:
+        from .jobboard import Refused
+        if self.brain.say_later is None:
             return False
-        t = asyncio.create_task(self._run(title, task, words, ask))
-        self.running[t] = title
-        t.add_done_callback(lambda x: self.running.pop(x, None))
+        try:
+            b = self._board()
+            job = b.create(title, [{"text": title, "think": task, "words": words}], ask=ask)
+        except Refused:
+            return False
+        b.start(job["id"])
         return True
 
+    def _mine(self) -> list[dict]:
+        return [j for j in self._board().active() if any(s.get("think") for s in j["steps"])]
+
     def status(self) -> str:
-        if not self.running:
+        mine = self._mine()
+        if not mine:
             return "Nothing's on the go."
-        return "Still working on " + " and ".join(self.running.values()) + "."
+        return "Still working on " + " and ".join(j["goal"] for j in mine) + "."
 
     def stop(self) -> str:
-        n = len(self.running)
-        for t in list(self.running):
-            t.cancel()
-        return "Stopped." if n else "There's nothing to stop."
-
-    async def _run(self, title: str, task: str, words: int, ask: str) -> None:
-        try:
-            text = await asyncio.wait_for(self._think(task, words), timeout=JOB_LIMIT_S)
-        except asyncio.CancelledError:
-            raise
-        except (asyncio.TimeoutError, LLMError) as e:
-            log.warning("background job failed: %s", e)
-            text = ""
-        except Exception:  # noqa: BLE001 - say so rather than vanish
-            log.exception("background job failed")
-            text = ""
-        if not text:
-            await self.brain.say_later(f"Sorry, I couldn't finish {title}. Ask me again?", False)
-            return
-        await self.brain.say_later(f"I've done {title}. {text}" + (f" {ask}" if ask else ""), bool(ask))
+        mine = self._mine()
+        b = self._board()
+        for j in mine:
+            b.stop(j["id"])
+        return "Stopped." if mine else "There's nothing to stop."
 
     async def _think(self, task: str, words: int) -> str:
         b = self.brain

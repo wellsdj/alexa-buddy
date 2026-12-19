@@ -43,9 +43,9 @@ class JobsSkill:
             self._board.recover()
         return self._board
 
-    async def _job_announce(self, text: str) -> None:
+    async def _job_announce(self, text: str, listen: bool = False) -> None:
         if self.say_later is not None:
-            await self.say_later(text, False)
+            await self.say_later(text, listen)
 
     async def tool_job(self, a: dict, conv, ctx: dict) -> tuple[str, str, list]:
         b = self.board
