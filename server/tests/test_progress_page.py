@@ -104,3 +104,12 @@ def test_the_page_lists_what_buddy_can_do_in_midnight_blue_and_pink_with_solid_s
     assert "#d01a30" in html and "#120104" in html                      # red on dark maroon
     assert 'id="can-list"' in html and "s-lime" in html and "s-ring" in html   # the solid shapes are back
     assert "goo-field" not in html and "blob" not in html                # and no floating blobs
+
+
+def test_the_shapes_have_depth_not_flat_fills():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "web" / "progress.html").read_text()
+    for cls in (".s-lime{", ".s-ink{", ".s-ring{", ".s-bar{", ".s-lime2{"):
+        rule = html[html.index(cls):].split("}", 1)[0]
+        assert "box-shadow" in rule, cls
+    assert html.count("radial-gradient(circle at 30%") >= 2
