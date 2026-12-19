@@ -348,6 +348,11 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
     m = re.fullmatch(r"(?:please )?(?:code )?(?:review|check|look over|find (?:any )?(?:flaws|bugs|problems) in) (?:the |my )?(.{2,40}?) (?:project|code|repo|codebase)", t)
     if m:
         return Intent("project", {"what": "review", "name": m.group(1)})
+    m = re.fullmatch(r"(?:please )?(?:any|have i got any|do i have any|did i get any|got any)(?: new)? (?:e-?mails?|messages?|mail)(?: (?:from|by) (?:the )?(.{2,40}?))?(?: today| lately| recently| this week)?|"
+                     r"(?:did|has|have) (.{2,30}?) (?:e-?mail(?:ed)?|sent) me(?: anything)?(?: lately| today)?|"
+                     r"(?:check|read) my (?:e-?mails?|inbox|mail)", t)
+    if m:
+        return Intent("inbox", {"who": (m.group(1) or m.group(2) or "").strip()})
     _page = r"(?:what'?s next|the next list|next list|the roadmap|roadmap|the website|the progress page|the progress website|buddy'?s plan|the buddy plan|my buddy website)"
     m = re.fullmatch(r"(?:please )?(?:add|put) (.{3,300}?) (?:to|on|onto) " + _page, t) or \
         re.fullmatch(r"(?:please )?(?:add|put) (?:to|on) " + _page + r"[:,]? ?(.{3,300})", t)

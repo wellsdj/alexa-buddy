@@ -43,6 +43,7 @@ from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
 from .ainews import AiNews
 from .groq import GroqLLM
+from .inbox import Inbox, spoken_new
 from .contacts import ContactBook
 from .listening import ContextJudge, finished, looks_like_answer, plainly_a_request
 from .messaging import Messenger
@@ -782,6 +783,8 @@ class Hub:
         self.brain = Brain(settings, self.llm, self.alarms, self.memory, self.memory_mgr, self.weather)
         self.brain.ainews = self.ainews
         self.brain.groq = self.groq
+        self.inbox = Inbox(settings)
+        self.brain.inbox_fn = self.inbox.recent
         self.brain.health_fn, self.brain.moment_fn = self.health_check, self.moment
         self.brain.contacts = self.contacts
         self.line = TwilioLine(settings)
@@ -873,6 +876,7 @@ class Hub:
         self.tasks.append(asyncio.create_task(self._scheduler()))
         self.tasks.append(asyncio.create_task(self._housekeeping()))
         self.tasks.append(asyncio.create_task(self._inbox_loop()))
+        self.tasks.append(asyncio.create_task(self._mail_loop()))
         self.tasks.append(asyncio.create_task(self.calls.warm_up()))
         if hasattr(self.stt, "warm"):
             asyncio.create_task(asyncio.to_thread(self.stt.warm))
@@ -1076,7 +1080,9 @@ class Hub:
         found = health.check(
             claude=self.llm.status(), groq=self.groq.status(),
             eleven={"status": getattr(eleven, "quota_status", None), "limit": q.get("limit"), "used": q.get("used")},
-            desk_units=len(self.devices()), disk_free_gb=free, internet=internet)
+            desk_units=len(self.devices()), disk_free_gb=free, internet=internet,
+            inbox=("I can't watch your inbox until you add the Gmail app password in settings"
+                   if self.settings["inbox_on"] and self.inbox.missing() else ""))
         return health.spoken(found)
 
     async def _online(self) -> bool | None:
@@ -1855,6 +1861,24 @@ class Hub:
                 raise
             except Exception:  # noqa: BLE001 - never let this loop die
                 log.exception("inbox loop")
+
+    async def _mail_loop(self) -> None:
+        """Your Gmail, read only: tell you (once) when mail arrives from Vinted, Claude or whoever you watch."""
+        while True:
+            try:
+                await asyncio.sleep(120)
+                if not self.awake or not self.inbox.watching():
+                    continue                    # not looked at while asleep: it'll be said when Buddy wakes
+                new = await self.inbox.poll()
+                s = next(iter(self.devices()), None) or next(iter(self.sessions.values()), None)
+                text = spoken_new(new)
+                if text and s is not None:
+                    self._soon(self.announce(s, text, note="(This was a new-email heads-up, said on my own. I only read "
+                                             "the sender and subject, never the message.)", missed=text))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - never let this loop die
+                log.exception("mail loop")
 
     async def announce(self, s: Session, text: str, note: str = "", **how) -> bool:
         """Say something that isn't a reply to what was just said: it waits its turn (floor.py has the rules, and the

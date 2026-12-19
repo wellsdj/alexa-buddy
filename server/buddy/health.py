@@ -13,7 +13,7 @@ class Finding:
 
 
 def check(*, claude: dict, groq: dict, eleven: dict, desk_units: int, disk_free_gb: float | None,
-          internet: bool | None, spend_gbp_today: float | None = None, daily_cap_gbp: float | None = None) -> list[Finding]:
+          internet: bool | None, inbox: str = "", spend_gbp_today: float | None = None, daily_cap_gbp: float | None = None) -> list[Finding]:
     out: list[Finding] = []
     if internet is False:
         out.append(Finding("the internet", False, "I can't reach the internet, so only the built-in answers will work"))
@@ -43,6 +43,8 @@ def check(*, claude: dict, groq: dict, eleven: dict, desk_units: int, disk_free_
     out.append(Finding("the desk unit", desk_units > 0, "the desk unit isn't connected"))
     if disk_free_gb is not None:
         out.append(Finding("disk space", disk_free_gb >= 5, f"the Mac has only {disk_free_gb:.1f} GB free"))
+    if inbox:
+        out.append(Finding("your inbox", False, inbox))
     if spend_gbp_today is not None and daily_cap_gbp and spend_gbp_today > daily_cap_gbp:
         out.append(Finding("cost", False, f"I've spent about £{spend_gbp_today:.2f} today, over the £{daily_cap_gbp:.2f} you set"))
     return out
