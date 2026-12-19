@@ -46,6 +46,10 @@ GROUPS: dict[str, tuple[str, tuple[str, ...], re.Pattern]] = {
         "saved know-how: run, teach, change or forget a skill (bedtime story, quiz me, and ones they teach you)",
         ("skill",),
         re.compile(r"\b(skills?|teach|learn|routine)\b", re.I)),
+    "progress": (
+        "the progress website: add to what's next, add a to-do for them, move something to shipped, read what's next",
+        ("progress",),
+        re.compile(r"\b(web ?site|progress page|roadmap|what'?s next|next list|buddy'?s plan|the plan)\b", re.I)),
     "study": (
         "revision progress, saving notes, cooking mode, planning a day, looking back at earlier chats",
         ("study_progress", "notes", "cooking", "plan_day", "past_chats"),

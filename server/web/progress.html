@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Buddy: shipped and planned</title>
+<style>
+:root{
+  --blue:#2236ff; --lime:#d6ff3d; --ink:#07091f; --white:#fff;
+  --sans:"Helvetica Neue","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{background:var(--blue);color:var(--white);font-family:var(--sans);font-size:17px;line-height:1.5;overflow-x:hidden;-webkit-font-smoothing:antialiased}
+
+/* solid colour shapes the glass sits over */
+.field{position:fixed;inset:0;z-index:-1;overflow:hidden;background:var(--blue)}
+.shape{position:absolute;will-change:transform}
+.s-lime{width:62vmax;height:62vmax;border-radius:50%;background:var(--lime);right:-24vmax;top:-10vmax}
+.s-ink{width:46vmax;height:46vmax;border-radius:50%;background:var(--ink);left:-18vmax;top:70vh}
+.s-ring{width:34vmax;height:34vmax;border-radius:50%;border:5vmax solid #fff;left:52vw;top:150vh;opacity:.95}
+.s-bar{width:70vmax;height:9vmax;background:#ff5a36;left:-10vmax;top:230vh;transform:rotate(-14deg)}
+.s-lime2{width:30vmax;height:30vmax;border-radius:50%;background:var(--lime);right:-8vmax;top:300vh}
+
+/* liquid glass */
+.glass{position:relative;border-radius:22px;
+  background:linear-gradient(150deg,rgba(255,255,255,.26),rgba(255,255,255,.07) 55%,rgba(255,255,255,.14));
+  -webkit-backdrop-filter:blur(30px) saturate(190%);backdrop-filter:blur(30px) saturate(190%);
+  border:1px solid rgba(255,255,255,.42);
+  box-shadow:inset 0 1.5px 0 rgba(255,255,255,.7),inset 0 -1px 0 rgba(255,255,255,.12),0 30px 60px -28px rgba(3,6,60,.7);
+  overflow:hidden;isolation:isolate}
+.glass::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background:radial-gradient(380px 220px at var(--mx,15%) var(--my,0%),rgba(255,255,255,.3),transparent 62%);opacity:.7;transition:opacity .3s}
+.glass:hover::before{opacity:1}
+
+.wrap{width:min(1180px,100% - 44px);margin-inline:auto}
+section{padding:clamp(64px,9vw,120px) 0}
+.label{font-family:var(--mono);font-size:12.5px;letter-spacing:.14em;text-transform:uppercase;font-weight:600}
+h1,h2,h3{font-weight:800;letter-spacing:-.045em;line-height:.95}
+h1{font-size:clamp(72px,17vw,240px)}
+h1 b{color:var(--lime)}
+h2{font-size:clamp(42px,8vw,104px);margin:14px 0 clamp(26px,4vw,48px)}
+h3{font-size:clamp(23px,2.6vw,32px);letter-spacing:-.03em;line-height:1.05}
+p{max-width:62ch}
+
+.js .rv{opacity:0;transform:translateY(40px);transition:opacity .8s cubic-bezier(.2,.7,.2,1),transform .8s cubic-bezier(.2,.7,.2,1);transition-delay:var(--d,0s)}
+.js .rv.in{opacity:1;transform:none}
+
+/* hero */
+.hero{min-height:100svh;display:flex;flex-direction:column;justify-content:flex-end;padding-bottom:clamp(36px,6vw,70px);padding-top:80px}
+.hero .label{margin-bottom:10px}
+.hero .sub{font-size:clamp(20px,2.8vw,34px);font-weight:600;letter-spacing:-.025em;line-height:1.15;max-width:22ch;margin:22px 0 34px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
+.stat{padding:20px 22px}
+.stat b{display:block;font-size:clamp(38px,4.6vw,58px);font-weight:800;letter-spacing:-.045em;line-height:1;font-variant-numeric:tabular-nums}
+.stat span{display:block;margin-top:8px;font-size:14px;opacity:.88}
+
+/* shipped rows */
+.row{display:grid;grid-template-columns:minmax(120px,190px) 1fr minmax(260px,420px);gap:clamp(18px,3vw,42px);align-items:start;padding:clamp(22px,3vw,34px);margin-bottom:16px}
+.row.slim{grid-template-columns:minmax(120px,190px) 1fr}
+.row .no{font-size:clamp(54px,7vw,96px);font-weight:800;letter-spacing:-.06em;line-height:.85;color:var(--lime);text-shadow:0 2px 0 rgba(7,9,31,.85),0 6px 22px rgba(7,9,31,.55)}
+.row .no small{display:block;font-family:var(--mono);font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#fff;margin-top:12px;font-weight:600}
+.row p{margin-top:12px;font-size:16.5px;opacity:.92}
+.row .asked{margin-top:14px;font-size:14px;opacity:.75}
+.row .asked::before{content:"You asked: ";font-family:var(--mono);font-size:11.5px;letter-spacing:.1em;text-transform:uppercase;opacity:.9}
+.demo{background:rgba(7,9,31,.55);border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:16px}
+@media(max-width:900px){.row,.row.slim{grid-template-columns:1fr}.row .no{font-size:64px}.row .no small{display:inline;margin-left:12px}}
+
+/* chat */
+.chat{display:grid;gap:9px}
+.bub{max-width:90%;padding:9px 14px;border-radius:14px;font-size:14.5px;opacity:0;transform:translateY(8px);transition:.5s cubic-bezier(.2,.8,.2,1)}
+.bub.you{justify-self:end;background:rgba(255,255,255,.18)}
+.bub.bud{background:var(--lime);color:var(--ink);font-weight:600}
+.bub.bad{background:rgba(255,90,54,.85);text-decoration:line-through}
+.bub.show,.stamp.show{opacity:1;transform:none}
+.stamp{justify-self:start;font-family:var(--mono);font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;padding:5px 10px;border:1.5px solid #ff7a5c;color:#ff9a82;border-radius:4px;opacity:0;transform:scale(1.25);transition:.4s cubic-bezier(.3,1.6,.4,1)}
+
+/* bars */
+.bars{display:grid;gap:12px}
+.bar{font-size:13.5px}
+.bar .t{display:flex;justify-content:space-between;margin-bottom:6px;font-family:var(--mono);font-size:12px;letter-spacing:.06em;text-transform:uppercase}
+.track{height:20px;background:rgba(255,255,255,.12);border-radius:4px;overflow:hidden}
+.fill{height:100%;width:0;transition:width 1.4s cubic-bezier(.2,.8,.2,1) .25s}
+.f1{background:#ff5a36}.f2{background:var(--lime)}
+.meter{display:flex;align-items:flex-end;gap:5px;height:84px}
+.meter i{flex:1;background:var(--lime);height:0;border-radius:2px 2px 0 0;transition:height .9s cubic-bezier(.2,.8,.2,1)}
+
+/* patience chart */
+.pat svg{width:100%;height:auto;display:block;overflow:visible}
+.pat .ax{stroke:rgba(255,255,255,.3)}
+.pat .curve{fill:none;stroke:var(--lime);stroke-width:4;stroke-linejoin:round;stroke-dasharray:900;stroke-dashoffset:900;transition:stroke-dashoffset 2s cubic-bezier(.3,.7,.2,1) .2s}
+.in .pat .curve{stroke-dashoffset:0}
+.pat .old{fill:none;stroke:rgba(255,255,255,.5);stroke-dasharray:4 5;stroke-width:2}
+.pat text{fill:#fff;opacity:.8;font-size:11px;font-family:var(--mono)}
+.readout{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:center;margin-top:12px;font-size:14px}
+.readout output{font-size:24px;font-weight:800;color:var(--lime);letter-spacing:-.03em}
+input[type=range]{-webkit-appearance:none;appearance:none;flex:1;min-width:130px;height:6px;border-radius:3px;background:rgba(255,255,255,.28);outline:none}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;border-radius:50%;background:#fff;border:0;box-shadow:0 3px 10px rgba(0,0,0,.4);cursor:grab}
+input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radius:50%;background:#fff}
+
+/* next list */
+.next .item{display:grid;grid-template-columns:minmax(110px,170px) 1fr minmax(180px,300px);gap:clamp(16px,3vw,40px);align-items:start;padding:clamp(20px,2.6vw,30px) clamp(20px,3vw,34px);margin-bottom:12px}
+.item .no{font-size:clamp(40px,5vw,68px);font-weight:800;letter-spacing:-.06em;line-height:.9}
+.item p{margin-top:8px;font-size:16px;opacity:.92}
+.item .meta{font-family:var(--mono);font-size:12px;letter-spacing:.06em;line-height:1.6;opacity:.9}
+.item .meta b{display:block;color:var(--lime);font-weight:600;text-transform:uppercase;letter-spacing:.12em;font-size:11px}
+.item .meta span{display:block;margin-bottom:8px}
+.item.first{background:linear-gradient(150deg,rgba(214,255,61,.9),rgba(214,255,61,.72));color:var(--ink);border-color:rgba(255,255,255,.7)}
+.item.first .no,.item.first .meta b{color:var(--ink)}
+.item.first::before{opacity:.5}
+.tagnext{display:inline-block;background:var(--ink);color:var(--lime);font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;padding:4px 9px;border-radius:3px;margin-bottom:10px}
+@media(max-width:860px){.next .item{grid-template-columns:1fr}}
+.later{margin-top:22px;font-size:15px;opacity:.9}
+
+/* to-dos */
+.todo{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px}
+.todo .glass{padding:26px}
+.todo .no{font-size:64px;font-weight:800;letter-spacing:-.06em;line-height:.9;color:var(--lime);text-shadow:0 2px 0 rgba(7,9,31,.85),0 6px 22px rgba(7,9,31,.55);margin-bottom:12px}
+.todo p{margin-top:10px;font-size:15.5px;opacity:.92}
+.todo code{font-family:var(--mono);font-size:13px;background:rgba(7,9,31,.55);padding:2px 7px;border-radius:5px}
+
+.end{padding-bottom:140px}
+.end h2{max-width:11ch}
+.end p{font-size:clamp(18px,2.2vw,26px);font-weight:600;letter-spacing:-.02em;max-width:30ch}
+.note{margin-top:34px;font-size:13px;opacity:.75;max-width:70ch}
+
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition-duration:.01s!important}.js .rv{opacity:1;transform:none}.fill{width:var(--w)!important}.meter i{height:var(--h)!important}}
+</style>
+</head>
+<body>
+<div class="field" aria-hidden="true">
+  <div class="shape s-lime" data-p=".06"></div><div class="shape s-ink" data-p="-.05"></div>
+  <div class="shape s-ring" data-p=".09"></div><div class="shape s-bar" data-p="-.04"></div><div class="shape s-lime2" data-p=".07"></div>
+</div>
+
+<header class="hero wrap">
+  <div class="label rv">Buddy · progress report · <span id="when"></span></div>
+  <h1 class="rv" style="--d:.06s">Buddy<br><b id="ver">0.1</b></h1>
+  <div class="sub rv" style="--d:.16s" id="headline"></div>
+  <div class="stats" id="stats"></div>
+</header>
+
+<section>
+  <div class="wrap">
+    <div class="label rv">01 · Shipped</div>
+    <h2 class="rv">What changed.</h2>
+
+    <article class="glass row rv">
+      <div class="no">0.1<small>Version number</small></div>
+      <div><h3>Ask it which update it's on.</h3><p>"What version number are you on?" gets a clear answer however you word it. "Update number" works too, and the number shows on the status page.</p><div class="asked">So you can check an update really arrived.</div></div>
+      <div class="demo"><div class="chat" data-chat><div class="bub you">what version number are you on?</div><div class="bub bud">I'm on update number zero point five.</div></div></div>
+    </article>
+
+    <article class="glass row rv">
+      <div class="no">0.2<small>Cost meter</small></div>
+      <div><h3>Buddy counts what its thinking costs.</h3><p>Every call to Claude is logged with its size and an estimated price. Ask "what have I spent?" and it answers from that log, with no Claude call.</p><div class="asked">How much you'd used, and whether £10 would last.</div></div>
+      <div class="demo"><div class="meter" data-meter><i style="--h:34%"></i><i style="--h:58%"></i><i style="--h:22%"></i><i style="--h:71%"></i><i style="--h:46%"></i><i style="--h:30%"></i><i style="--h:64%"></i><i style="--h:40%"></i><i style="--h:26%"></i><i style="--h:52%"></i></div></div>
+    </article>
+
+    <article class="glass row rv">
+      <div class="no">0.3<small>Cheaper turns</small></div>
+      <div><h3>Claude sees only the tools a request needs.</h3><p>Every request used to carry the full tool list. Now it carries the common ones, and others appear when your words call for them. The fixed part is cached.</p><div class="asked">Clever savings with no loss of quality. Figures are my estimate from text size; real cache savings can only be measured once Claude has credit.</div></div>
+      <div class="demo bars" data-bars>
+        <div class="bar"><div class="t"><span>Before</span><span>~4,250 tokens</span></div><div class="track"><div class="fill f1" style="--w:100%"></div></div></div>
+        <div class="bar"><div class="t"><span>Now</span><span>~1,900 tokens</span></div><div class="track"><div class="fill f2" style="--w:45%"></div></div></div>
+      </div>
+    </article>
+
+    <article class="glass row rv pat">
+      <div class="no">0.4<small>Patience</small></div>
+      <div><h3>The longer you talk, the longer it waits.</h3><p>Short commands still finish after 0.6 s of quiet. After 10 s of talking the wait grows steadily to 2 s. The old hard stop at 15 s is now 120 s. Drag the slider.</p><div class="asked">It cuts me off on long sentences. Not yet tried by voice.</div></div>
+      <div class="demo">
+        <svg viewBox="0 0 520 200" role="img" aria-label="Wait rises from 0.6 to 2 seconds between 10 and 40 seconds of talking">
+          <line class="ax" x1="40" y1="165" x2="510" y2="165"/><line class="ax" x1="40" y1="20" x2="40" y2="165"/>
+          <path class="old" d="M40 145 H510"/><path class="curve" d="M40 145 H150 L384 30 H510"/>
+          <circle id="pdot" cx="40" cy="145" r="8" fill="#fff"/>
+          <text x="46" y="14">WAIT, SECONDS</text><text x="40" y="184">0</text><text x="142" y="184">10 S</text><text x="368" y="184">40 S TALKING</text>
+          <text x="8" y="149">0.6</text><text x="8" y="34">2.0</text><text x="392" y="136">BEFORE: ALWAYS 0.6</text>
+        </svg>
+        <div class="readout"><span>After <b id="ps">0</b> s</span><input id="pr" type="range" min="0" max="45" value="0" aria-label="Seconds of talking"><span>waits <output id="pw">0.6 s</output></span></div>
+      </div>
+    </article>
+
+    <article class="glass row rv">
+      <div class="no">0.5<small>Honesty guard</small></div>
+      <div><h3>It can't say "done" unless it did it.</h3><p>If a reply claims it saved, set or cancelled something and no tool really ran, Buddy asks once for it to be done properly. If it still claims it, the reply becomes an honest "I haven't done that yet". It catches the common wordings, not every possible one.</p><div class="asked">Stop it saying an alarm was never set when it was.</div></div>
+      <div class="demo"><div class="chat" data-chat>
+        <div class="bub you">I always take oat milk in my tea, remember that</div>
+        <div class="bub bad">Done, I've saved that.</div><div class="stamp">no tool ran</div>
+        <div class="bub bud">Got it, I'll remember that.</div></div></div>
+    </article>
+
+        <div id="shipped-new"></div>
+  </div>
+</section>
+
+<section class="next">
+  <div class="wrap">
+    <div class="label rv">02 · Planned, in this order</div>
+    <h2 class="rv">What's next.</h2>
+
+    <div id="next-list"></div>
+    <p class="later rv" id="footnote"></p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="label rv">03 · On your side</div>
+    <h2 class="rv" id="todo-title">On your side.</h2>
+    <div class="todo" id="todo-list"></div>
+  </div>
+</section>
+
+<section class="end">
+  <div class="wrap">
+    <div class="label rv">04 · Over to you</div>
+    <h2 class="rv">Tell me in chat.</h2>
+    <p class="rv">Which of those to build, and which to leave.</p>
+    <p class="note rv">Costs and savings are my estimates until Claude has credit to measure them. Nothing on this page is published anywhere.</p>
+  </div>
+</section>
+
+<script>
+document.documentElement.classList.add('js');
+const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
+document.addEventListener('pointermove',e=>{const g=e.target.closest&&e.target.closest('.glass');if(!g)return;const r=g.getBoundingClientRect();g.style.setProperty('--mx',(e.clientX-r.left)+'px');g.style.setProperty('--my',(e.clientY-r.top)+'px')},{passive:true});
+/* ---- the content comes from /api/progress, so adding a "next" is only text ---- */
+const el=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e};
+function row(r){const a=el('article','glass row slim rv'),n=el('div','no',r.no||'');if(r.tag)n.appendChild(el('small',null,r.tag));a.appendChild(n);
+  const d=el('div');d.appendChild(el('h3',null,r.title||''));if(r.text)d.appendChild(el('p',null,r.text));if(r.asked)d.appendChild(el('div','asked',r.asked));a.appendChild(d);return a}
+function item(r,first){const a=el('div','glass item rv'+(first?' first':'')),n=el('div','no',r.no||'+');a.appendChild(n);
+  const d=el('div');if(first)d.appendChild(el('span','tagnext','Next up'));d.appendChild(el('h3',null,r.title||''));if(r.text)d.appendChild(el('p',null,r.text));a.appendChild(d);
+  const m=el('div','meta');[['Effect',r.effect],['Needs',r.needs],['Cost',r.cost]].forEach(([k,v])=>{if(v){const s=el('span');s.appendChild(el('b',null,k));s.appendChild(document.createTextNode(v));m.appendChild(s)}});a.appendChild(m);return a}
+function todo(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.08)+'s');a.appendChild(el('div','no',String(i+1)));a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
+fetch('/api/progress',{cache:'no-store'}).then(r=>r.json()).then(d=>{
+  $('#ver').textContent=d.version;$('#when').textContent=d.updated||'';$('#headline').textContent=d.headline||'';
+  const st=$('#stats');(d.stats||[]).forEach((s,i)=>{const g=el('div','glass stat rv');g.style.setProperty('--d',(.24+i*.06)+'s');const b=el('b',null,String(s.value));if(typeof s.value==='number'){b.dataset.count=s.value;b.textContent='0'}g.appendChild(b);g.appendChild(el('span',null,s.label));st.appendChild(g)});
+  (d.shipped||[]).forEach(r=>$('#shipped-new').appendChild(row(r)));
+  (d.next||[]).forEach((r,i)=>$('#next-list').appendChild(item(r,i===0)));
+  $('#footnote').textContent=d.footnote||'';
+  const tl=$('#todo-list');(d.todo||[]).forEach((r,i)=>tl.appendChild(todo(r,i)));
+  $('#todo-title').textContent=(d.todo||[]).length?'On your side.':'Nothing waiting on you.';
+  $$('.rv:not(.in)').forEach(x=>io.observe(x));
+}).catch(()=>{$('#headline').textContent='Buddy is offline, so there is nothing to show yet.'});
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);run(e.target)}}),{threshold:.15,rootMargin:'0px 0px -5% 0px'});
+$$('.rv').forEach(el=>io.observe(el));
+function run(el){
+  $$('[data-chat]',el).forEach(c=>$$('.bub,.stamp',c).forEach((b,i)=>setTimeout(()=>b.classList.add('show'),500+i*800)));
+  $$('[data-meter] i',el).forEach((b,i)=>setTimeout(()=>b.style.height=getComputedStyle(b).getPropertyValue('--h'),200+i*80));
+  $$('[data-bars] .fill',el).forEach(f=>f.style.width=getComputedStyle(f).getPropertyValue('--w'));
+  $$('[data-count]',el).forEach(c=>{const to=+c.dataset.count,t0=performance.now();(function f(t){const p=Math.min(1,(t-t0)/1500),e=1-Math.pow(1-p,3);c.textContent=Math.round(to*e).toLocaleString('en-GB');if(p<1)requestAnimationFrame(f)})(t0)});
+}
+/* shapes drift slowly against the glass */
+const shapes=$$('.shape');
+function par(){const y=scrollY;shapes.forEach(s=>s.style.transform='translateY('+(y*parseFloat(s.dataset.p)*-1)+'px)'+(s.classList.contains('s-bar')?' rotate(-14deg)':''))}
+addEventListener('scroll',par,{passive:true});par();
+/* patience slider */
+const pr=$('#pr'),pw=$('#pw'),ps=$('#ps'),pd=$('#pdot');
+function pat(){const s=+pr.value,f=Math.min(1,Math.max(0,s-10)/30),ms=600+1400*f;ps.textContent=s;pw.textContent=(ms/1000).toFixed(1)+' s';
+  pd.setAttribute('cx',40+(s/45)*470);pd.setAttribute('cy',s<=10?145:s>=40?30:145-115*((s-10)/30))}
+pr.addEventListener('input',pat);pat();
+</script>
+</body>
+</html>

@@ -334,6 +334,13 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
                      r" (.+)|(?:note for|for) the check ?-?up[:,]? (.+)", t)
     if m:
         return Intent("checkup", {"action": "add", "note": m.group(1) or m.group(2)})
+    _page = r"(?:what'?s next|the next list|next list|the roadmap|roadmap|the website|the progress page|the progress website|buddy'?s plan|the buddy plan|my buddy website)"
+    m = re.fullmatch(r"(?:please )?(?:add|put) (.{3,300}?) (?:to|on|onto) " + _page, t) or \
+        re.fullmatch(r"(?:please )?(?:add|put) (?:to|on) " + _page + r"[:,]? ?(.{3,300})", t)
+    if m:
+        return Intent("progress", {"what": "add", "idea": m.group(1)})
+    if re.fullmatch(r"what'?s next (?:on|for) (?:the )?(?:plan|list|website|roadmap|buddy)|what'?s next on the (?:progress page|website)|read (?:me )?(?:what'?s next|the next list)", t):
+        return Intent("progress", {"what": "read"})
     if re.fullmatch(r"(what|which) skills (do you (have|know)|have you got)\??|(list|tell me) (my|your|the) skills|what can you do\?? ?skills?|my skills", t):
         return Intent("skill", {"what": "list"})
     m = re.fullmatch(r"(?:please )?(?:do|run|use|start|try|play) (?:the )?skill (?:of |called |for |named )?(.{2,40})|"

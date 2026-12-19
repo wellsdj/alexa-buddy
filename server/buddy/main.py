@@ -493,6 +493,14 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         return lesson
 
     # ---------- pages ----------
+    @app.get("/progress")
+    async def progress_page():
+        return FileResponse(WEB_DIR / "progress.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/progress")
+    async def progress_data():
+        return hub.brain.progress.public()
+
     @app.get("/")
     async def index():
         return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
