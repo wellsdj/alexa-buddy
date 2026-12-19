@@ -867,6 +867,7 @@ class Hub:
     async def start(self) -> None:
         asyncio.create_task(self.music.start())
         self.tasks.append(asyncio.create_task(self._morning_loop()))
+        self._soon(self._offer_interrupted_jobs())
         self.tasks.append(asyncio.create_task(self._scheduler()))
         self.tasks.append(asyncio.create_task(self._housekeeping()))
         self.tasks.append(asyncio.create_task(self._inbox_loop()))
@@ -1490,6 +1491,14 @@ class Hub:
         if targets:
             self._soon(self.announce(targets[0], line, "(you have homework news waiting: say it if they ask)",
                                      listen=True, pending=pending, give_up_s=120, awake_only=True, quiet_s=1.0))
+
+    async def _offer_interrupted_jobs(self) -> None:
+        """A restart cut a job off: it was paused, and Buddy offers to carry on once someone can hear it."""
+        await asyncio.sleep(20)
+        for j in self.brain.board.jobs.values():
+            if j["status"] == "paused" and j.get("note") == "interrupted by a restart":
+                await self.say_later(f"I was in the middle of {j['goal']} when I restarted. "
+                                     "Say carry on with the job to finish it.", False)
 
     async def say_later(self, text: str, listen: bool = False) -> None:
         """A background job (sci-fi mode) is done: said when there's a gap."""
@@ -2587,6 +2596,11 @@ class Hub:
             try:
                 await asyncio.sleep(15)
                 await self.lookout.tick()
+                board = self.brain._board
+                if board is not None:  # the watchdog: a running job with no sign of life says so, once
+                    for j in board.stuck_jobs():
+                        board.mark_stuck(j)
+                        await self.say_later(f"{j['goal']} seems to have stopped moving. Say stop the job, or carry on.", False)
                 now = time.time()
                 idle = now - self.conv.last_active
                 if self.conv.transcript and idle > 60:

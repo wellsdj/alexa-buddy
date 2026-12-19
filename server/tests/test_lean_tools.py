@@ -102,7 +102,7 @@ def test_sci_fi_tools_stay_hidden_when_sci_fi_is_off(settings, apis, claude):
 def test_everyday_chat_does_not_pull_in_the_online_tools():
     for line in ["is it going to rain", "what's going on", "is the match worth watching tomorrow"]:
         assert toolkit.groups_for(line, []) == [], line
-    assert toolkit.groups_for("how's the job going", []) == ["online"]
+    assert toolkit.groups_for("how's the job going", []) == ["online", "jobs"]
 
 
 def test_sci_fi_tools_are_always_offered_while_it_is_on():

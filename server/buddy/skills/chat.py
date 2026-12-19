@@ -68,6 +68,10 @@ class ChatSkill:
         rest, conv.interrupted = conv.interrupted, ""
         if rest:
             return Reply(rest, intent="carry_on")
+        job = self._board.latest() if self._board else None
+        if job and job["status"] == "paused":  # "carry on" after a pause or a restart: the job carries on
+            self._board.go(job["id"])
+            return Reply("Carrying on with " + job["goal"] + ".", intent="carry_on")
         return None  # nothing was cut off: let Claude work out what they mean
 
     async def intent_time(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:

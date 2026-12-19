@@ -334,6 +334,14 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
                      r" (.+)|(?:note for|for) the check ?-?up[:,]? (.+)", t)
     if m:
         return Intent("checkup", {"action": "add", "note": m.group(1) or m.group(2)})
+    if len(t.split()) <= 8 and re.fullmatch(
+            r"(what are you (doing|up to|working on)( now| right now)?|how'?s (the|that) job( going)?|how is (the|that) job going|"
+            r"are you (still )?(working|busy)( on (it|that))?|what'?s the job status|job status|what'?s going on with (the|that) job)\??", t):
+        return Intent("job_status", {"what": "status"})
+    if len(t.split()) <= 8 and re.fullmatch(r"what'?s the plan\??|what are the steps\??|read (me )?the (plan|steps)|show me the plan", t):
+        return Intent("job_status", {"what": "plan"})
+    if len(t.split()) <= 8 and re.fullmatch(r"(pause|hold on) (the )?(job|that)|pause the job|carry on with the job|resume the job|stop the job|cancel the job", t):
+        return Intent("job_status", {"what": "pause" if t.startswith(("pause", "hold")) else "stop" if t.startswith(("stop", "cancel")) else "resume"})
     if len(t.split()) <= 12 and re.search(
             r"\bai news\b|\b(any|what'?s|anything) new (in )?(ai|a\.i\.)\b|\bnew (ai|a\.i\.|frontier|language) models?\b|"
             r"\bany new models?\b|\bnew models? (out|released|come out|coming out)\b", t):

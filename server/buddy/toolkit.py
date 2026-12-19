@@ -36,6 +36,12 @@ GROUPS: dict[str, tuple[str, tuple[str, ...], re.Pattern]] = {
         re.compile(r"\b(book\w*|web ?sites?|online|log ?in|sign ?in|accounts?|passwords?|usernames?|research|"
                    r"look (into|up)|compare|find out|background|status|how'?s (it|that|the \w+) going|jobs?|tennis|order|buy|shop\w*|"
                    r"portal|reserv\w+|tickets?)\b", re.I)),
+    "jobs": (
+        "run look-only commands in their test folder (count, list or find files, disk space), watched by a small "
+        "program; check, change, pause or stop that job",
+        ("job",),
+        re.compile(r"\b(jobs?|commands?|terminal|shell|folders?|files?|disk|space|storage|how many|biggest|largest|"
+                   r"count|list|find|dry run|plan it|steps?|pause|stop|carry on|run)\b", re.I)),
     "study": (
         "revision progress, saving notes, cooking mode, planning a day, looking back at earlier chats",
         ("study_progress", "notes", "cooking", "plan_day", "past_chats"),

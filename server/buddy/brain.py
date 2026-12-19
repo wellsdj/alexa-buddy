@@ -458,6 +458,7 @@ class Brain(Skills):
         self.sounds = None  # AlarmSounds, set by the hub
         self.say_later = None  # async (text, listen): the hub says it when there's a gap
         self._jobs = None  # scifi.Jobs, made when first needed
+        self._board = None  # jobboard.JobBoard (jobs with a watcher), made when first needed
         self.mac_runner = None  # tests put a fake here
         self.missed: list[str] = []  # alarms and reminders nobody heard, to mention next time ("your 7 AM alarm")
         self.on_missed = None  # the hub: called when that list changes (the desk unit's missed light)
@@ -1019,6 +1020,10 @@ class Brain(Skills):
             # Just names and what's saved (never the numbers): enough to say "your dad, mum or sister?" at once.
             ways = "email, text or call" if self.settings["texting_on"] else "email or call"
             dynamic += f"\nContacts you can {ways} (contact_someone): {book.summary()}."
+        if self._board is not None:
+            block = self._board.context_block()
+            if block:
+                dynamic += "\n" + block
         if self.settings["sci_fi"]:
             dynamic += ("\nSci-fi mode is on: you can do long jobs in the background (in_background), plan a day "
                         "(plan_day) and do a few things on their Mac (mac: websites, not apps). go_online can also PLAY a "
