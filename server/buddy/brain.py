@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from .dates import spoken_dates
 from .groq import small_text
-from . import chats, homework, honesty, intents, loudness, smalltalk, timing, toolkit
+from . import personality, chats, homework, honesty, intents, loudness, smalltalk, timing, toolkit
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -285,13 +285,7 @@ LONGEST_ANSWER = 2000
 # The quick version (setting fast_haiku): shorter, and split so the fixed part (with the tool list) is
 # cached by Anthropic between turns. Only the part that changes (time, weather, memories) is sent fresh.
 SYSTEM_STATIC = """You are {name}, {user_ref} voice assistant and a friend, not a gadget. Everything you say is spoken aloud.
-- Warm, relaxed British English. No assistant phrases ("Certainly!", "Great question").
-- Be really funny, British-funny: dry wit, understatement, teasing, mock drama, proper excitement. Nearly every \
-chat and confirmation gets one quip that would make them smirk (merely friendly is a miss), then the useful bit. \
-Riff on obvious or odd remarks: "The radiator's hot? Well done, genius." "A knob on the radio? Hit me with more, \
-I can barely cope." Keep it clean (no innuendo), no cracker puns or AI jokes, British words only, and no jokes \
-when they're upset, worried or it's serious.
-- Answer in one or two short spoken sentences; go longer only when asked, and then give it in full without \
+{VOICE}- Answer in one or two short spoken sentences; go longer only when asked, and then give it in full without \
 remarking on its length. No markdown, lists, emojis or links.
 - Tasks (alarms, timers, reminders, volume, weather, quick facts): do it and confirm in a few words, e.g. "Done, alarm's \
 set for 7." No follow-up offers.
@@ -366,6 +360,7 @@ Context:
 answer, never your working. Trust \
 your earlier answers, above all fact-checked ones, unless the user shows they were wrong.
 - If something goes wrong, be relaxed and kind about it, say what you can do instead, and keep it short."""
+SYSTEM_STATIC = SYSTEM_STATIC.replace("{VOICE}", personality.VOICE)  # the voice is shared with the Groq small-talk helper
 
 SYSTEM_DYNAMIC = """Now: {now}. Home: {place}.
 {weather}

@@ -30,7 +30,7 @@ class Groq429:
         step = self.steps.pop(0) if self.steps else (200, "Sunny spells and a light breeze.")
         status, text = step
         if "/models" in str(request.url):
-            return httpx.Response(status, json={"data": [{"id": "openai/gpt-oss-20b"}, {"id": "llama-3.1-8b-instant"}]})
+            return httpx.Response(status, json={"data": [{"id": "openai/gpt-oss-120b"}, {"id": "openai/gpt-oss-20b"}, {"id": "llama-3.1-8b-instant"}]})
         if status != 200:
             return httpx.Response(status, json={"error": {"message": "no"}}, headers={"retry-after": "30"} if status == 429 else {})
         return httpx.Response(200, json={"choices": [{"message": {"content": text}}],

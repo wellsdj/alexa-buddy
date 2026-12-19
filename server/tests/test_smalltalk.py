@@ -134,3 +134,24 @@ def test_weather_wording_falls_back_to_claude_when_groq_is_down(settings, apis, 
     brain.groq = FakeGroq(ok=False)
     assert run(brain._reword("will it rain", "It's 8 degrees. Rain at 4.")) == "It's 8 degrees, rain at 4."
     assert claude.requests
+
+
+# ---- 1.6: Groq has the same humour and style as Claude ----
+def test_groq_and_claude_share_one_voice_word_for_word():
+    from buddy import brain, personality
+    assert personality.VOICE in brain.SYSTEM_STATIC
+    assert personality.VOICE in smalltalk.PERSONA.format(name="Buddy")
+    for must in ("dry wit", "teasing", "mock drama", "merely friendly is a miss", "no jokes when they're upset"[:12], "Keep it clean"):
+        assert must in smalltalk.PERSONA
+
+
+def test_assistant_speak_is_not_used_even_if_groq_slips():
+    for bad in ("Just a teapot. How can I help?", "Cheers! Anything else you fancy?", "Rest up, let me know if you need me.",
+                "Feel free to shout.", "Happy to help, mate."):
+        assert not smalltalk.good_reply(bad), bad
+    for ok in ("The ceiling, apparently. How's yours?", "Well done, you've earned a nap badge."):
+        assert smalltalk.good_reply(ok), ok
+
+
+def test_small_talk_uses_the_bigger_free_groq_model_by_default(settings):
+    assert settings["groq_model"] == "openai/gpt-oss-120b"

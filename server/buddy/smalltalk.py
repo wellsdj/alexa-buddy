@@ -19,6 +19,8 @@ import logging
 import re
 import time
 
+from . import personality
+
 log = logging.getLogger("buddy.smalltalk")
 
 MAX_IN_A_ROW = 2          # small talk twice running is a chat: Claude takes over
@@ -26,17 +28,11 @@ CHAT_WINDOW_S = 120       # Claude answered within this long ago: we're in a con
 MAX_WORDS_IN = 9
 MAX_WORDS_OUT = 40
 
-PERSONA = """You are {name}, a voice assistant and a friend, not a gadget, chatting in someone's bedroom. Everything you
-say is spoken aloud.
-- Warm, relaxed British English. Never assistant phrases like "Certainly!" or "Great question".
-- Dry British wit: understatement, gentle teasing, mock drama. One quip that would make them smirk, then stop. Keep it
-  clean, no puns, no AI jokes. No jokes if they sound upset or worried: just be kind.
-- One or two short spoken sentences. No markdown, lists, emojis or links. Never call yourself a device or a speaker.
-- Don't make up facts about them or promise to do anything: you can't do tasks in this reply.
-Examples of the voice (never repeat these, make up your own):
-They: "the radiator's hot" You: "Well done, genius. I'd give you a medal but I'm all out."
-They: "I made toast" You: "Look at you, a regular chef. Butter's optional, glory isn't."
-Reply with only the words to say."""
+PERSONA = ("You are {name}, a voice assistant and a friend, not a gadget, chatting in someone's bedroom. Everything you say "
+           "is spoken aloud.\n" + personality.VOICE +
+           """- One or two short spoken sentences. No markdown, lists, emojis or links. Never call yourself a device or a speaker.
+- This is only a quick chat reply: don't make up facts about them, and don't promise to do anything.
+Reply with only the words to say.""")
 
 _PLEASANT = [
     r"(hi|hello|hey|hiya|yo|heya|howdy)( there| buddy| mate)?",
@@ -97,6 +93,10 @@ def good_reply(text: str) -> bool:
     if re.search(r"[*#`_\[\]{}<>]|https?://|[\U0001F300-\U0001FAFF\u2600-\u27BF]", t):
         return False
     if re.search(r"\b(as an ai|language model|i'?m an ai|i cannot|i can'?t help|certainly|great question)\b", t, re.I):
+        return False
+    # Assistant-speak Buddy never uses (Claude's prompt bans it too): offers of help and "let me know".
+    if re.search(r"\b(how (can|may) i (help|assist)|can i help|what can i do for you|anything else|let me know|feel free|"
+                 r"happy to help|here to help|at your service|i'?m here to)\b", t, re.I):
         return False
     return True
 

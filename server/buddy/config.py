@@ -80,7 +80,7 @@ DEFAULTS: dict[str, Any] = {
         {"label": "Vinted", "pattern": "vinted"},
         {"label": "Claude", "pattern": "anthropic|claude"},
         {"label": "Matthew de Tere", "pattern": "matt?hew.{0,4}de.?t[eè]rr?[eè]?"}],
-    "groq_model": "openai/gpt-oss-20b",  # change in Settings if Groq retires it
+    "groq_model": "openai/gpt-oss-120b",  # change in Settings if Groq retires it
     "groq_daily_calls": 300,  # stop leaning on Groq after this many calls a day (the free plan has limits)
     "lean_tools": True,  # show Claude only the tools a request needs (cheaper); more_tools fetches the rest
     # Stage 4: only short, plain commands are answered by rule; everything else is Claude's. Off: the old way.
