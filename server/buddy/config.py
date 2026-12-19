@@ -73,6 +73,7 @@ DEFAULTS: dict[str, Any] = {
     "warm_connections": True,
     "fast_haiku": True,
     "groq_enabled": True,  # use Groq (free plan) for small, non-personal text jobs; needs a Groq key
+    "moments_on": True,  # an evening rundown said once a day from 7pm (skipped when voice credits are low)
     "groq_model": "openai/gpt-oss-20b",  # change in Settings if Groq retires it
     "groq_daily_calls": 300,  # stop leaning on Groq after this many calls a day (the free plan has limits)
     "lean_tools": True,  # show Claude only the tools a request needs (cheaper); more_tools fetches the rest

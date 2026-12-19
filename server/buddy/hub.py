@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from fastapi import WebSocket
 
-from . import board_limits, intents, spend, timing, version
+from . import board_limits, health, intents, moments, spend, timing, version
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
@@ -782,6 +782,7 @@ class Hub:
         self.brain = Brain(settings, self.llm, self.alarms, self.memory, self.memory_mgr, self.weather)
         self.brain.ainews = self.ainews
         self.brain.groq = self.groq
+        self.brain.health_fn, self.brain.moment_fn = self.health_check, self.moment
         self.brain.contacts = self.contacts
         self.line = TwilioLine(settings)
         self.brain.messenger = Messenger(settings, line=self.line)
@@ -1061,6 +1062,78 @@ class Hub:
         log.info("warm-up done in %.1f s: %s", took, results)
         self._soon(self.deliver_ai_news(s))  # the first switch-on of the day: anything new in AI?
         return results
+
+    # ---- 1.4: check yourself, and the morning / evening moments (data only: no Claude, no tokens) ----
+    async def health_check(self) -> str:
+        import shutil
+        eleven = getattr(self.tts, "eleven", None)
+        q = getattr(eleven, "quota", None) or {}
+        try:
+            free = shutil.disk_usage(str(self.settings.data_dir)).free / 1e9
+        except OSError:
+            free = None
+        internet = await self._online()
+        found = health.check(
+            claude=self.llm.status(), groq=self.groq.status(),
+            eleven={"status": getattr(eleven, "quota_status", None), "limit": q.get("limit"), "used": q.get("used")},
+            desk_units=len(self.devices()), disk_free_gb=free, internet=internet)
+        return health.spoken(found)
+
+    async def _online(self) -> bool | None:
+        try:
+            _, w = await asyncio.wait_for(asyncio.open_connection("1.1.1.1", 443), timeout=3)
+            w.close()
+            return True
+        except (OSError, asyncio.TimeoutError):
+            return False
+
+    def _voice_share_ok(self) -> bool:
+        q = getattr(getattr(self.tts, "eleven", None), "quota", None) or {}
+        return moments.voice_ok(q.get("limit"), q.get("used"))
+
+    async def moment(self, kind: str) -> str:
+        """Today's (or tomorrow's) rundown from what's already known. "" if there's nothing to say."""
+        from datetime import timedelta
+        now = self.brain.now()
+        day = now.date() if kind == "morning" else now.date() + timedelta(days=1)
+        names = []
+        for ts, a in self.alarms.upcoming(now.timestamp(), horizon_s=2 * 86400):
+            when = self.alarms.now_local(ts)
+            if when.date() == day and a.kind != "check":
+                names.append(f"{a.label or a.kind} at {when.strftime('%-I:%M %p').replace(':00', '').lower()}")
+        try:
+            hw, _ = self.brain._homework_due()
+        except Exception:  # noqa: BLE001
+            hw = []
+        state = self._morning_state()
+        changed = ""
+        if state.get("version_said") != version.UPDATE_NUMBER:
+            changed = f"I've been updated to version {version.UPDATE_NUMBER}."
+        return moments.build(kind, weather=self.weather_ready[1] if kind == "morning" and time.time() - self.weather_ready[0] < 6 * 3600 else "",
+                             alarms=names, homework=hw, changed=changed,
+                             ai_news=self.ainews.pending(now.date().isoformat()))
+
+    async def deliver_evening_moment(self) -> bool:
+        """Once a day, from 7pm, if someone's around and the voice credits aren't running low."""
+        today = self.brain.now().date().isoformat()
+        state = self._morning_state()
+        if state.get("evening_day") == today or not self.awake or not self.settings["moments_on"] or not self._voice_share_ok():
+            return False
+        s = next(iter(self.devices()), None)
+        if s is None:
+            return False
+        text = await self.moment("evening")
+        state["evening_day"] = today
+        if not text:
+            self._save_morning(state)
+            return False
+        if await self.announce(s, text, note="(This was my evening rundown, said on my own.)"):
+            state["version_said"] = version.UPDATE_NUMBER
+            self._save_morning(state)
+            self.ainews.mark_said(today)
+            return True
+        state.pop("evening_day", None)
+        return False
 
     async def deliver_ai_news(self, s: "Session | None" = None) -> bool:
         """Say today's AI news once (on waking, or in the evening) if there is any. Costs no tokens."""
@@ -1549,6 +1622,8 @@ class Hub:
                     await self.prepare_weather()  # keep it fresh through the day
                 if now.hour >= 5 and self.ainews.state.get("day") != today:
                     await self.ainews.refresh()  # free public lists, once a day
+                if now.hour >= 19:
+                    await self.deliver_evening_moment()
                 if (now.hour, now.minute) >= (18, 30) and self.ainews.pending(today):
                     await self.deliver_ai_news()  # not said this morning: the evening moment
                 busy = self.online.busy or state.get("blocked_day") == today

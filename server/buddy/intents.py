@@ -334,6 +334,15 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
                      r" (.+)|(?:note for|for) the check ?-?up[:,]? (.+)", t)
     if m:
         return Intent("checkup", {"action": "add", "note": m.group(1) or m.group(2)})
+    if re.fullmatch(r"(?:please )?(?:check (?:yourself|your health|everything)|run (?:a |your )?(?:health ?check|self ?check|check ?up)|"
+                    r"(?:are|is) (?:you|everything|all) (?:ok(?:ay)?|working|working (?:properly|fine)|alright|all right)|"
+                    r"how are your (?:keys|connections|systems)|is everything (?:connected|working))\??", t):
+        return Intent("health")
+    if re.fullmatch(r"(?:please )?(?:give me |tell me )?(?:my |the )?(?:morning )?(?:rundown|run down|briefing|brief)(?: please)?|"
+                    r"what'?s on today|what have i got (?:on )?today|what'?s happening today", t):
+        return Intent("moment", {"kind": "morning"})
+    if re.fullmatch(r"(?:give me |tell me )?(?:my |the )?evening (?:rundown|briefing|brief|recap)|what'?s on tomorrow|what have i got tomorrow", t):
+        return Intent("moment", {"kind": "evening"})
     _page = r"(?:what'?s next|the next list|next list|the roadmap|roadmap|the website|the progress page|the progress website|buddy'?s plan|the buddy plan|my buddy website)"
     m = re.fullmatch(r"(?:please )?(?:add|put) (.{3,300}?) (?:to|on|onto) " + _page, t) or \
         re.fullmatch(r"(?:please )?(?:add|put) (?:to|on) " + _page + r"[:,]? ?(.{3,300})", t)
