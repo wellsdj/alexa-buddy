@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from datetime import date
 from pathlib import Path
@@ -111,6 +112,9 @@ class GroqLLM:
         model = str(self.settings["groq_model"])
         body = {"model": model, "max_tokens": max_tokens, "temperature": 0.7,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
+        if model.startswith("openai/gpt-oss"):
+            # A thinking model: think only a little, and keep the thinking out of the reply (it counts as tokens).
+            body.update(reasoning_effort="low", include_reasoning=False, max_tokens=max(max_tokens, 400))
         try:
             r = await self._client().post(f"{BASE}/chat/completions", headers=self._headers(), json=body)
         except httpx.HTTPError as e:
@@ -123,7 +127,7 @@ class GroqLLM:
             raise LLMError(self.last_error)
         try:
             data = r.json()
-            text = (data["choices"][0]["message"]["content"] or "").strip()
+            text = re.sub(r"<think>.*?</think>", "", data["choices"][0]["message"]["content"] or "", flags=re.S).strip()
             usage = data.get("usage") or {}
         except (ValueError, KeyError, IndexError, TypeError) as e:
             self.last_error = "Groq sent something unreadable"

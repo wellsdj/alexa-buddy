@@ -30,7 +30,7 @@ class Groq429:
         step = self.steps.pop(0) if self.steps else (200, "Sunny spells and a light breeze.")
         status, text = step
         if "/models" in str(request.url):
-            return httpx.Response(status, json={"data": [{"id": "llama-3.1-8b-instant"}, {"id": "gemma2-9b-it"}]})
+            return httpx.Response(status, json={"data": [{"id": "openai/gpt-oss-20b"}, {"id": "llama-3.1-8b-instant"}]})
         if status != 200:
             return httpx.Response(status, json={"error": {"message": "no"}}, headers={"retry-after": "30"} if status == 429 else {})
         return httpx.Response(200, json={"choices": [{"message": {"content": text}}],
@@ -120,3 +120,18 @@ def test_a_model_groq_does_not_have_is_called_out(settings):
     settings.update({"groq_model": "retired-model"})
     code, message = run(Groq429().groq(settings).check())
     assert code == 404 and "retired-model" in message and "llama-3.1-8b-instant" in message
+
+
+def test_a_thinking_model_is_asked_to_think_little_and_its_thoughts_are_dropped(settings):
+    seen = {}
+
+    class Fake(Groq429):
+        def handler(self, request):
+            import json as _j
+            if "/chat/completions" in str(request.url):
+                seen.update(_j.loads(request.content))
+                return httpx.Response(200, json={"choices": [{"message": {"content": "<think>hmm</think>Morning."}}], "usage": {}})
+            return super().handler(request)
+    g = Fake().groq(settings)
+    assert run(g.small("sys", "hi")) == "Morning."
+    assert seen["reasoning_effort"] == "low" and seen["include_reasoning"] is False and seen["max_tokens"] >= 400

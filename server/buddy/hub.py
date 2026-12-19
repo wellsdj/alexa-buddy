@@ -781,6 +781,7 @@ class Hub:
         self.memory_mgr.contacts = self.contacts
         self.brain = Brain(settings, self.llm, self.alarms, self.memory, self.memory_mgr, self.weather)
         self.brain.ainews = self.ainews
+        self.brain.groq = self.groq
         self.brain.contacts = self.contacts
         self.line = TwilioLine(settings)
         self.brain.messenger = Messenger(settings, line=self.line)

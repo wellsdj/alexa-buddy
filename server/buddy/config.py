@@ -73,7 +73,7 @@ DEFAULTS: dict[str, Any] = {
     "warm_connections": True,
     "fast_haiku": True,
     "groq_enabled": True,  # use Groq (free plan) for small, non-personal text jobs; needs a Groq key
-    "groq_model": "llama-3.1-8b-instant",  # change in Settings if Groq retires it
+    "groq_model": "openai/gpt-oss-20b",  # change in Settings if Groq retires it
     "groq_daily_calls": 300,  # stop leaning on Groq after this many calls a day (the free plan has limits)
     "lean_tools": True,  # show Claude only the tools a request needs (cheaper); more_tools fetches the rest
     # Stage 4: only short, plain commands are answered by rule; everything else is Claude's. Off: the old way.

@@ -21,7 +21,8 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from .dates import spoken_dates
-from . import chats, homework, honesty, intents, loudness, timing, toolkit
+from .groq import small_text
+from . import chats, homework, honesty, intents, loudness, smalltalk, timing, toolkit
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -112,6 +113,7 @@ class Conversation:
     earlier: list[dict] = field(default_factory=list)  # finished conversations: {"t": when it ended, "summary": ...}
     path: object = None  # where it's saved (data/conversation.json), set by the hub
     compacting: bool = False
+    small_run: int = 0  # small-talk replies in a row (smalltalk.py): after two, Claude takes over
     loaded_tools: list[str] = field(default_factory=list)  # tool groups already shown this conversation (toolkit.py)
 
     def add(self, role: str, content: str, note: str = "", speaker: str = "") -> None:
@@ -458,6 +460,7 @@ class Brain(Skills):
         self.sounds = None  # AlarmSounds, set by the hub
         self.say_later = None  # async (text, listen): the hub says it when there's a gap
         self._jobs = None  # scifi.Jobs, made when first needed
+        self.groq = None  # groq.GroqLLM, set by the hub: small talk and weather wording go there when it's ready
         self._skillbook = None  # skillbook.Skillbook, made when first needed
         self._board = None  # jobboard.JobBoard (jobs with a watcher), made when first needed
         self.mac_runner = None  # tests put a fake here
@@ -514,6 +517,10 @@ class Brain(Skills):
             reply = await self._call_quick(text, conv, ctx)
         if reply is None and (not one or intents.plain(text)):
             reply = await self._text_quick(text, conv, ctx)
+        if reply is None and smalltalk.is_small_talk(text) and not smalltalk.in_a_conversation(conv):
+            said = await smalltalk.answer(self.groq, self.settings, text)
+            if said:
+                reply = Reply(said, intent="smalltalk", model="groq/" + str(self.settings["groq_model"]))
         if reply is None:
             reply = await self._llm(text, conv, ctx)
             if (reply.text and SEND_CLAIM.search(reply.text) and "contact_someone" not in ctx.get("tools", [])
@@ -614,6 +621,7 @@ class Brain(Skills):
         self._homework_nudge(text, conv, ctx, reply)
         reply.ms = int((time.monotonic() - t0) * 1000)
         conv.last_intent = reply.intent
+        conv.small_run = conv.small_run + 1 if reply.intent == "smalltalk" else 0
         return reply
 
     def _homework_due(self) -> tuple[list[str], date]:
@@ -961,15 +969,17 @@ class Brain(Skills):
                   "markdown or emojis. Reply with only the words to say. If the reply plainly doesn't answer what they "
                   "asked (for example they asked about tomorrow or another day and it's about today), don't "
                   f"explain or apologise: reply with exactly {MISMATCH}.")
-        msgs = [{"role": "system", "content": system},
-                {"role": "user", "content": f'They said: "{said_by_user}"\nReply to reword: "{reply}"'}]
+        prompt = f'They said: "{said_by_user}"\nReply to reword: "{reply}"'
         try:
             with timing.span("reword"):
-                res = await asyncio.wait_for(self.llm.chat(msgs, tier="fast", max_tokens=200), timeout=4.0)
+                # The weather's facts come from the weather service, nothing personal: Groq words it when it can
+                # (free), Claude's fast model when it can't.
+                said, _who = await asyncio.wait_for(
+                    small_text(self.groq, self.llm, system, prompt, max_tokens=200, kind="reword"), timeout=4.0)
         except (asyncio.TimeoutError, LLMError, Exception) as e:  # noqa: BLE001 - never lose the reply
             log.info("rewording skipped: %s", e)
             return reply
-        out = (res.content or "").strip().strip('"').strip()
+        out = (said or "").strip().strip('"').strip()
         if out.strip(". ").upper() == MISMATCH:
             return None
         # Never let a reword drop a number (a time, a temperature) that was in the original.
