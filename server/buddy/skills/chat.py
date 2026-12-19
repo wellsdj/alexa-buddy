@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import random
 
-from .. import intents, spend, version
+from .. import intents, spend, templates, version
 from ..alarms import DAY_NAMES, ordinal, spoken_time
 from .base import Reply
 
@@ -73,12 +73,13 @@ class ChatSkill:
     async def intent_time(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
         now = self.now()
         n = it.name
-        return Reply(f"It's {spoken_time(now)}.", intent=n)
+        return Reply(templates.say("time", time=spoken_time(now)), intent=n)
 
     async def intent_date(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
         now = self.now()
         n = it.name
-        return Reply(f"It's {DAY_NAMES[now.weekday()]} the {ordinal(now.day)} of {now.strftime('%B')}.", intent=n)
+        day = f"{DAY_NAMES[now.weekday()]} the {ordinal(now.day)} of {now.strftime('%B')}"
+        return Reply(templates.say("date", date=day), intent=n)
 
     async def intent_help(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
         n = it.name

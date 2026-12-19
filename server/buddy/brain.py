@@ -84,6 +84,7 @@ THINK_OFFER = "That's a meaty one. It'll take a few more seconds, but want me to
 SEND_MESSAGES = 40
 COMPACT_AT = 60        # this many lines: fold the oldest COMPACT_CHUNK into the summary
 COMPACT_CHUNK = 20
+COMPACT_CHARS = 24000   # or this many characters of chat (a few very long answers): long chats cost more every turn
 CONVERSATION_IDLE_S = 30 * 60
 EARLIER_KEEP_S = 12 * 3600
 SUMMARY_PROMPT = """You keep notes for {name}, {user}'s voice assistant, about a conversation between them, so {name} can
@@ -128,6 +129,11 @@ class Conversation:
         if role == "assistant":
             self.last_reply = content  # also lines said by a job or an announcement, so "that" means the right thing
         self.save()
+
+    def too_long(self) -> bool:
+        """Time to fold the oldest lines into the summary: many lines, or a lot of text."""
+        return (len(self.history) > COMPACT_AT
+                or (len(self.history) > COMPACT_CHUNK // 2 and sum(len(m["content"]) for m in self.history) > COMPACT_CHARS))
 
     def recent_lines(self, n: int = 6) -> list[str]:
         """The last few lines, as "Wells: ..." / "Buddy: ...", for quick checks that need the context."""
@@ -563,7 +569,7 @@ class Brain(Skills):
         if reply.text and re.fullmatch(r"\s*\[[^\]]*\]\s*", reply.text):
             reply.text = ""  # a note to itself in brackets ("[No reply: ...]") is never said out loud
         conv.add("user", text, speaker=ctx.get("speaker", ""))
-        if len(conv.history) > COMPACT_AT and not conv.compacting:
+        if conv.too_long() and not conv.compacting:
             asyncio.get_running_loop().create_task(self.compact(conv))
         if reply.text:
             notes = [f'I searched the web for "{q}" and found: {r[:350]}' for q, r in ctx.get("searched", [])]
@@ -917,7 +923,7 @@ class Brain(Skills):
 
     async def compact(self, conv: Conversation) -> None:
         """Fold the oldest lines into the running summary once the conversation gets long."""
-        if conv.compacting or len(conv.history) <= COMPACT_AT:
+        if conv.compacting or not conv.too_long():
             return
         conv.compacting = True
         try:

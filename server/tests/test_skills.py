@@ -1,4 +1,5 @@
 """Stage 3: each ability is its own block (buddy/skills/), and one breaking doesn't take the others with it."""
+import re
 import asyncio
 
 from buddy import brain as brain_mod
@@ -30,7 +31,7 @@ def test_a_broken_skill_says_so_and_the_others_carry_on(settings, apis, claude):
     result, confirm, acts = run(brain._run_tool("music", {"action": "play"}, Conversation(), {}))
     assert result == "error: music isn't working just now (RuntimeError)" and not confirm and not acts
     assert run(brain.handle("play parklife", Conversation())).text == "Sorry, that part of me isn't working just now."
-    assert run(brain.handle("what time is it", Conversation())).text.startswith("It's ")
+    assert re.search(r"\d+(:\d\d)? (AM|PM)|midnight|noon", run(brain.handle("what time is it", Conversation())).text)
     result, _, _ = run(brain._run_tool("set_timer", {"seconds": 60}, Conversation(), {}))
     assert result.startswith("ok id=")
     assert run(brain._run_tool("nonsense", {}, Conversation(), {}))[0] == "error: unknown tool nonsense"
