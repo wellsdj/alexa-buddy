@@ -35,6 +35,20 @@ SEED = {
 }
 
 
+# What Buddy can do right now. It lives in the code (it changes with each version) and shows on the page.
+CAN = [
+    {"title": "Talk, set alarms and timers", "text": "Voice in and out, alarms, timers, reminders, weather, music, and a good memory."},
+    {"title": "Small talk for free", "text": "Chit-chat and weather wording go to Groq, in Buddy's voice. Real questions go to Claude."},
+    {"title": "Run jobs for you", "text": "Plan, say yes, then watch it work: files, folders, git and tests. One board for every kind of job."},
+    {"title": "Work on your real projects", "text": "Name a folder (with a yes). It reads BUDDY.MD for your rules, plans first, never overwrites, never pushes."},
+    {"title": "Review your code", "text": "Says how big it is first. Haiku for most, and asks if you want Sonnet 5.5 or the bigger Groq model for a big one."},
+    {"title": "Learn skills, and spot habits", "text": "Teach it by voice. Ask the same thing three times and it offers to save it."},
+    {"title": "Watch your inbox, read only", "text": "Tells you about Vinted, Claude and Matthew de Tere. Never opens, sends or deletes anything."},
+    {"title": "Check itself", "text": "\"Check yourself\" gives one line on keys, voice credits, internet, disk and the desk unit."},
+    {"title": "Morning and evening rundowns", "text": "Weather, alarms, homework, AI news and what changed, for no tokens."},
+]
+
+
 def _clip(text: str, n: int) -> str:
     return " ".join(str(text or "").split())[:n]
 
@@ -75,6 +89,7 @@ class ProgressBoard:
     def public(self) -> dict:
         d = self.load()
         d["version"] = version.UPDATE_NUMBER
+        d.setdefault("can", CAN)
         d.setdefault("updated", time.strftime("%-d %B"))
         return d
 

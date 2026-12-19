@@ -6,7 +6,7 @@ import pytest
 
 from buddy import intents
 from buddy.brain import Conversation
-from buddy.inbox import Inbox, spoken_new, tidy_subject
+from buddy.mailwatch import Inbox, spoken_new, tidy_subject
 from tests.test_claude import make_brain
 
 

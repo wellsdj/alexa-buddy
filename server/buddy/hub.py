@@ -43,7 +43,7 @@ from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
 from .ainews import AiNews
 from .groq import GroqLLM
-from .inbox import Inbox, spoken_new
+from .mailwatch import Inbox, spoken_new
 from .contacts import ContactBook
 from .listening import ContextJudge, finished, looks_like_answer, plainly_a_request
 from .messaging import Messenger

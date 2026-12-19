@@ -94,3 +94,13 @@ def test_the_page_and_its_data_are_served(settings, apis, claude):
         assert page.status_code == 200 and "/api/progress" in page.text and 'id="next-list"' in page.text
         d = c.get("/api/progress").json()
         assert d["version"] and "shipped" in d and "next" in d and "todo" in d
+
+
+def test_the_page_lists_what_buddy_can_do_and_uses_buddys_colours(tmp_path):
+    d = ProgressBoard(tmp_path).public()
+    assert any("projects" in c["title"].lower() for c in d["can"]) and any("inbox" in c["title"].lower() for c in d["can"])
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "web" / "progress.html").read_text()
+    assert "#2f8bff" in html and "#a78bfa" in html and "#06c167" in html           # the status colours
+    assert 'id="can-list"' in html and "goo-field" in html and "translate3d(var(--dx)" in html   # rising blobs, no way back down
+    assert "s-lime" not in html                                                      # the old circle is gone
