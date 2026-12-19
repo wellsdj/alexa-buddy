@@ -7,23 +7,29 @@ from .. import intents
 from ..jobboard import JobBoard, Refused
 from .base import Reply
 
-HOW = ("Run look-only commands in their test folder and report back. You write the steps; a small program runs them "
-       "(nothing costs while they run) and tells them when it's done. Allowed: ls, cat, head, tail, wc, du, df, grep, "
-       "find, file, stat, sort, uniq, date. No pipes or redirects, nothing that changes files. Put `parallel` on "
-       "steps that don't depend on each other. Also: status, plan, why (what step n did), edit (add/skip/remove a step, "
-       "change the goal), pause, resume, stop, go (yes to a plan_first plan).")
+HOW = ("Run commands in their test folder (~/BuddyTest) and report back. You write the steps; a small program runs "
+       "them (nothing costs while they run) and tells them when it's done. Look: ls, cat, head, tail, wc, du, df, grep, "
+       "find, file, stat, sort, uniq, date. Change things (always planned and agreed first): mkdir, touch, cp, mv, "
+       "write FILE TEXT (a new file), append FILE TEXT, trash PATH (to the Trash, never a real delete). No pipes or "
+       "redirects. Give a step a `verify` look-command (and `expect` text) so it only counts as done when it checks "
+       "out, and `sub` lines for its small to-dos. Put `parallel` on steps that don't depend on each other. Also: "
+       "status, plan, why (what step n did), details (step n's sub-steps), edit, pause, resume, stop, go.")
 
 
 class JobsSkill:
     TOOLS = [{"type": "function", "function": {
         "name": "job", "description": HOW,
         "parameters": {"type": "object", "properties": {
-            "action": {"type": "string", "enum": ["start", "status", "plan", "why", "edit", "pause", "resume", "stop", "go"]},
+            "action": {"type": "string", "enum": ["start", "status", "plan", "why", "details", "edit", "pause", "resume", "stop", "go"]},
             "goal": {"type": "string", "description": "start: what they want, in a few words"},
             "steps": {"type": "array", "description": "start: the steps, in order", "items": {"type": "object", "properties": {
                 "text": {"type": "string", "description": "what this step does, in plain words"},
                 "command": {"type": "string", "description": "the command to run, or empty for a note"},
-                "parallel": {"type": "boolean"}, "long": {"type": "boolean"}}, "required": ["text"]}},
+                "parallel": {"type": "boolean"}, "long": {"type": "boolean"},
+                "verify": {"type": "string", "description": "a look-only command that must succeed for the step to count"},
+                "expect": {"type": "string", "description": "text the check must print"},
+                "sub": {"type": "array", "items": {"type": "string"}, "description": "this step's small to-dos"}},
+                "required": ["text"]}},
             "plan_first": {"type": "boolean", "description": "start: only plan, run when they say yes"},
             "op": {"type": "string", "enum": ["add", "skip", "remove", "goal"], "description": "edit: what to change"},
             "n": {"type": "integer", "description": "the step number (from 1)"},
@@ -48,7 +54,8 @@ class JobsSkill:
             if action == "start":
                 job = b.create(str(a.get("goal") or "that job"), list(a.get("steps") or []), bool(a.get("plan_first")))
                 if job["status"] == "waiting_for_yes":
-                    said = f"Here's the plan. {b.plan_text(job)} Want me to go?"
+                    said = "Here's the plan. " + b.dry_run_text(job)
+                    conv.pending = {"intent": "job_go", "job": job["id"]}
                     return said, said, []
                 b.start(job["id"])
                 return "started", f"On it. {len(job['steps'])} step{'s' if len(job['steps']) != 1 else ''}.", []
@@ -61,6 +68,8 @@ class JobsSkill:
                 s = b.plan_text(job)
             elif action == "why":
                 s = b.why(job, int(a.get("n") or 0))
+            elif action == "details":
+                s = b.details(job, int(a.get("n") or 0))
             elif action == "edit":
                 b.edit(job["id"], str(a.get("op") or ""), int(a.get("n") or 0), str(a.get("text") or ""),
                        str(a.get("command") or ""), str(a.get("goal") or ""))
@@ -78,6 +87,22 @@ class JobsSkill:
             return f"refused: {e}", f"I can't do that: {e}.", []
         except KeyError:
             return "error: no such job", "", []
+
+    async def job_go_pending(self, text: str, conv, p: dict) -> Reply | None:
+        """They were asked "want me to go?" after a plan."""
+        from .base import NO, YES
+        b = self._board
+        job = b.jobs.get(p.get("job")) if b else None
+        if job is None or job["status"] != "waiting_for_yes":
+            return None
+        if YES.search(text):
+            b.go(job["id"])
+            return Reply("On it.", intent="job_status")
+        if NO.search(text):
+            b.stop(job["id"])
+            return Reply("Okay, I won't. Nothing was changed.", intent="job_status")
+        conv.pending = p                     # something else was said: keep waiting for the yes or no
+        return None
 
     # Quick answers from the record, no Claude: only when there's a job to talk about.
     async def intent_job_status(self, it: intents.Intent, conv, ctx: dict) -> Reply | None:

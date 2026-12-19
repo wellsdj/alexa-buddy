@@ -732,6 +732,8 @@ class Brain(Skills):
                 return Reply("Okay, I've stopped. Nothing final was done.", intent="online")
             self.online.answer(text)
             return Reply(random.choice(["Okay.", "Got it.", "Righto."]), intent="online")
+        if p.get("intent") == "job_go":
+            return await self.job_go_pending(text, conv, p)
         if p.get("intent") == "teach_skill":
             return await self.teach_pending(text, conv, p)
         if p.get("intent") == "send":
