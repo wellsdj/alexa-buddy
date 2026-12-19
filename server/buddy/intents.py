@@ -248,7 +248,8 @@ def plain(text: str) -> bool:
 
 def instant(name: str, text: str) -> bool:
     """May this quick rule answer without Claude? Stopping always does; "help" is better answered properly."""
-    return (name in ("off", "stop", "snooze") or (name == "music" and stops_music(text))
+    return (name in ("off", "stop", "snooze", "quiet_mode", "quiet_end", "not_for_you", "wake_why", "quiet_status")
+            or (name == "music" and stops_music(text))
             or (name != "help" and plain(text)))
 
 
@@ -298,6 +299,73 @@ def _asks_spend(t: str) -> bool:
     return bool(_SPEND.fullmatch(_FILLER.sub("", t.rstrip("?. ")).strip()))
 
 
+# ---------- Plan A (Buddy 2): quiet mode, "not you", "why did you answer that?" ----------
+_DUR = r"(?:for|during)\s+(?P<dur>(?:a|an|one|two|three|half an?|\d+|[a-z]+)\s+(?:minutes?|mins?|hours?|hrs?)|an? hour|half an hour|a (?:bit|while)|the (?:evening|night)|tonight|the rest of the (?:evening|night))"
+_QUIET_ON = re.compile(
+    r"(?:(?:shh+|shush|hush|sh)[ ,]+)?(?:"
+    r"(?:i'?m|we'?re|i am|we are)\s+(?:(?:with|talking (?:to|with)|chatting (?:to|with)|having a (?:chat|conversation|talk) with)"
+    r"\s+(?:my |me |the )?(?!you\b|u\b|yourself\b)[a-z'][a-z' ]{1,25}?|in a (?:conversation|meeting|call)(?: with [a-z' ]{2,25}?)?)"
+    r"|(?:go(?:ing)?|get|switch|turn|put yourself)?\s*(?:in|into|to|on)?\s*(?:the\s+)?(?:quiet|company|talking|we'?re talking|careful)\s+mode(?:\s+on)?"
+    r"|(?:turn|switch) on (?:the\s+)?(?:quiet|company|talking|careful)\s+mode"
+    r"|(?:be|keep|stay) (?:quiet|out of it)\s+(?:unless|until)\s+i\s+(?:say|call)\s+(?:hey\s+)?(?:buddy|you)(?:\s+(?:properly|clearly))?"
+    r"|(?:only|just) (?:wake up|listen|answer|respond) (?:if|when) i (?:say|call) (?:hey\s+)?(?:buddy|you)(?:\s+(?:properly|clearly))?"
+    r"|(?:shush|hush|be quiet|keep quiet|stay quiet|don'?t (?:butt|jump) in|stop (?:butting|jumping) in)\s+" + _DUR +
+    r"|don'?t (?:butt|jump) in|stop (?:butting|jumping) in(?: on us)?"
+    r")(?:[ ,]+(?:so )?(?:shh+|shush|hush|be quiet|keep quiet|stay quiet))?(?:[ ,]+" + _DUR.replace("?P<dur>", "?P<dur2>") + r")?(?:[ ,]+(?:please|now|thanks|thank you|ok))?")
+_QUIET_OFF = re.compile(
+    r"(?:(?:go |switch |turn )?(?:back )?(?:to )?(?:normal|listening) mode(?: on| please)?|back to normal|"
+    r"(?:end|stop|cancel|turn off|switch off|leave|exit|come out of|finish) (?:the )?(?:quiet|company|talking|careful) mode|"
+    r"(?:quiet|company|talking|careful) mode off|you can (?:listen|talk|join in|listen in) (?:again|now)|"
+    r"(?:we'?re|i'?m) (?:done|finished) (?:talking|chatting)(?: now)?)(?:[ ,]+(?:please|now|thanks|thank you))?")
+_WAKE_WHY = re.compile(
+    r"(?:why|how come) (?:did|do) you (?:just )?(?:answer|reply|respond|wake(?: up)?|butt in|jump in|start talking|turn on|"
+    r"chime in|come on|light up)(?: (?:that|to that|then|me|there|just now|now))*|"
+    r"what made you (?:answer|wake up|reply|respond|butt in|jump in)(?: (?:that|then|just now|there))*|"
+    r"why (?:are|were) you (?:listening|awake)(?: just now)?")
+_NOT_YOU = re.compile(
+    r"(?:(?:no|oh|sorry|nah|buddy)[ ,]+)*(?:"
+    r"(?:i|we)(?:'?m| am|'?re| are| was| were)? not (?:talking|speaking) to you|(?:i|we) (?:wasn'?t|weren'?t) (?:talking|speaking) to you|"
+    r"not (?:you|for you|to you)|(?:that|it|this)(?: was|'s| is|) (?:not|n'?t) (?:for|to) you|(?:that|it) wasn'?t (?:for|to) you|"
+    r"i didn'?t (?:call|ask|want|say) you|(?:no ?one|nobody) (?:called|asked|was talking to) you|"
+    r"i wasn'?t asking you)(?:[ ,]+buddy)?")
+_QUIET_STATUS = re.compile(
+    r"(?:are you|you) in (?:quiet|company|talking|careful) mode|(?:what|which) (?:listening )?mode are you in|"
+    r"are you being (?:careful|strict|quiet)|how are you listening(?: at the moment| now| right now)?")
+
+
+def quiet_mode(t: str) -> Intent | None:
+    t = re.sub(r"[,.!?]", " ", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    if _QUIET_OFF.fullmatch(t):
+        return Intent("quiet_end")
+    if _WAKE_WHY.fullmatch(t):
+        return Intent("wake_why")
+    if _NOT_YOU.fullmatch(t):
+        return Intent("not_for_you")
+    if _QUIET_STATUS.fullmatch(t):
+        return Intent("quiet_status")
+    m = _QUIET_ON.fullmatch(t)
+    if m:
+        dur = m.groupdict().get("dur") or m.groupdict().get("dur2") or ""
+        return Intent("quiet_mode", {"minutes": quiet_minutes(dur)})
+    return None
+
+
+def quiet_minutes(dur: str) -> int | None:
+    """"an hour" -> 60, "half an hour" -> 30, "the evening" -> None (until 11pm), "" -> 60."""
+    d = (dur or "").strip()
+    if not d:
+        return 60
+    if re.search(r"evening|night|tonight", d):
+        return None
+    if re.fullmatch(r"a (bit|while)", d):
+        return 30
+    if d.startswith("half"):
+        return 30
+    found = find_duration(words_to_digits(d.replace("an hour", "1 hour").replace("a hour", "1 hour")))
+    return max(5, min(12 * 60, found[0] // 60)) if found else 60
+
+
 def match(text: str, now: datetime, context: dict | None = None) -> Intent | None:
     context = context or {}
     t = _norm(text)
@@ -310,6 +378,9 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
                     r"(give me|just)? ?(a )?few more minutes)", t):
         d = find_duration(words_to_digits(t))
         return Intent("snooze", {"minutes": (d[0] // 60) if d else None})
+    quiet = quiet_mode(t)
+    if quiet:
+        return quiet
     if is_off(t):
         return Intent("off")
     if re.fullmatch(r"(stop|cancel|never ?mind|nevermind|nothing|forget it|no thanks?|nope|no)", t):

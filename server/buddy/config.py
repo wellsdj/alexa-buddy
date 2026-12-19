@@ -19,7 +19,7 @@ load_dotenv(ROOT / ".env")
 
 # Claude Haiku answers everything. (Groq was used once for room listening; it's gone now.)
 DEFAULTS: dict[str, Any] = {
-    "settings_version": 5,
+    "settings_version": 6,
     "assistant_name": "Buddy",
     "user_name": "",
     "twilio_account_sid": "",  # Buddy's own phone line (twilio_line.py); the Auth Token is kept with the keys
@@ -58,7 +58,9 @@ DEFAULTS: dict[str, Any] = {
     # Above this, Buddy is sure it heard "hey buddy": the wake noise and the light. Between wake_threshold and this,
     # it listens quietly and only answers if the words show it was for Buddy (no noise either way).
     "wake_sure_threshold": 0.8,
-    "follow_up": "always",  # off | questions | always: a conversation, you just answer back without "hey buddy"
+    "follow_up": "questions",  # off | questions | always: "questions" keeps listening after an answer only if it asked
+    "auto_company": True,  # lots of talk without "hey buddy" (family chatting, a video): Buddy gets careful for a while
+    "strict_evenings": True,  # after 18:00 the faintest "hey buddy" hits are ignored
     "end_of_speech_ms": 600,  # quiet this long = you've finished (was 800; lower is faster but may cut you off).
     # A plainly finished question or command doesn't wait this long (hub.FINISHED_AFTER_MS).
     "early_transcribe": True,  # start writing down your words at the first pause, before the end is decided
@@ -171,6 +173,12 @@ class Settings:
                     if int(target.get("max_listen_s", 15)) == 15:
                         target["max_listen_s"] = 120
                     target["settings_version"] = 5
+                if target is self._values and int(target.get("settings_version", 1)) < 6:
+                    # Version 6 (Buddy 2, Plan A): the mic reopens after an answer only when Buddy asked a question.
+                    # Listening after every answer made it answer the family's chat in the evenings.
+                    if target.get("follow_up") == "always":
+                        target["follow_up"] = "questions"
+                    target["settings_version"] = 6
 
     def __getitem__(self, key: str) -> Any:
         with self._lock:

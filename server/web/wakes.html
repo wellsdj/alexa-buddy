@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Buddy: what woke me</title>
+<style>
+:root{--bg:#120104;--red:#d01a30;--ink:#080002;--mid:#4d0912;--soft:#f4e9ea;--ok:#3ccf7a;
+  --sans:"Helvetica Neue","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:#fff;font-family:var(--sans);font-size:16px;line-height:1.45;padding:28px 18px 60px}
+.wrap{max-width:860px;margin:0 auto}
+.orb{position:fixed;width:52vmax;height:52vmax;border-radius:50%;right:-22vmax;top:-14vmax;z-index:-1;
+  background:radial-gradient(circle at 30% 28%,#ff5a6c 0%,#d01a30 34%,#8e1022 68%,#4a0710 100%);
+  box-shadow:inset -5vmax -6vmax 10vmax rgba(0,0,0,.5),0 4vmax 10vmax rgba(0,0,0,.55);opacity:.55}
+h1{font-size:40px;letter-spacing:-.02em;line-height:1.05}
+.sub{color:var(--soft);opacity:.8;margin:8px 0 22px;max-width:620px}
+.card{background:linear-gradient(150deg,rgba(255,255,255,.16),rgba(255,255,255,.05));border:1px solid rgba(255,255,255,.22);
+  border-radius:18px;padding:16px 18px;margin:12px 0;-webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px)}
+.mode{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.mode p{flex:1;min-width:240px}
+.stats{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+.stat{background:rgba(0,0,0,.35);border-radius:12px;padding:8px 12px;font-family:var(--mono);font-size:13px}
+button{font:inherit;font-size:14px;border:0;border-radius:999px;padding:8px 14px;cursor:pointer;color:#fff;background:var(--mid)}
+button.red{background:var(--red)}button.on{outline:2px solid #fff}
+.row{display:grid;grid-template-columns:92px 1fr auto;gap:12px;align-items:start}
+.when{font-family:var(--mono);font-size:12px;opacity:.75}
+.words{font-size:17px}
+.why{font-size:13px;opacity:.8;margin-top:4px}
+.tag{display:inline-block;font-size:11px;font-family:var(--mono);border-radius:6px;padding:1px 6px;margin-right:6px;background:rgba(0,0,0,.4)}
+.tag.ans{background:var(--red)}
+.btns{display:flex;flex-direction:column;gap:6px}
+.btns button{font-size:12px;padding:6px 10px;white-space:nowrap}
+.done{opacity:.55}
+.empty{opacity:.7;padding:20px 0}
+</style>
+</head>
+<body>
+<div class="orb"></div>
+<div class="wrap">
+  <h1>What woke me</h1>
+  <p class="sub">Every time I thought I heard "hey buddy", what I heard, what I did and why. Tap whether it was really for me:
+  your taps teach the rules and show how many false answers are left. This stays on your Mac.</p>
+
+  <div class="card mode">
+    <p id="mode">Loading…</p>
+    <button class="red" id="quiet">Quiet mode for an hour</button>
+    <button id="normal">Normal listening</button>
+  </div>
+  <div class="stats" id="stats"></div>
+  <div id="list"></div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
+function when(t){const d=new Date(t*1000);return d.toLocaleDateString("en-GB",{weekday:"short"})+" "+d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"})}
+async function load(){
+  const r = await fetch("/api/wakes?n=60"); const d = await r.json();
+  $("#mode").textContent = d.mode;
+  const rep = d.report || {};
+  $("#stats").innerHTML = [
+    `ignored lately: ${d.ignored_recently}`, `room talk: ${Math.round((d.talk||0)*100)}%`,
+    `labelled: ${rep.labelled||0}`, `false answers under today's rules: ${rep.false_answers||0}`,
+    `missed calls: ${rep.missed_calls||0}`].map(s => `<span class="stat">${esc(s)}</span>`).join("");
+  if(!d.items.length){$("#list").innerHTML='<p class="empty">Nothing yet. When I next hear something like "hey buddy", it shows up here.</p>';return}
+  $("#list").innerHTML = d.items.map(e => {
+    const lab = e.label === "for_buddy" ? "for me" : e.label === "not_for_buddy" ? "not for me" : "";
+    return `<div class="card row ${lab?"done":""}" data-id="${esc(e.id)}">
+      <div class="when">${when(e.t)}<br>${e.score ? "score "+Number(e.score).toFixed(2) : esc(e.kind||"")}</div>
+      <div><div class="words">${e.words ? "“"+esc(e.words)+"”" : "<i>no words</i>"}</div>
+        <div class="why"><span class="tag ${e.answered?"ans":""}">${e.answered?"answered":"stayed quiet"}</span>${esc(e.why||e.reason||"")}</div></div>
+      <div class="btns">${lab ? `<span class="tag">${lab}</span>` :
+        `<button data-v="1">Was for Buddy</button><button data-v="0">Wasn't</button>`}</div></div>`}).join("");
+}
+$("#list").addEventListener("click", async ev => {
+  const b = ev.target.closest("button[data-v]"); if(!b) return;
+  const id = b.closest("[data-id]").dataset.id;
+  await fetch(`/api/wakes/${encodeURIComponent(id)}/label`, {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({for_buddy: b.dataset.v === "1"})});
+  load();
+});
+$("#quiet").onclick = async () => {await fetch("/api/wakes/mode",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({quiet:true,minutes:60})});load()};
+$("#normal").onclick = async () => {await fetch("/api/wakes/mode",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({quiet:false})});load()};
+load(); setInterval(load, 15000);
+</script>
+</body>
+</html>

@@ -459,6 +459,8 @@ class Brain(Skills):
         self.inbox_fn = None  # async (who) -> str, set by the hub: a read-only look at the Gmail inbox
         self.health_fn = None  # async () -> str, set by the hub: "check yourself"
         self.launch_ready_fn = None  # () -> bool, set by the hub: is the Buddy 2 opening recording on this Mac?
+        self.guard = None   # wakeguard.Guard, set by the hub ("quiet mode", strikes)
+        self.wakes = None   # wakeguard.WakeLog, set by the hub ("why did you answer that?")
         self.moment_fn = None  # async (kind) -> str, set by the hub: the morning / evening rundown
         self._projects = None  # projects.Projects, made when first needed
         self._habits = None  # habits.Habits, made when first needed
@@ -607,7 +609,7 @@ class Brain(Skills):
             reply.follow_up = True
         elif mode == "off":
             reply.follow_up = False
-        if reply.intent in ("off", "thanks"):
+        if reply.intent in ("off", "thanks", "not_for_you", "quiet_mode"):
             reply.follow_up = False  # that's the end of it: don't keep listening
         done = ctx.get("music_act")
         if done and not (reply.text or "").rstrip().endswith("?"):

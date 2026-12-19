@@ -219,12 +219,15 @@ def test_a_quick_question_said_over_the_chime_still_counts():
     assert ep.update(talk) == "end"
 
 
-def test_a_conversation_keeps_going_and_old_settings_are_moved_on(tmp_path):
+def test_old_settings_are_moved_on_to_listening_only_after_a_question(tmp_path):
+    # Plan A (Buddy 2): listening after every answer made Buddy answer the family's chat; now only after a question.
     import json
     from buddy.config import Settings
     (tmp_path / "settings.json").write_text(json.dumps({"follow_up": "questions", "barge_in": True}))
     s = Settings(tmp_path)
-    assert s["follow_up"] == "always" and s["barge_in"] is False
+    assert s["follow_up"] == "questions" and s["barge_in"] is False
+    (tmp_path / "settings.json").write_text(json.dumps({"settings_version": 5, "follow_up": "always"}))
+    assert Settings(tmp_path)["follow_up"] == "questions"
 
 
 def _count_wake_sounds(s):

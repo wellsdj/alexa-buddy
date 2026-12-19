@@ -501,6 +501,36 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
     async def progress_data():
         return hub.brain.progress.public()
 
+    # ---------- Plan A: what woke Buddy, and why (labelled here: "for Buddy" / "wasn't") ----------
+    @app.get("/wakes")
+    async def wakes_page():
+        return FileResponse(WEB_DIR / "wakes.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/wakes")
+    async def wakes_list(n: int = 50, all: bool = False):
+        items = hub.wakes.recent(max(1, min(n, 400)) if all else 400)
+        if not all:  # the ones worth a look: it listened or answered (the plain ignores are counted, not listed)
+            items = [e for e in items if e.get("decision") != "ignore"][:max(1, min(n, 200))]
+        ignored = sum(1 for e in hub.wakes.recent(400) if e.get("decision") == "ignore")
+        from . import wakeguard
+        return {"items": items, "ignored_recently": ignored, "mode": hub.guard.status_text(),
+                "strict": hub.guard.mood().strict, "talk": round(hub.guard.talk_fraction(), 2),
+                "report": wakeguard.report(hub.wakes.labelled(), float(hub.settings["wake_sure_threshold"]))}
+
+    @app.post("/api/wakes/{wid}/label")
+    async def wakes_label(wid: str, body: dict):
+        if not hub.wakes.label(wid, bool(body.get("for_buddy"))):
+            raise HTTPException(404, "That one isn't in the log.")
+        return {"ok": True}
+
+    @app.post("/api/wakes/mode")
+    async def wakes_mode(body: dict):
+        if body.get("quiet"):
+            hub.guard.quiet_mode(float(body.get("minutes") or 60), "you turned on quiet mode on the website")
+        else:
+            hub.guard.end_quiet()
+        return {"mode": hub.guard.status_text(), "strict": hub.guard.mood().strict}
+
     @app.get("/")
     async def index():
         return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})

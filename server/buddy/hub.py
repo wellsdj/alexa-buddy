@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from fastapi import WebSocket
 
-from . import board_limits, health, intents, launch, moments, spend, timing, version
+from . import board_limits, health, intents, launch, moments, spend, timing, version, wakeguard
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
@@ -174,6 +174,7 @@ class Session(Mouth):
         self.silent: str | None = None  # listening without telling anyone: "wake" | "context" | "room"
         self.quietly = False
         self.mentioned = False  # the wake word fired somewhere inside the sentence being captured
+        self.wake_id = ""  # the wake log entry (wake_log.jsonl) for the listen in progress
         self.captured = 0  # samples heard since this capture started (not counting the pre-roll)
         self.quiet_until = 0.0  # don't take Buddy's own voice for someone talking
         self.ptt = False
@@ -381,6 +382,8 @@ class Session(Mouth):
             await self.hub.broadcast_ui({"type": "event", "kind": "level", "session": self.id,
                                          "db": round(self.level_db, 1), "wake": round(score, 3)})
 
+        if self.state == "idle" and self.call is None and self.hands_free and not self.hub.music.active:
+            self.hub.guard.feed(len(pcm) / SR, bool(probs) and max(probs) > 0.5)  # people chatting? a video?
         if self.call is not None:
             # On a phone call Buddy doesn't listen in. A clear "hey buddy" hangs up.
             if wake is not None and wake.confident and wake.score >= float(
@@ -422,47 +425,54 @@ class Session(Mouth):
             wake = None  # its own voice, not a clear "hey buddy": don't cut itself off
         if wake is not None:
             quiet = self._quiet_before()
-            # While Buddy talks its own voice fills the room, so a clear "hey buddy" interrupts anyway.
-            sure = wake.score >= float(self.hub.settings.get("wake_sure_threshold", 0.8))
+            hub = self.hub
+            sure_at = float(hub.settings.get("wake_sure_threshold", 0.8))
+            sure = wake.score >= sure_at
             log.info("hey buddy heard: score %.2f, %s, room %s", wake.score, "sure" if sure else "not sure",
                      "quiet" if quiet else "not quiet")
-            if (wake.confident and not sure and self.state == "idle" and not self.ringing
-                    and self._verify_allowed(now)):
-                # Probably "hey buddy", but not sure: no noise, no light. Listen quietly; the words decide.
-                self.verify_times.append(now)
-                await self.start_listening(preroll_s=2.2 if quiet else 3.0, silent="wake" if quiet else "context",
-                                           earcon=False)
-                self.mentioned = not quiet
-                return
+            if self.state == "idle" and not self.ringing:
+                # Plan A (Buddy 2): the rules live in wakeguard.py, and every decision is written down with its reason.
+                mood = hub.guard.mood()
+                action, reason = wakeguard.decide_wake(wake.score, quiet, mood, sure_at=sure_at,
+                                                       music=hub.music.active)
+                if action != "wake" and action != "ignore" and not self._verify_allowed(now):
+                    action, reason = "ignore", "too many checks in a short time"
+                wid = hub.wakes.add(score=round(wake.score, 3), quiet=quiet, strict=mood.strict,
+                                    manual=mood.manual, mood=mood.why, evening=mood.evening,
+                                    kind=action.replace("listen_", ""), decision=action, reason=reason)
+                if action == "ignore":
+                    return
+                self.wake_id = wid
+                if action != "wake":
+                    # Not sure (or a clear one in a noisy room): no noise, no light. Listen quietly; the words decide.
+                    self.verify_times.append(now)
+                    kind = action.replace("listen_", "")
+                    await self.start_listening(preroll_s=2.2 if quiet else 3.0, silent=kind, earcon=False)
+                    self.mentioned = kind == "context"
+                    if kind == "context":
+                        # A clear "hey buddy" in a room that isn't quiet (the TV, people talking: most evenings).
+                        # Dec 2026: it answered but never made its noise then, so it seemed to be in a quiet mood.
+                        hub._soon(self.wake_sound_once())
+                    return
             # Over music the room is never quiet: a clear "hey buddy" there gets the light and the dip at once.
-            if wake.confident and (quiet or self.state == "speaking" or (sure and self.hub.music.active)) and (
-                    self.state in ("idle", "speaking") or self.ringing):
+            if (wake.confident and (quiet or self.state == "speaking" or (sure and hub.music.active) or
+                                    (self.state == "idle" and not self.ringing))
+                    and (self.state in ("idle", "speaking") or self.ringing)):
                 was_off = self.state == "idle" and not self.ringing
-                await self.hub.broadcast_ui({"type": "event", "kind": "wake", "session": self.id,
-                                             "score": round(wake.score, 3), "confident": True})
+                await hub.broadcast_ui({"type": "event", "kind": "wake", "session": self.id,
+                                        "score": round(wake.score, 3), "confident": True})
                 if self.state == "speaking":
                     log.info("cut off: heard \"hey buddy\" while talking (score %.2f)", wake.score)
                     await self.stop_speaking()
                 if self.ringing:
                     await self.send_json({"type": "alarm_stop"})
-                self.hub.set_awake(True)
+                hub.set_awake(True)
+                hub.guard.woke()
                 if was_off:
-                    self.hub._soon(self.wake_sound())  # only when Buddy was off (not when cutting in)
+                    hub._soon(self.wake_sound())  # only when Buddy was off (not when cutting in)
                 await self.start_listening(preroll_s=0.8, earcon=True)
                 self.woken = was_off  # cutting in isn't waking it: no "didn't hear you" sound
                 self.cut_in = not was_off and not self.ringing
-                return
-            if self.state == "idle" and self._verify_allowed(now):
-                self.verify_times.append(now)
-                if quiet:  # a soft or unclear "hey buddy" out of nowhere: check what was said
-                    await self.start_listening(preroll_s=2.2, silent="wake", earcon=False)
-                else:  # said mid-sentence: hear the whole sentence, then judge it in context
-                    if wake.confident and sure:
-                        # A clear "hey buddy" in a room that isn't quiet (the TV, people talking: most evenings).
-                        # Dec 2026: it answered but never made its noise then, so it seemed to be in a quiet mood.
-                        self.hub._soon(self.wake_sound_once())
-                    await self.start_listening(preroll_s=3.0, silent="context", earcon=False)
-                    self.mentioned = True
                 return
         if (self.role == "device" and self.state == "idle" and not self.ringing and now >= self.quiet_until
                 and not self.hub.music.active  # the singer isn't talking to Buddy: only "hey buddy" over music
@@ -655,6 +665,9 @@ class Session(Mouth):
         early = self._take_early()
         self.capture = []
         if reason == "timeout" or len(audio) < SR * 0.3:
+            if self.wake_id:
+                self.hub.wakes.update(self.wake_id, words="", answered=False, why="nobody said anything after it")
+                self.wake_id = ""
             if self.early:
                 self.early["task"].cancel()
                 self.early = None
@@ -757,6 +770,8 @@ class Hub:
         self.judge = ContextJudge(settings, self.llm)  # is room talk meant for Buddy? (rules, then a quick check)
         self.stt = stt or LocalSTT(settings)
         self.voiceid = VoiceID(settings.data_dir)  # knows who is speaking
+        self.guard = wakeguard.Guard(settings)  # Plan A: the room's mood (quiet mode, company, a video, strikes)
+        self.wakes = wakeguard.WakeLog(settings.data_dir)  # every wake decision and why (this Mac only)
         self.asked_who: dict | None = None  # asked a new voice "who's this?": their held answer and voice
         self.confirm_who: dict | None = None  # a new name heard: "did I get that right?" before saving it
         self.last_who: dict = {}  # the last sentence's voice: who Buddy took it for, its voiceprint, when
@@ -790,6 +805,7 @@ class Hub:
         self.brain.inbox_fn = self.inbox.recent
         self.brain.health_fn, self.brain.moment_fn = self.health_check, self.moment
         self.brain.launch_ready_fn = self.launch.ready
+        self.brain.guard, self.brain.wakes = self.guard, self.wakes  # "quiet mode", "why did you answer that?"
         self.brain.contacts = self.contacts
         self.line = TwilioLine(settings)
         self.brain.messenger = Messenger(settings, line=self.line)
@@ -1353,6 +1369,9 @@ class Hub:
         s.speaker = await who_task
         s.turn_audio = audio
         await self._learn_voice(s.speaker)
+        wid, s.wake_id = s.wake_id, ""
+        known = bool(s.speaker.get("name")) if s.speaker else None  # None: voice ID is off or knows nobody yet
+        mood = self.guard.mood()
         asked = getattr(s, "asked_text", "")
         if asked and time.time() - getattr(s, "asked_at", 0) < 30 and text.strip():
             cleaned = intents.strip_echo(text, asked)  # the tail of Buddy's own question, heard back
@@ -1390,6 +1409,23 @@ class Hub:
         if silent and self.music.active and not intents.wake_heard(text):
             await s.set_state("idle")  # over music, only words with "hey buddy" in them count: the rest is lyrics
             return
+        if silent == "unsure":
+            # Plan A: an unsure "hey buddy" (a noisy room, or Buddy being careful). Only words that START with
+            # "hey buddy" count; anything else, a video's sentence about trains included, is ignored.
+            verdict, why = wakeguard.decide_words("unsure", text, known_voice=known, mood=mood)
+            if verdict != "answer" and self._always_heard(text):
+                verdict, why = "answer", "it was \"stop\" or \"off\", which always works"
+            self.wakes.update(wid, words=text, answered=verdict == "answer", why=why, known_voice=known)
+            if verdict != "answer":
+                self.record("wake_rejected", session=s.id, heard=text, how=why)
+                await self.note(s, f'Heard "{text}", but {why}, so it wasn\'t for me.')
+                await s.set_state("idle")
+                return
+            self.record("wake_verified", session=s.id, heard=text)
+            await s.wake_sound_once()
+            self.guard.answering("unsure")
+            await self._accept(s, text, stt_ms)
+            return
         if silent == "wake":
             # A soft "hey buddy" out of nowhere. If the words are clearly something else, ignore it;
             # if they're unclear, wake up anyway to be sure.
@@ -1403,10 +1439,24 @@ class Hub:
                     text, True, self.conv.last_reply,
                     time.time() - self.last_spoke_at if self.last_spoke_at else 1e9)
                 if not for_buddy:
+                    self.wakes.update(wid, words=text, answered=False, known_voice=known,
+                                      why="the words didn't sound like they were for me")
                     self.record("wake_rejected", session=s.id, heard=text, how=self.judge.last_how)
                     await self.note(s, f'Heard "{text}", but it didn\'t sound like it was for me.')
                     await s.set_state("idle")
                     return
+            verdict, why = wakeguard.decide_words("wake", text, known_voice=known, mood=mood)
+            if verdict == "ignore" and not self._always_heard(text):
+                self.wakes.update(wid, words=text, answered=False, why=why, known_voice=known)
+                self.record("wake_rejected", session=s.id, heard=text, how=why)
+                await self.note(s, f'Heard "{text}", but {why}.')
+                await s.set_state("idle")
+                return
+            e = self.wakes.get(wid) or {}
+            self.wakes.update(wid, words=text, answered=True, known_voice=known,
+                              why=("the words started with \"hey buddy\"" if starts_buddy else
+                                   "the words sounded like they were for me") + (f" ({e['reason']})" if e.get("reason") else ""))
+            self.guard.answering("wake-check")
             self.record("wake_verified", session=s.id, heard=text)
             if starts_buddy:
                 # Dec 2026: an unsure "hey buddy" (most evenings: a tired voice, the TV) was listened to in
@@ -1418,17 +1468,39 @@ class Hub:
             if not text.strip():
                 await s.set_state("idle")
                 return
+            if silent == "context":
+                # A clear "hey buddy" in a room that wasn't quiet. Where it came in the words says a lot: at the start
+                # (or the end) it's a call; in the middle of a long sentence it's a video or people talking about Buddy.
+                verdict, why = wakeguard.decide_words("context", text, known_voice=known, mood=mood)
+                if verdict != "judge":
+                    if verdict == "ignore" and self._always_heard(text):
+                        verdict, why = "answer", "it was \"stop\" or \"off\", which always works"
+                    self.wakes.update(wid, words=text, answered=verdict == "answer", why=why, known_voice=known)
+                    self.record("heard", session=s.id, heard=text, for_buddy=verdict == "answer", how=why,
+                                stt_ms=stt_ms)
+                    if verdict == "ignore":
+                        await self.note(s, f'Heard "{text}", but {why}, so it wasn\'t for me.')
+                        await s.set_state("idle")
+                        return
+                    await s.wake_sound_once()
+                    self.guard.answering("context")
+                    await self._accept(s, text, stt_ms)
+                    return
             self.judge.hear(text)
             since = time.time() - self.last_spoke_at if self.last_spoke_at else 1e9
             for_buddy = await self.judge.is_for_buddy(text, mentioned, self.conv.last_reply, since)
             self.record("heard", session=s.id, heard=text, for_buddy=for_buddy, how=self.judge.last_how,
                         stt_ms=stt_ms)
+            self.wakes.update(wid, words=text, answered=for_buddy, known_voice=known,
+                              why="the words sounded like they were for me" if for_buddy else
+                              "the words didn't sound like they were for me")
             if not for_buddy:
                 await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
                 await s.set_state("idle")
                 return
             if silent == "context" and mentioned:
                 await s.wake_sound_once()  # "hey buddy" in a room that wasn't quiet: still gets its noise
+            self.guard.answering("context")
             await self._accept(s, text, stt_ms)
             return
         if not text.strip() and speech_s >= 0.3:
@@ -1459,9 +1531,54 @@ class Hub:
             await s.set_state("idle")
             return
         if not intents.strip_wake(text):  # just "hey buddy" and a pause: wait for the question
+            s.wake_id = wid  # the question that follows is still this wake's
             await s.start_listening(earcon=False, no_speech_s=6.0)
             return
+        if wid and mood.manual and known is False and not self._always_heard(text):
+            # "We're talking" mode: only voices Buddy knows can wake it (stop and off always work).
+            why = f"a voice I don't know, and {mood.why}"
+            self.wakes.update(wid, words=text, answered=False, why=why, known_voice=known)
+            await self.note(s, f'Heard "{text}", but {why}.')
+            await s.set_state("idle")
+            return
+        if self.guard.stopped_soon() and self._always_heard(text):
+            # Stopped within a few seconds of an answer it chose to give: it shouldn't have answered. Be careful.
+            self.guard.strike("stopped soon after answering")
+            last = self.wakes.last_answered()
+            if last and not last.get("label"):
+                self.wakes.update(last["id"], label="not_for_buddy", auto=True)
+            self.record("strike", why="stopped within a few seconds of answering")
+        if wid or follow_up:
+            e = self.wakes.get(wid) if wid else None
+            why = (e or {}).get("reason") if e else (
+                "I'd just asked you something, so I was listening for your answer" if follow_up == "question" else
+                "I'd just answered you and was still listening for a reply")
+            if wid:
+                self.wakes.update(wid, words=text, answered=True, why=why, known_voice=known)
+            else:
+                self.wakes.add(kind="follow-up", decision="follow-up", words=text, answered=True, why=why,
+                               known_voice=known, strict=mood.strict, mood=mood.why)
+        self.guard.answering("follow-up" if follow_up else "wake")
         await self.respond(s, text, stt_ms=stt_ms, judge=self._start_judge(text, follow_up))
+
+    def _always_heard(self, text: str) -> bool:
+        """"Stop", "off", "snooze": these always work, whatever mood Buddy is in."""
+        rest = intents.strip_wake(text or "").strip()
+        if not rest:
+            return False
+        if intents.wants_off(rest):
+            return True
+        it = intents.match(rest, self.brain.now())
+        return bool(it and it.name in ("off", "stop", "snooze"))
+
+    def _listen_after(self, reply: Reply) -> bool:
+        """Keep the mic open after this answer? Plan A: when Buddy is being careful (company, a video, "we're
+        talking" mode, a strike) only after it actually asked something."""
+        if not reply.follow_up:
+            return False
+        if self.guard.mood().strict and not (reply.text or "").rstrip().endswith("?") and not self.conv.cooking:
+            return False
+        return True
 
     JUDGE_MIN_WORDS = 7  # after "hey buddy": shorter than this is plainly for Buddy ("what's the weather")
 
@@ -2073,7 +2190,7 @@ class Hub:
         if reply.intent == "introduce_v2":
             self._soon(self.play_launch(s))  # plays as soon as this turn is over (floor.py)
         if reply.text:
-            await s.speak(reply.text, then_listen=reply.follow_up)
+            await s.speak(reply.text, then_listen=self._listen_after(reply))
         else:
             if reply.intent in ("off", "stop"):
                 await self.note(s, f'Went quiet: I took "{text}" as {"off" if reply.intent == "off" else "stop"}.')
@@ -2214,7 +2331,7 @@ class Hub:
         if ctx.get("check_later") and reply.text:
             check = asyncio.create_task(self.brain.check_after(text, self.conv, ctx, reply.text))
         # Keep listening afterwards only if it asked something and nothing needs correcting.
-        follow = reply.follow_up
+        follow = self._listen_after(reply)
         speech.then_listen = follow and check is None
         speech.end()
         said = speech.text or reply.text
