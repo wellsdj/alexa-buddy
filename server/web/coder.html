@@ -60,7 +60,7 @@ section{padding:16px 20px;overflow:auto}
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
 let sel = null, seen = 0, events = [];
-const money = usd => { const p = usd * 0.79; return p < 0.01 ? "<1p" : p < 1 ? Math.round(p*100) + "p" : "£" + p.toFixed(2) };
+const money = usd => { const p = usd * 0.79; return p <= 0 ? "0p" : p < 0.01 ? "<1p" : p < 1 ? Math.round(p*100) + "p" : "£" + p.toFixed(2) };
 async function api(path, opts){ const r = await fetch(path, opts); const d = await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.detail || r.statusText); return d }
 async function loadList(){
   const d = await api("/api/code");
