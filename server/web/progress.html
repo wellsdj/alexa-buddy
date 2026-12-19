@@ -6,7 +6,7 @@
 <title>Buddy: shipped and planned</title>
 <style>
 :root{
-  --blue:#070d3a; --lime:#ff4f84; --ink:#04061f; --white:#fff; --mid:#1f2fd6;
+  --blue:#120104; --lime:#d01a30; --ink:#080002; --white:#fff; --mid:#4d0912;
   --red:#ff5a36;
   --sans:"Helvetica Neue","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
   --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
@@ -21,7 +21,7 @@ body{background:var(--blue);color:var(--white);font-family:var(--sans);font-size
 .s-lime{width:62vmax;height:62vmax;border-radius:50%;background:var(--lime);right:-24vmax;top:-10vmax}
 .s-ink{width:46vmax;height:46vmax;border-radius:50%;background:var(--mid);left:-18vmax;top:70vh}
 .s-ring{width:34vmax;height:34vmax;border-radius:50%;border:5vmax solid #fff;left:52vw;top:150vh;opacity:.95}
-.s-bar{width:70vmax;height:9vmax;background:#ff7a3d;left:-10vmax;top:230vh;transform:rotate(-14deg)}
+.s-bar{width:70vmax;height:9vmax;background:#a8321c;left:-10vmax;top:230vh;transform:rotate(-14deg)}
 .s-lime2{width:30vmax;height:30vmax;border-radius:50%;background:var(--lime);right:-8vmax;top:300vh}
 
 /* liquid glass */
@@ -29,7 +29,7 @@ body{background:var(--blue);color:var(--white);font-family:var(--sans);font-size
   background:linear-gradient(150deg,rgba(255,255,255,.26),rgba(255,255,255,.07) 55%,rgba(255,255,255,.14));
   -webkit-backdrop-filter:blur(30px) saturate(190%);backdrop-filter:blur(30px) saturate(190%);
   border:1px solid rgba(255,255,255,.42);
-  box-shadow:inset 0 1.5px 0 rgba(255,255,255,.7),inset 0 -1px 0 rgba(255,255,255,.12),0 30px 60px -28px rgba(3,6,60,.7);
+  box-shadow:inset 0 1.5px 0 rgba(255,255,255,.7),inset 0 -1px 0 rgba(255,255,255,.12),0 30px 60px -28px rgba(40,4,12,.7);
   overflow:hidden;isolation:isolate}
 .glass::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
   background:radial-gradient(380px 220px at var(--mx,15%) var(--my,0%),rgba(255,255,255,.3),transparent 62%);opacity:.7;transition:opacity .3s}
@@ -60,12 +60,12 @@ p{max-width:62ch}
 /* shipped rows */
 .row{display:grid;grid-template-columns:minmax(120px,190px) 1fr minmax(260px,420px);gap:clamp(18px,3vw,42px);align-items:start;padding:clamp(22px,3vw,34px);margin-bottom:16px}
 .row.slim{grid-template-columns:minmax(120px,190px) 1fr}
-.row .no{font-size:clamp(54px,7vw,96px);font-weight:800;letter-spacing:-.06em;line-height:.85;color:var(--lime);text-shadow:0 2px 0 rgba(7,9,31,.85),0 6px 22px rgba(7,9,31,.55)}
+.row .no{font-size:clamp(54px,7vw,96px);font-weight:800;letter-spacing:-.06em;line-height:.85;color:var(--lime);text-shadow:0 2px 0 rgba(8,0,2,.85),0 6px 22px rgba(8,0,2,.55)}
 .row .no small{display:block;font-family:var(--mono);font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#fff;margin-top:12px;font-weight:600}
 .row p{margin-top:12px;font-size:16.5px;opacity:.92}
 .row .asked{margin-top:14px;font-size:14px;opacity:.75}
 .row .asked::before{content:"You asked: ";font-family:var(--mono);font-size:11.5px;letter-spacing:.1em;text-transform:uppercase;opacity:.9}
-.demo{background:rgba(7,9,31,.55);border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:16px}
+.demo{background:rgba(8,0,2,.55);border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:16px}
 @media(max-width:900px){.row,.row.slim{grid-template-columns:1fr}.row .no{font-size:64px}.row .no small{display:inline;margin-left:12px}}
 
 /* chat */
@@ -107,7 +107,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 .item .meta{font-family:var(--mono);font-size:12px;letter-spacing:.06em;line-height:1.6;opacity:.9}
 .item .meta b{display:block;color:var(--lime);font-weight:600;text-transform:uppercase;letter-spacing:.12em;font-size:11px}
 .item .meta span{display:block;margin-bottom:8px}
-.item.first{background:linear-gradient(150deg,rgba(255,79,132,.97),rgba(255,79,132,.8));color:var(--ink);border-color:rgba(255,255,255,.7)}
+.item.first{background:linear-gradient(150deg,rgba(208,26,48,.97),rgba(208,26,48,.8));color:var(--ink);border-color:rgba(255,255,255,.7)}
 .item.first .no,.item.first .meta b{color:var(--ink)}
 .item.first::before{opacity:.5}
 .tagnext{display:inline-block;background:var(--ink);color:var(--lime);font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;padding:4px 9px;border-radius:3px;margin-bottom:10px}
@@ -123,9 +123,9 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 /* to-dos */
 .todo{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px}
 .todo .glass{padding:26px}
-.todo .no{font-size:64px;font-weight:800;letter-spacing:-.06em;line-height:.9;color:var(--lime);text-shadow:0 2px 0 rgba(7,9,31,.85),0 6px 22px rgba(7,9,31,.55);margin-bottom:12px}
+.todo .no{font-size:64px;font-weight:800;letter-spacing:-.06em;line-height:.9;color:var(--lime);text-shadow:0 2px 0 rgba(8,0,2,.85),0 6px 22px rgba(8,0,2,.55);margin-bottom:12px}
 .todo p{margin-top:10px;font-size:15.5px;opacity:.92}
-.todo code{font-family:var(--mono);font-size:13px;background:rgba(7,9,31,.55);padding:2px 7px;border-radius:5px}
+.todo code{font-family:var(--mono);font-size:13px;background:rgba(8,0,2,.55);padding:2px 7px;border-radius:5px}
 
 .end{padding-bottom:140px}
 .end h2{max-width:11ch}
@@ -248,7 +248,7 @@ function row(r){const a=el('article','glass row slim rv'),n=el('div','no',r.no||
 function item(r,first){const a=el('div','glass item rv'+(first?' first':'')),n=el('div','no',r.no||'+');a.appendChild(n);
   const d=el('div');if(first)d.appendChild(el('span','tagnext','Next up'));d.appendChild(el('h3',null,r.title||''));if(r.text)d.appendChild(el('p',null,r.text));a.appendChild(d);
   const m=el('div','meta');[['Effect',r.effect],['Needs',r.needs],['Cost',r.cost]].forEach(([k,v])=>{if(v){const s=el('span');s.appendChild(el('b',null,k));s.appendChild(document.createTextNode(v));m.appendChild(s)}});a.appendChild(m);return a}
-function can(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.05)+'s');a.style.setProperty('--c',['#ff4f84','#3d52ff','#ff7a3d','#ff4f84','#3d52ff'][i%5]);a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
+function can(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.05)+'s');a.style.setProperty('--c',['#d01a30','#8a1020','#a8321c','#d01a30','#8a1020'][i%5]);a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
 function todo(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.08)+'s');a.appendChild(el('div','no',String(i+1)));a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
 fetch('/api/progress',{cache:'no-store'}).then(r=>r.json()).then(d=>{
   $('#ver').textContent=d.version;$('#when').textContent=d.updated||'';$('#headline').textContent=d.headline||'';

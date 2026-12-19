@@ -101,6 +101,6 @@ def test_the_page_lists_what_buddy_can_do_in_midnight_blue_and_pink_with_solid_s
     assert any("projects" in c["title"].lower() for c in d["can"]) and any("inbox" in c["title"].lower() for c in d["can"])
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "web" / "progress.html").read_text()
-    assert "#ff4f84" in html and "#070d3a" in html                      # bright pink on midnight blue
+    assert "#d01a30" in html and "#120104" in html                      # red on dark maroon
     assert 'id="can-list"' in html and "s-lime" in html and "s-ring" in html   # the solid shapes are back
     assert "goo-field" not in html and "blob" not in html                # and no floating blobs
