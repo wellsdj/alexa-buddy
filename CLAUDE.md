@@ -24,9 +24,9 @@ or "the check-up", read it first, tick off (`- [x]`) what you finish, and never 
 ## House rules
 - When a bug is fixed, add a test for it (server: `server/tests/`; board: `server/tests/test_firmware_rules.py`).
 - Run the tests: `cd server && python3 -m pytest -q` (all must pass).
-- Every change to Buddy bumps the version number in `server/buddy/version.py` (0.0, 0.1, 0.2 ... 0.9, 1.0). Buddy says it
-  when asked "what version number are you on?" ("update number" works too) and `/api/status` shows it. End every reply
-  about changes by telling the user the number, so they can check it with Buddy. (It is separate from the board's `FW_VERSION`.)
+- The version number in `server/buddy/version.py` STAYS at 2.0 (Buddy 2) until the user says otherwise (their instruction,
+  Dec 2026: "no more v2.1, just keep at v2 until I say"). Don't bump it. Buddy says it when asked "what version number are you
+  on?" and `/api/status` shows it. (It is separate from the board's `FW_VERSION`.)
 - Changing how Buddy hears, routes or answers? Also replay the user's real lines (`server/buddy/replay.py`) against
   the approved run, and explain every difference: `cd ~/Buddy/server && .venv/bin/python -m buddy.replay`, then
   `--save` once they're all meant. The lines are private: never copy them into the repo.
