@@ -6,9 +6,8 @@
 <title>Buddy: shipped and planned</title>
 <style>
 :root{
-  --blue:#000; --lime:#2f8bff; --ink:#000; --white:#fff;
-  --purple:#a78bfa; --green:#06c167; --amber:#ffb020; --red:#ff5a4e;
-  --fade:linear-gradient(90deg,#c4243c 0%,#7a2a8c 50%,#2f6bff 100%);
+  --blue:#0a1250; --lime:#ff3d6e; --ink:#050824; --white:#fff;
+  --red:#ff5a36;
   --sans:"Helvetica Neue","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
   --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
 }
@@ -17,7 +16,7 @@ html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
 body{background:var(--blue);color:var(--white);font-family:var(--sans);font-size:17px;line-height:1.5;overflow-x:hidden;-webkit-font-smoothing:antialiased}
 
 /* floating blobs, like a lava lamp: they only ever drift up, and fade out near the top */
-.field{position:fixed;inset:0;z-index:-1;overflow:hidden;background:#000}
+.field{position:fixed;inset:0;z-index:-1;overflow:hidden;background:var(--blue)}
 .lamp{position:absolute;inset:0;-webkit-mask-image:linear-gradient(to top,#000 0%,#000 55%,transparent 96%);mask-image:linear-gradient(to top,#000 0%,#000 55%,transparent 96%)}
 .goo{position:absolute;inset:0;filter:url(#goo)}
 .blob{position:absolute;left:var(--x);bottom:calc(var(--s) * -1.3);width:var(--s);height:var(--s);will-change:transform;
@@ -49,7 +48,7 @@ section{padding:clamp(64px,9vw,120px) 0}
 .label{font-family:var(--mono);font-size:12.5px;letter-spacing:.14em;text-transform:uppercase;font-weight:600}
 h1,h2,h3{font-weight:800;letter-spacing:-.045em;line-height:.95}
 h1{font-size:clamp(72px,17vw,240px)}
-h1 b{background:var(--fade);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent}
+h1 b{color:var(--lime)}
 h2{font-size:clamp(42px,8vw,104px);margin:14px 0 clamp(26px,4vw,48px)}
 h3{font-size:clamp(23px,2.6vw,32px);letter-spacing:-.03em;line-height:1.05}
 p{max-width:62ch}
@@ -81,7 +80,7 @@ p{max-width:62ch}
 .chat{display:grid;gap:9px}
 .bub{max-width:90%;padding:9px 14px;border-radius:14px;font-size:14.5px;opacity:0;transform:translateY(8px);transition:.5s cubic-bezier(.2,.8,.2,1)}
 .bub.you{justify-self:end;background:rgba(255,255,255,.18)}
-.bub.bud{background:var(--lime);color:#fff;font-weight:600}
+.bub.bud{background:var(--lime);color:var(--ink);font-weight:600}
 .bub.bad{background:rgba(255,90,54,.85);text-decoration:line-through}
 .bub.show,.stamp.show{opacity:1;transform:none}
 .stamp{justify-self:start;font-family:var(--mono);font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;padding:5px 10px;border:1.5px solid #ff7a5c;color:#ff9a82;border-radius:4px;opacity:0;transform:scale(1.25);transition:.4s cubic-bezier(.3,1.6,.4,1)}
@@ -116,8 +115,8 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 .item .meta{font-family:var(--mono);font-size:12px;letter-spacing:.06em;line-height:1.6;opacity:.9}
 .item .meta b{display:block;color:var(--lime);font-weight:600;text-transform:uppercase;letter-spacing:.12em;font-size:11px}
 .item .meta span{display:block;margin-bottom:8px}
-.item.first{background:linear-gradient(150deg,rgba(47,139,255,.92),rgba(122,42,140,.8));color:#fff;border-color:rgba(255,255,255,.5)}
-.item.first .no,.item.first .meta b{color:#fff}
+.item.first{background:linear-gradient(150deg,rgba(255,61,110,.95),rgba(255,61,110,.76));color:var(--ink);border-color:rgba(255,255,255,.7)}
+.item.first .no,.item.first .meta b{color:var(--ink)}
 .item.first::before{opacity:.5}
 .tagnext{display:inline-block;background:var(--ink);color:var(--lime);font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;padding:4px 9px;border-radius:3px;margin-bottom:10px}
 @media(max-width:860px){.next .item{grid-template-columns:1fr}}
@@ -256,7 +255,7 @@ function row(r){const a=el('article','glass row slim rv'),n=el('div','no',r.no||
 function item(r,first){const a=el('div','glass item rv'+(first?' first':'')),n=el('div','no',r.no||'+');a.appendChild(n);
   const d=el('div');if(first)d.appendChild(el('span','tagnext','Next up'));d.appendChild(el('h3',null,r.title||''));if(r.text)d.appendChild(el('p',null,r.text));a.appendChild(d);
   const m=el('div','meta');[['Effect',r.effect],['Needs',r.needs],['Cost',r.cost]].forEach(([k,v])=>{if(v){const s=el('span');s.appendChild(el('b',null,k));s.appendChild(document.createTextNode(v));m.appendChild(s)}});a.appendChild(m);return a}
-function can(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.05)+'s');a.style.setProperty('--c',['#2f8bff','#a78bfa','#06c167','#ffb020','#ff5a4e'][i%5]);a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
+function can(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.05)+'s');a.style.setProperty('--c',['#ff3d6e','#3d52ff','#ff6f91','#2438e8','#d41f58'][i%5]);a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
 function todo(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.08)+'s');a.appendChild(el('div','no',String(i+1)));a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
 fetch('/api/progress',{cache:'no-store'}).then(r=>r.json()).then(d=>{
   $('#ver').textContent=d.version;$('#when').textContent=d.updated||'';$('#headline').textContent=d.headline||'';
@@ -279,7 +278,7 @@ function run(el){
 }
 /* floating blobs: spawn at the bottom, drift up, merge a little, fade out at the top. Never back down. */
 (function(){
-  const field=$('#goo-field'),cols=['#2f8bff','#a78bfa','#06c167','#ffb020','#ff5a4e','#7a2a8c','#2f6bff'];
+  const field=$('#goo-field'),cols=['#ff3d6e','#ff6f91','#d41f58','#2438e8','#3d52ff','#101a8a','#ff4d7a'];
   const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
   const rnd=(a,b)=>a+Math.random()*(b-a);
   function blob(age){

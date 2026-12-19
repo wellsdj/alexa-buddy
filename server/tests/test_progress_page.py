@@ -101,6 +101,6 @@ def test_the_page_lists_what_buddy_can_do_and_uses_buddys_colours(tmp_path):
     assert any("projects" in c["title"].lower() for c in d["can"]) and any("inbox" in c["title"].lower() for c in d["can"])
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "web" / "progress.html").read_text()
-    assert "#2f8bff" in html and "#a78bfa" in html and "#06c167" in html           # the status colours
+    assert "#ff3d6e" in html and "#0a1250" in html          # bright reddish pink on dark blue
     assert 'id="can-list"' in html and "goo-field" in html and "translate3d(var(--dx)" in html   # rising blobs, no way back down
     assert "s-lime" not in html                                                      # the old circle is gone
