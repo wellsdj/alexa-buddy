@@ -338,6 +338,11 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
                     r"(?:are|is) (?:you|everything|all) (?:ok(?:ay)?|working|working (?:properly|fine)|alright|all right)|"
                     r"how are your (?:keys|connections|systems)|is everything (?:connected|working))\??", t):
         return Intent("health")
+    if re.fullmatch(r"(?:please )?(?:(?:can|could|will) you )?(?:introduce|launch|play)(?: the| your)? "
+                    r"(?:buddy ?(?:2|two|to)|v ?(?:2|two|to)|vee ?(?:2|two)|version (?:2|two|to)|second version)"
+                    r"(?: (?:intro|introduction|opening|launch))?(?: please)?|"
+                    r"(?:please )?play (?:the |your )?(?:buddy|version|v) ?(?:2|two) (?:intro|introduction|opening|launch)(?: please)?", t):
+        return Intent("introduce_v2")
     if re.fullmatch(r"(?:please )?(?:give me |tell me )?(?:my |the )?(?:morning )?(?:rundown|run down|briefing|brief)(?: please)?|"
                     r"what'?s on today|what have i got (?:on )?today|what'?s happening today", t):
         return Intent("moment", {"kind": "morning"})

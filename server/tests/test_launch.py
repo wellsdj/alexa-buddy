@@ -1,5 +1,5 @@
-"""2.1: the Buddy 2 opening plays once, the first time the desk unit is switched on after the update, then never again.
-The recording itself is the user's file in data/launch/ (never in the repo): no file, nothing plays."""
+"""2.2: the Buddy 2 opening plays when asked ("introduce v2"), and never by itself (not when the desk unit is plugged in).
+The recording itself is the user's file in data/launch/ (never in the repo): no file, Buddy says so."""
 import asyncio
 import math
 import wave
@@ -27,18 +27,32 @@ def put_recording(settings):
     return f
 
 
-def test_nothing_plays_without_the_recording(tmp_path):
-    assert not Launch(tmp_path).pending()
+import pytest
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from buddy import intents
+from buddy.brain import Conversation
+from tests.test_claude import make_brain
 
 
-def test_it_is_pending_until_played_and_then_never_again(tmp_path):
+NOW = datetime(2026, 12, 19, 10, 0, tzinfo=ZoneInfo("Europe/London"))
+
+
+def test_there_is_nothing_to_play_without_the_recording(tmp_path):
+    l = Launch(tmp_path)
+    assert not l.ready() and l.status() == {"ready": False, "times_played": 0}
+
+
+def test_each_play_is_counted_and_remembered(tmp_path):
     l = Launch(tmp_path)
     l.path.parent.mkdir(parents=True)
     l.path.write_bytes(b"x")
-    assert l.pending() and not l.played()
+    assert l.ready()
     l.mark_played()
-    assert l.played() and not l.pending()
-    assert not Launch(tmp_path).pending()  # still remembered after a restart
+    l.mark_played()
+    assert Launch(tmp_path).status() == {"ready": True, "times_played": 2}
 
 
 def test_a_sound_file_becomes_the_boards_own_sound(tmp_path):
@@ -51,50 +65,54 @@ def test_a_sound_file_becomes_the_boards_own_sound(tmp_path):
     assert 0.8 * BYTES_PER_S < len(pcm) < 1.3 * BYTES_PER_S  # about a second of 16 kHz mono
 
 
-def test_the_opening_is_played_once_in_full_and_then_remembered(settings):
+@pytest.mark.parametrize("said", ["introduce v2", "Introduce V2.", "introduce version two", "introduce version 2", "introduce buddy 2",
+                                  "introduce buddy two", "please introduce v two", "can you introduce version two please",
+                                  "play the version two opening", "play the buddy 2 intro", "launch buddy 2", "introduce v to"])
+def test_introduce_v2_is_understood(said):
+    assert (intents.match(said, NOW) or intents.Intent("none")).name == "introduce_v2"
+
+
+@pytest.mark.parametrize("said", ["introduce yourself", "introduce me to your friend", "what version are you on", "play some music",
+                                  "introduce v2 to my dad's laptop and then email it"])
+def test_other_things_are_not_the_opening(said):
+    assert (intents.match(said, NOW) or intents.Intent("none")).name != "introduce_v2"
+
+
+def test_asking_plays_the_opening_in_full_and_you_can_ask_again(settings):
     hub, s, board = scene(settings)
     put_recording(settings)
     hub.awake = True
-    assert asyncio.run(hub.play_launch(s)) is True
-    assert heard(board) == [(launch.TEXT, True)]
-    assert board.audio > 0 and hub.launch.played()
-    again = len(board.msgs)
-    assert asyncio.run(hub.play_launch(s)) is False  # never again
-    assert len(board.msgs) == again
-    assert hub._morning_state()["version_said"]  # the update has been said: the evening rundown won't repeat it
+
+    async def ask():
+        await hub.respond(s, "introduce v2")
+        for _ in range(100):
+            await asyncio.sleep(0.1)
+            if hub.launch.status()["times_played"] and not hub._launching:
+                break
+    asyncio.run(ask())
+    assert heard(board) == [(launch.TEXT, True)] and board.audio > 0
+    assert hub.launch.status()["times_played"] == 1
+    assert hub._morning_state()["version_said"]  # it has been said: the evening rundown won't repeat the update
+    asyncio.run(ask())  # asking again plays it again: it's on request, not once-only
+    assert hub.launch.status()["times_played"] == 2
 
 
-def test_it_is_not_marked_as_played_if_it_never_got_said(settings):
+def test_without_the_recording_buddy_says_so_instead(settings):
+    hub, s, board = scene(settings)
+    hub.awake = True
+    asyncio.run(hub.respond(s, "introduce v2"))
+    said = [m for m in board.msgs if m["type"] == "audio_start"]
+    assert said and "opening recording" in said[0]["text"] and not hub.launch.status()["times_played"]
+
+
+def test_plugging_in_the_desk_unit_never_plays_it(settings):
     hub, s, board = scene(settings)
     put_recording(settings)
-    hub.awake = False  # told "off": awake_only lines wait, and give up
-    async def go():
-        return await hub.announce(s, launch.TEXT, audio=str(hub.launch.path), awake_only=True, give_up_s=0.3)
-    assert asyncio.run(go()) is False
-    assert not hub.launch.played() and hub.launch.pending()  # it'll play next time
-
-
-def test_switching_on_starts_it_but_a_wifi_reconnect_does_not(settings):
-    hub, s, board = scene(settings)
-    put_recording(settings)
-    started = []
-
-    async def fake(sess):
-        started.append(1)
-    hub.play_launch = fake
+    hub.awake = True
 
     async def go(uptime):
         s.info = {"uptime": uptime}
         await hub.greet(s)
-        await asyncio.sleep(0.05)
-    asyncio.run(go(900))       # been on for 15 minutes: just a reconnect
-    assert not started
-    asyncio.run(go(5))         # just plugged in
-    assert started == [1]
-
-
-def test_status_says_whether_the_opening_is_ready(settings):
-    hub, s, board = scene(settings)
-    assert hub.launch.status() == {"ready": False, "played": False}
-    put_recording(settings)
-    assert hub.launch.status() == {"ready": True, "played": False}
+        await asyncio.sleep(0.3)
+    asyncio.run(go(5))          # just plugged in, the recording is there
+    assert not heard(board) and hub.launch.status()["times_played"] == 0

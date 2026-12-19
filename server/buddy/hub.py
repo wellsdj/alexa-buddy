@@ -789,6 +789,7 @@ class Hub:
         self.inbox = Inbox(settings)
         self.brain.inbox_fn = self.inbox.recent
         self.brain.health_fn, self.brain.moment_fn = self.health_check, self.moment
+        self.brain.launch_ready_fn = self.launch.ready
         self.brain.contacts = self.contacts
         self.line = TwilioLine(settings)
         self.brain.messenger = Messenger(settings, line=self.line)
@@ -1006,23 +1007,20 @@ class Hub:
             await self.push_schedule(s)
             if self.should_play_startup(s):
                 await s.play_startup_sound()
-            if self.launch.pending() and self.just_switched_on(s):
-                self._soon(self.play_launch(s))
             if self.needs_warm_up(s):
                 self._soon(self.warm_up_day(s))
         self.record("connect", session=s.id, role=s.role, info=s.info)
 
     async def play_launch(self, s: Session) -> bool:
-        """The Buddy 2 opening, the first time the desk unit is switched on after the update. Marked as done only once
-        it has been played all the way through, so it never comes round twice."""
-        if self._launching or not self.launch.pending():
+        """The Buddy 2 opening, when asked for ("introduce v2"). It waits its turn like everything else Buddy says
+        (floor.py), and asking twice quickly doesn't play it twice over."""
+        if self._launching or not self.launch.ready():
             return False
         self._launching = True
         try:
             said = await self.announce(
-                s, launch.TEXT, audio=str(self.launch.path), awake_only=True, give_up_s=180,
-                note="(This was my Buddy 2 opening: a big recording, played once when I was first switched on after "
-                     "the update. It will not play again.)")
+                s, launch.TEXT, audio=str(self.launch.path), awake_only=True, give_up_s=60,
+                note="(This was my Buddy 2 opening: a big recording they asked me to play.)")
             if said:
                 self.launch.mark_played()
                 state = self._morning_state()
@@ -2072,12 +2070,14 @@ class Hub:
         await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant",
                                  "text": "(talking about the Wi-Fi password)" if secret else reply.text,
                                  "model": reply.model, "intent": reply.intent})
+        if reply.intent == "introduce_v2":
+            self._soon(self.play_launch(s))  # plays as soon as this turn is over (floor.py)
         if reply.text:
             await s.speak(reply.text, then_listen=reply.follow_up)
         else:
             if reply.intent in ("off", "stop"):
                 await self.note(s, f'Went quiet: I took "{text}" as {"off" if reply.intent == "off" else "stop"}.')
-            elif reply.intent not in ("music",):
+            elif reply.intent not in ("music", "introduce_v2"):
                 await self.note(s, f'Heard "{text}" but had nothing to say back.')
             await s.set_state("idle")
 

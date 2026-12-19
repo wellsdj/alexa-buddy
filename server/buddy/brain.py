@@ -458,6 +458,7 @@ class Brain(Skills):
         self.groq = None  # groq.GroqLLM, set by the hub: small talk and weather wording go there when it's ready
         self.inbox_fn = None  # async (who) -> str, set by the hub: a read-only look at the Gmail inbox
         self.health_fn = None  # async () -> str, set by the hub: "check yourself"
+        self.launch_ready_fn = None  # () -> bool, set by the hub: is the Buddy 2 opening recording on this Mac?
         self.moment_fn = None  # async (kind) -> str, set by the hub: the morning / evening rundown
         self._projects = None  # projects.Projects, made when first needed
         self._habits = None  # habits.Habits, made when first needed

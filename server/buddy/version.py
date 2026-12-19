@@ -1,9 +1,9 @@
 """The version number: said out loud when asked ("what version number are you on?") and shown in /api/status.
 
-Every time Buddy is changed, this goes up by one step (0.0, 0.1, 0.2 ... 0.9, 1.0). It is a different number
+Stays at 2.0 (Buddy 2) until the user says to change it (their instruction, Dec 2026: no more 2.1, 2.2...). It is a different number
 from the desk unit's software version (FW_VERSION), which only changes when the board is flashed.
 """
-UPDATE_NUMBER = "2.1"
+UPDATE_NUMBER = "2.0"
 
 
 def spoken() -> str:

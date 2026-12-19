@@ -1,10 +1,8 @@
-"""The Buddy 2 opening: a big sound-and-voice introduction, played ONCE the first time the desk unit is switched on
-after the update, and never again.
+"""The Buddy 2 opening: a big sound-and-voice introduction, played when you say "introduce v2" (or "introduce version two").
 
 The finished sound (boom, music, Rupert's voice, a second boom) is the user's own file in data/launch/buddy2.mp3. It is
-never part of the repo (their sound files stay on their Mac). No file there, nothing plays. Once it has been played
-all the way (not just started), data/launch.json remembers it, so it can't come round again.
-To hear it once more: delete data/launch.json.
+never part of the repo (their sound files stay on their Mac). No file there, and Buddy says so instead.
+It does NOT play by itself: not when the desk unit is plugged in, not at any other time.
 """
 from __future__ import annotations
 
@@ -32,26 +30,25 @@ class Launch:
     def path(self) -> Path:
         return self.dir / "launch" / f"{NAME}.mp3"
 
+    def ready(self) -> bool:
+        """The recording is on this Mac."""
+        return self.path.is_file()
+
     def _state(self) -> dict:
         try:
             return json.loads((self.dir / "launch.json").read_text())
         except (OSError, json.JSONDecodeError):
             return {}
 
-    def played(self) -> bool:
-        return NAME in (self._state().get("played") or {})
-
-    def pending(self) -> bool:
-        """There's a recording, and it hasn't been heard yet."""
-        return self.path.is_file() and not self.played()
-
     def mark_played(self) -> None:
         state = self._state()
-        state.setdefault("played", {})[NAME] = int(time.time())
+        state["times"] = int(state.get("times") or 0) + 1
+        state["last"] = int(time.time())
         try:
             (self.dir / "launch.json").write_text(json.dumps(state, indent=2))
         except OSError:
-            log.warning("couldn't remember that the opening was played")
+            log.warning("couldn't note that the opening was played")
 
     def status(self) -> dict:
-        return {"ready": self.path.is_file(), "played": self.played()}
+        state = self._state()
+        return {"ready": self.ready(), "times_played": int(state.get("times") or 0)}
