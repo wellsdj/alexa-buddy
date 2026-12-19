@@ -39,6 +39,7 @@ SETTABLE: dict[str, tuple[str, Any, str]] = {
     "warm_connections": ("bool", None, "connect to Claude and the voice as soon as 'hey buddy' is heard (faster)"),
     "one_brain": ("bool", None, "let Claude work out everything but short, plain commands (off: the old quick rules)"),
     "fast_haiku": ("bool", None, "quick everyday answers (no thinking first, short instructions)"),
+    "lean_tools": ("bool", None, "show Claude only the tools a request needs (cheaper); it asks for the rest"),
     "play_hold_ms": ("int", (100, 1000), "sound collected before you start talking, in ms (raise if you stutter)"),
     "strip_brightness": ("int", (0, 255), "light strip brightness"),
     "strip_leds": ("int", (1, 60), "how many lights are on the strip"),

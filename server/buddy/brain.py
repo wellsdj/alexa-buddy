@@ -21,7 +21,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from .dates import spoken_dates
-from . import chats, homework, intents, loudness, timing
+from . import chats, homework, intents, loudness, timing, toolkit
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -111,6 +111,7 @@ class Conversation:
     earlier: list[dict] = field(default_factory=list)  # finished conversations: {"t": when it ended, "summary": ...}
     path: object = None  # where it's saved (data/conversation.json), set by the hub
     compacting: bool = False
+    loaded_tools: list[str] = field(default_factory=list)  # tool groups already shown this conversation (toolkit.py)
 
     def add(self, role: str, content: str, note: str = "", speaker: str = "") -> None:
         """note: private background for later turns (e.g. "I searched the web for ..."), never spoken.
@@ -1083,11 +1084,7 @@ class Brain(Skills):
                 "\"what I just said\" means the last half minute or so: nothing was said then, so say so honestly "
                 "(e.g. \"Not just now, but about ten minutes ago you said ...\").")
         messages.append({"role": "user", "content": f"[{ctx['speaker']}] {text}" if ctx.get("speaker") else text})
-        tools = TOOLS if allow_think else [t for t in TOOLS if t["function"]["name"] != "think_harder"]
-        if not self.settings["sci_fi"]:
-            tools = [t for t in tools if t["function"]["name"] not in SCIFI_TOOLS]
-        if not self.settings["texting_on"]:
-            tools = [without_texting(t) if t["function"]["name"] == "contact_someone" else t for t in tools]
+        tools = self._offered_tools(text, conv, allow_think)
         try:
             return await self._tool_loop(messages, conv, ctx, tier, tools, text)
         except LLMError as e:
@@ -1104,6 +1101,24 @@ class Brain(Skills):
                              intent="llm_error")
             return Reply("Ah, my brain's having a little wobble right now. Give it a minute and ask me again. "
                          "Alarms, timers and the weather still work fine though.", intent="llm_error")
+
+    def _offered_tools(self, request: str, conv: Conversation, allow_think: bool) -> list[dict]:
+        """The tools Claude sees for this request (toolkit.py: the everyday ones, plus the groups it points at)."""
+        base = TOOLS if allow_think else [t for t in TOOLS if t["function"]["name"] != "think_harder"]
+        if not self.settings["sci_fi"]:
+            base = [t for t in base if t["function"]["name"] not in SCIFI_TOOLS]
+        if not self.settings["texting_on"]:
+            base = [without_texting(t) if t["function"]["name"] == "contact_someone" else t for t in base]
+        if not self.settings["lean_tools"]:
+            return base
+        tools, shown = toolkit.select(base, request, conv.loaded_tools,
+                                      always=SCIFI_TOOLS if self.settings["sci_fi"] else ())
+        for g in shown:
+            if g not in conv.loaded_tools:
+                conv.loaded_tools.append(g)  # once shown, it stays for the rest of this conversation
+        log.info("tools shown: %d (about %d tokens, groups: %s)", len(tools), toolkit.tokens(tools),
+                 ", ".join(shown) or "none")
+        return tools
 
     async def _tool_loop(self, messages: list[dict], conv: Conversation, ctx: dict, tier: str,
                          tools: list[dict], request: str) -> Reply:
@@ -1143,6 +1158,20 @@ class Brain(Skills):
                     args = json.loads(call["function"].get("arguments") or "{}")
                 except json.JSONDecodeError:
                     args = {}
+                if name == toolkit.MORE:  # Claude asks for a group of tools it can't see
+                    group = str(args.get("group", "")).strip().lower()
+                    if group in toolkit.GROUPS:
+                        if group not in conv.loaded_tools:
+                            conv.loaded_tools.append(group)
+                        tools = self._offered_tools(request, conv,
+                                                    any(t["function"]["name"] == "think_harder" for t in tools))
+                        result = "Now available: " + ", ".join(toolkit.GROUPS[group][1]) + ". Use them now."
+                    else:
+                        result = "No such group. Groups: " + ", ".join(toolkit.GROUPS) + "."
+                    info_needed = True
+                    messages.append({"role": "tool", "tool_call_id": call.get("id", name), "content": result})
+                    ctx.setdefault("tool_log", []).append(f"more_tools({group}) -> {result[:100]}")
+                    continue
                 if name == "go_quiet":  # turn off without a word, like "off"
                     self._music_off()
                     return Reply("", actions + [{"type": "stop"}, {"type": "sleep"}], model=model, intent="off")

@@ -50,8 +50,11 @@ def convert_tools(tools: list[dict]) -> list[dict]:
     out = []
     for t in tools:
         f = t.get("function", t)
-        out.append({"name": f["name"], "description": f.get("description", ""),
-                    "input_schema": f.get("parameters") or {"type": "object", "properties": {}}})
+        d = {"name": f["name"], "description": f.get("description", ""),
+             "input_schema": f.get("parameters") or {"type": "object", "properties": {}}}
+        if t.get("cache"):  # everything up to and including this tool can be reused from Anthropic's cache
+            d["cache_control"] = {"type": "ephemeral"}
+        out.append(d)
     return out
 
 

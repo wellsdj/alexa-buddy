@@ -72,6 +72,7 @@ DEFAULTS: dict[str, Any] = {
     "play_hold_ms": 350,  # sound collected before Buddy starts playing a streamed answer (raise if it stutters)
     "warm_connections": True,
     "fast_haiku": True,
+    "lean_tools": True,  # show Claude only the tools a request needs (cheaper); more_tools fetches the rest
     # Stage 4: only short, plain commands are answered by rule; everything else is Claude's. Off: the old way.
     "one_brain": True,
     "online_on": True,  # Buddy can do jobs on websites (booking etc.), asking before anything final
