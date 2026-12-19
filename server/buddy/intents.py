@@ -334,6 +334,18 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
                      r" (.+)|(?:note for|for) the check ?-?up[:,]? (.+)", t)
     if m:
         return Intent("checkup", {"action": "add", "note": m.group(1) or m.group(2)})
+    if re.fullmatch(r"(what|which) skills (do you (have|know)|have you got)\??|(list|tell me) (my|your|the) skills|what can you do\?? ?skills?|my skills", t):
+        return Intent("skill", {"what": "list"})
+    m = re.fullmatch(r"(?:please )?(?:do|run|use|start|try|play) (?:the )?skill (?:of |called |for |named )?(.{2,40})|"
+                     r"(?:please )?(?:do|run|use|start|try) (?:the )?(.{2,40}?) skill", t)
+    if m:
+        return Intent("skill", {"what": "run", "name": m.group(1) or m.group(2)})
+    m = re.fullmatch(r"what does (?:the )?(.{2,40}?) skill do|what'?s (?:in )?(?:the )?(.{2,40}?) skill|show me (?:the )?(.{2,40}?) skill", t)
+    if m:
+        return Intent("skill", {"what": "show", "name": next(g for g in m.groups() if g)})
+    m = re.fullmatch(r"(?:forget|delete|remove) (?:the )?(.{2,40}?) skill", t)
+    if m:
+        return Intent("skill", {"what": "forget", "name": m.group(1)})
     if len(t.split()) <= 8 and re.fullmatch(
             r"(what are you (doing|up to|working on)( now| right now)?|how'?s (the|that) job( going)?|how is (the|that) job going|"
             r"are you (still )?(working|busy)( on (it|that))?|what'?s the job status|job status|what'?s going on with (the|that) job)\??", t):

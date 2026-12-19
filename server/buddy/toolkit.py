@@ -42,6 +42,10 @@ GROUPS: dict[str, tuple[str, tuple[str, ...], re.Pattern]] = {
         ("job",),
         re.compile(r"\b(jobs?|commands?|terminal|shell|folders?|files?|disk|space|storage|how many|biggest|largest|"
                    r"count|list|find|dry run|plan it|steps?|pause|stop|carry on|run)\b", re.I)),
+    "skills": (
+        "saved know-how: run, teach, change or forget a skill (bedtime story, quiz me, and ones they teach you)",
+        ("skill",),
+        re.compile(r"\b(skills?|teach|learn|routine)\b", re.I)),
     "study": (
         "revision progress, saving notes, cooking mode, planning a day, looking back at earlier chats",
         ("study_progress", "notes", "cooking", "plan_day", "past_chats"),

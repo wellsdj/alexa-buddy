@@ -458,6 +458,7 @@ class Brain(Skills):
         self.sounds = None  # AlarmSounds, set by the hub
         self.say_later = None  # async (text, listen): the hub says it when there's a gap
         self._jobs = None  # scifi.Jobs, made when first needed
+        self._skillbook = None  # skillbook.Skillbook, made when first needed
         self._board = None  # jobboard.JobBoard (jobs with a watcher), made when first needed
         self.mac_runner = None  # tests put a fake here
         self.missed: list[str] = []  # alarms and reminders nobody heard, to mention next time ("your 7 AM alarm")
@@ -722,6 +723,8 @@ class Brain(Skills):
                 return Reply("Okay, I've stopped. Nothing final was done.", intent="online")
             self.online.answer(text)
             return Reply(random.choice(["Okay.", "Got it.", "Righto."]), intent="online")
+        if p.get("intent") == "teach_skill":
+            return await self.teach_pending(text, conv, p)
         if p.get("intent") == "send":
             return await self._send_pending(text, p)
         if p.get("intent") == "for_me":  # "Are you talking to me?"
@@ -1020,6 +1023,9 @@ class Brain(Skills):
             # Just names and what's saved (never the numbers): enough to say "your dad, mum or sister?" at once.
             ways = "email, text or call" if self.settings["texting_on"] else "email or call"
             dynamic += f"\nContacts you can {ways} (contact_someone): {book.summary()}."
+        line = self.skillbook.catalog_line()
+        if line:
+            dynamic += "\n" + line
         if self._board is not None:
             block = self._board.context_block()
             if block:
@@ -1138,7 +1144,8 @@ class Brain(Skills):
         if not self.settings["lean_tools"]:
             return base
         tools, shown = toolkit.select(base, request, conv.loaded_tools,
-                                      always=SCIFI_TOOLS if self.settings["sci_fi"] else ())
+                                      always=(SCIFI_TOOLS if self.settings["sci_fi"] else ())
+                                      + (("skill",) if self.skillbook.mentioned(request) else ()))
         for g in shown:
             if g not in conv.loaded_tools:
                 conv.loaded_tools.append(g)  # once shown, it stays for the rest of this conversation
