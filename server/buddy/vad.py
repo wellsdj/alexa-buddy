@@ -62,8 +62,12 @@ class Endpointer:
 
     def __init__(self, silence_ms: int = 800, no_speech_s: float = 6.0, max_s: float = 15.0,
                  on: float = 0.5, off: float = 0.35, start_chunks: int = 2, keep: float = 0.5,
-                 ignore_s: float = 0.0):
-        """on: how speech-like a sound must be to START counting as talking (lower for quiet voices).
+                 ignore_s: float = 0.0, patience_start_s: float = 0.0, patience_ramp_s: float = 30.0,
+                 patience_cap_ms: int = 0):
+        """patience_*: the longer someone has been talking, the longer a pause must be before it counts as the end.
+        Up to patience_start_s of speech the pause stays silence_ms; after that it grows in a straight line over
+        patience_ramp_s more seconds to patience_cap_ms, and stays there. patience_start_s = 0 switches it off.
+        on: how speech-like a sound must be to START counting as talking (lower for quiet voices).
         keep / off: once talking, a sound must reach keep to count as still talking, and anything under
         off counts as quiet. Kept separate so a gentle start doesn't let room noise keep it listening."""
         self.chunk_s = CHUNK / 16000
@@ -71,6 +75,10 @@ class Endpointer:
         self.no_speech_chunks = int(no_speech_s / self.chunk_s)
         self.max_chunks = int(max_s / self.chunk_s)
         self.on, self.off, self.start_chunks, self.keep = on, off, start_chunks, max(on, keep)
+        self.silence_ms = silence_ms
+        self.patience_start_s = max(0.0, patience_start_s)
+        self.patience_ramp_s = max(1.0, patience_ramp_s)
+        self.patience_cap_ms = max(silence_ms, int(patience_cap_ms))
         self.chunks = 0
         self.voiced_run = 0
         self.silent_run = 0
@@ -80,6 +88,16 @@ class Endpointer:
         # The first moment isn't listened to (the chime, and the last of Buddy's own voice in the room).
         self.ignore_chunks = int(ignore_s / self.chunk_s)
         self.hidden_chunks = 0  # speech-like chunks while ignoring (you may talk over the chime)
+
+    def pause_needed_ms(self) -> int:
+        """How long a pause must last to end the turn right now (grows when they have been talking a while)."""
+        if not self.patience_start_s or self.patience_cap_ms <= self.silence_ms:
+            return self.silence_ms
+        over = self.speech_seconds - self.patience_start_s
+        if over <= 0:
+            return self.silence_ms
+        frac = min(1.0, over / self.patience_ramp_s)
+        return int(self.silence_ms + (self.patience_cap_ms - self.silence_ms) * frac)
 
     def update(self, probs: list[float]) -> str | None:
         """Returns None while listening, else 'end', 'timeout' or 'max'."""
@@ -103,7 +121,7 @@ class Endpointer:
             elif p < (self.off if self.started else self.on):
                 self.voiced_run = 0
                 self.silent_run += 1
-            if self.started and self.silent_run >= self.silence_chunks:
+            if self.started and self.silent_run >= max(1, int(self.pause_needed_ms() / 1000 / self.chunk_s)):
                 return "end"
             if (not self.started and self.chunks > self.ignore_chunks and self.hidden_chunks * self.chunk_s >= 0.6
                     and self.silent_run >= self.silence_chunks):

@@ -19,7 +19,7 @@ load_dotenv(ROOT / ".env")
 
 # Claude Haiku answers everything. (Groq was used once for room listening; it's gone now.)
 DEFAULTS: dict[str, Any] = {
-    "settings_version": 4,
+    "settings_version": 5,
     "assistant_name": "Buddy",
     "user_name": "",
     "twilio_account_sid": "",  # Buddy's own phone line (twilio_line.py); the Auth Token is kept with the keys
@@ -97,7 +97,10 @@ DEFAULTS: dict[str, Any] = {
     "voice_trust_seconds": 60,  # a new voice is only named once Buddy has heard this much of it
     "voice_learn_on": True,  # keep learning voices from everyday talk (makes recognition better over time)
     "greet_by_voice": True,  # "Hey <name>!" when someone it knows starts talking; "Who's this?" for a new voice
-    "max_listen_s": 15,
+    "max_listen_s": 120,  # a safety stop only (was 15, which cut long sentences off); patience_* decides the pause
+    "patience_start_s": 10,  # after this many seconds of talking the pause that ends your turn starts to grow...
+    "patience_ramp_s": 30,  # ...over this many more seconds...
+    "patience_cap_ms": 2000,  # ...up to this, and stays there. patience_start_s 0 = off
     "snooze_minutes": 9,
     "morning_briefing": True,
     "volume": 6,  # 0-10, for everything Buddy plays
@@ -152,6 +155,11 @@ class Settings:
                     if int(target.get("end_of_speech_ms", 600)) == 800:
                         target["end_of_speech_ms"] = 600
                     target["settings_version"] = 4
+                if target is self._values and int(target.get("settings_version", 1)) < 5:
+                    # Version 5: patient listening for long sentences. The old 15 s hard cut becomes a 120 s safety stop.
+                    if int(target.get("max_listen_s", 15)) == 15:
+                        target["max_listen_s"] = 120
+                    target["settings_version"] = 5
 
     def __getitem__(self, key: str) -> Any:
         with self._lock:

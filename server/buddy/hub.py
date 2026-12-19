@@ -616,7 +616,11 @@ class Session(Mouth):
         on = 0.5 if silent else min(0.5, max(0.1, float(s["listen_sensitivity"])))
         self.endpointer = Endpointer(silence_ms=int(s["end_of_speech_ms"]), no_speech_s=no_speech_s,
                                      max_s=float(s["max_listen_s"]) + preroll_s, on=on, off=0.35, keep=0.5,
-                                     ignore_s=max(ignore_s, self.sound_until - time.monotonic()))
+                                     ignore_s=max(ignore_s, self.sound_until - time.monotonic()),
+                                     # Real listening gives long sentences room; silent room checks stay strict.
+                                     patience_start_s=0.0 if silent else float(s["patience_start_s"]),
+                                     patience_ramp_s=float(s["patience_ramp_s"]),
+                                     patience_cap_ms=int(s["patience_cap_ms"]))
         if preroll_s:
             n = int(preroll_s * SR / VAD_CHUNK)
             self.endpointer.update(list(self.vad_history)[-n:])

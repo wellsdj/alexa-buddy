@@ -20,7 +20,10 @@ SETTABLE: dict[str, tuple[str, Any, str]] = {
                                             "but more by mistake)"),
     "wake_sure_threshold": ("float", (0.5, 0.98), "how sure you must be of 'hey buddy' to play the wake noise straight "
                                                    "away (below it: listen quietly and only answer if it was for you)"),
-    "max_listen_s": ("int", (5, 60), "longest you'll listen to one sentence, in seconds"),
+    "max_listen_s": ("int", (5, 180), "safety stop: the longest Buddy listens to one go, in seconds"),
+    "patience_start_s": ("int", (0, 60), "after this many seconds of talking, Buddy waits longer before answering (0 = never)"),
+    "patience_ramp_s": ("int", (5, 120), "how many seconds it takes the wait to grow to its longest"),
+    "patience_cap_ms": ("int", (600, 4000), "the longest pause Buddy waits for after a long sentence, in ms"),
     "follow_up": ("choice", ("off", "questions", "always"), "keep listening after you speak: never, only after a "
                                                            "question, or always"),
     "online_on": ("bool", None, "doing jobs on websites for the user, like booking"),
