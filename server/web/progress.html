@@ -6,7 +6,7 @@
 <title>Buddy: shipped and planned</title>
 <style>
 :root{
-  --blue:#0a1250; --lime:#ff3d6e; --ink:#050824; --white:#fff;
+  --blue:#070d3a; --lime:#ff4f84; --ink:#04061f; --white:#fff; --mid:#1f2fd6;
   --red:#ff5a36;
   --sans:"Helvetica Neue","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
   --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
@@ -15,22 +15,14 @@
 html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
 body{background:var(--blue);color:var(--white);font-family:var(--sans);font-size:17px;line-height:1.5;overflow-x:hidden;-webkit-font-smoothing:antialiased}
 
-/* floating blobs, like a lava lamp: they only ever drift up, and fade out near the top */
+/* solid colour shapes the glass sits over */
 .field{position:fixed;inset:0;z-index:-1;overflow:hidden;background:var(--blue)}
-.lamp{position:absolute;inset:0;-webkit-mask-image:linear-gradient(to top,#000 0%,#000 55%,transparent 96%);mask-image:linear-gradient(to top,#000 0%,#000 55%,transparent 96%)}
-.goo{position:absolute;inset:0;filter:url(#goo)}
-.blob{position:absolute;left:var(--x);bottom:calc(var(--s) * -1.3);width:var(--s);height:var(--s);will-change:transform;
-  animation:rise var(--t) linear var(--delay,0s) forwards}
-.blob i{position:absolute;inset:0;border-radius:46% 54% 52% 48% / 55% 45% 55% 45%;
-  background:radial-gradient(circle at 34% 28%,rgba(255,255,255,.7) 0,rgba(255,255,255,.18) 14%,rgba(255,255,255,0) 30%),
-             radial-gradient(circle at 50% 58%,var(--c) 0%,color-mix(in srgb,var(--c) 62%,#000) 78%,color-mix(in srgb,var(--c) 40%,#000) 100%);
-  box-shadow:inset -10px -14px 30px rgba(0,0,0,.35),inset 8px 10px 24px rgba(255,255,255,.12);
-  animation:morph var(--m) ease-in-out infinite alternate,sway var(--w) ease-in-out infinite alternate}
-@keyframes rise{from{transform:translate3d(0,0,0)}to{transform:translate3d(var(--dx),calc(-1 * (100vh + var(--s) * 2.6)),0)}}
-@keyframes morph{0%{border-radius:46% 54% 52% 48% / 55% 45% 55% 45%;scale:1 1}
-  50%{border-radius:56% 44% 42% 58% / 46% 58% 42% 54%;scale:.94 1.08}
-  100%{border-radius:42% 58% 56% 44% / 58% 42% 58% 42%;scale:1.08 .94}}
-@keyframes sway{from{translate:-18px 0}to{translate:18px 0}}
+.shape{position:absolute;will-change:transform}
+.s-lime{width:62vmax;height:62vmax;border-radius:50%;background:var(--lime);right:-24vmax;top:-10vmax}
+.s-ink{width:46vmax;height:46vmax;border-radius:50%;background:var(--mid);left:-18vmax;top:70vh}
+.s-ring{width:34vmax;height:34vmax;border-radius:50%;border:5vmax solid #fff;left:52vw;top:150vh;opacity:.95}
+.s-bar{width:70vmax;height:9vmax;background:#ff7a3d;left:-10vmax;top:230vh;transform:rotate(-14deg)}
+.s-lime2{width:30vmax;height:30vmax;border-radius:50%;background:var(--lime);right:-8vmax;top:300vh}
 
 /* liquid glass */
 .glass{position:relative;border-radius:22px;
@@ -115,7 +107,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 .item .meta{font-family:var(--mono);font-size:12px;letter-spacing:.06em;line-height:1.6;opacity:.9}
 .item .meta b{display:block;color:var(--lime);font-weight:600;text-transform:uppercase;letter-spacing:.12em;font-size:11px}
 .item .meta span{display:block;margin-bottom:8px}
-.item.first{background:linear-gradient(150deg,rgba(255,61,110,.95),rgba(255,61,110,.76));color:var(--ink);border-color:rgba(255,255,255,.7)}
+.item.first{background:linear-gradient(150deg,rgba(255,79,132,.97),rgba(255,79,132,.8));color:var(--ink);border-color:rgba(255,255,255,.7)}
 .item.first .no,.item.first .meta b{color:var(--ink)}
 .item.first::before{opacity:.5}
 .tagnext{display:inline-block;background:var(--ink);color:var(--lime);font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;padding:4px 9px;border-radius:3px;margin-bottom:10px}
@@ -144,9 +136,10 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 </style>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="goo"><feGaussianBlur in="SourceGraphic" stdDeviation="9" result="b"/>
-  <feColorMatrix in="b" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -9"/></filter></svg>
-<div class="field" aria-hidden="true"><div class="lamp"><div class="goo" id="goo-field"></div></div></div>
+<div class="field" aria-hidden="true">
+  <div class="shape s-lime" data-p=".06"></div><div class="shape s-ink" data-p="-.05"></div>
+  <div class="shape s-ring" data-p=".09"></div><div class="shape s-bar" data-p="-.04"></div><div class="shape s-lime2" data-p=".07"></div>
+</div>
 
 <header class="hero wrap">
   <div class="label rv">Buddy · progress report · <span id="when"></span></div>
@@ -255,7 +248,7 @@ function row(r){const a=el('article','glass row slim rv'),n=el('div','no',r.no||
 function item(r,first){const a=el('div','glass item rv'+(first?' first':'')),n=el('div','no',r.no||'+');a.appendChild(n);
   const d=el('div');if(first)d.appendChild(el('span','tagnext','Next up'));d.appendChild(el('h3',null,r.title||''));if(r.text)d.appendChild(el('p',null,r.text));a.appendChild(d);
   const m=el('div','meta');[['Effect',r.effect],['Needs',r.needs],['Cost',r.cost]].forEach(([k,v])=>{if(v){const s=el('span');s.appendChild(el('b',null,k));s.appendChild(document.createTextNode(v));m.appendChild(s)}});a.appendChild(m);return a}
-function can(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.05)+'s');a.style.setProperty('--c',['#ff3d6e','#3d52ff','#ff6f91','#2438e8','#d41f58'][i%5]);a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
+function can(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.05)+'s');a.style.setProperty('--c',['#ff4f84','#3d52ff','#ff7a3d','#ff4f84','#3d52ff'][i%5]);a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
 function todo(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.08)+'s');a.appendChild(el('div','no',String(i+1)));a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
 fetch('/api/progress',{cache:'no-store'}).then(r=>r.json()).then(d=>{
   $('#ver').textContent=d.version;$('#when').textContent=d.updated||'';$('#headline').textContent=d.headline||'';
@@ -276,24 +269,10 @@ function run(el){
   $$('[data-bars] .fill',el).forEach(f=>f.style.width=getComputedStyle(f).getPropertyValue('--w'));
   $$('[data-count]',el).forEach(c=>{const to=+c.dataset.count,t0=performance.now();(function f(t){const p=Math.min(1,(t-t0)/1500),e=1-Math.pow(1-p,3);c.textContent=Math.round(to*e).toLocaleString('en-GB');if(p<1)requestAnimationFrame(f)})(t0)});
 }
-/* floating blobs: spawn at the bottom, drift up, merge a little, fade out at the top. Never back down. */
-(function(){
-  const field=$('#goo-field'),cols=['#ff3d6e','#ff6f91','#d41f58','#2438e8','#3d52ff','#101a8a','#ff4d7a'];
-  const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
-  const rnd=(a,b)=>a+Math.random()*(b-a);
-  function blob(age){
-    const s=rnd(70,230),t=rnd(22,46),el=document.createElement('div');
-    el.className='blob';
-    el.style.cssText='--x:'+rnd(-4,92).toFixed(1)+'vw;--s:'+s.toFixed(0)+'px;--t:'+t.toFixed(1)+'s;--dx:'+rnd(-9,9).toFixed(1)+'vw;--delay:'+(-age*t).toFixed(2)+'s;--m:'+rnd(5,9).toFixed(1)+'s;--w:'+rnd(6,12).toFixed(1)+'s;--c:'+cols[Math.floor(Math.random()*cols.length)];
-    el.innerHTML='<i></i>';
-    el.addEventListener('animationend',e=>{if(e.animationName==='rise')el.remove()});
-    field.appendChild(el);
-  }
-  const n=innerWidth<700?9:15;
-  for(let i=0;i<n;i++)blob(Math.random()*.85);      /* already part way up when the page opens */
-  if(reduce)return;
-  setInterval(()=>{if(!document.hidden&&field.children.length<n+4)blob(0)},2400);
-})();
+/* shapes drift slowly against the glass */
+const shapes=$$('.shape');
+function par(){const y=scrollY;shapes.forEach(s=>s.style.transform='translateY('+(y*parseFloat(s.dataset.p)*-1)+'px)'+(s.classList.contains('s-bar')?' rotate(-14deg)':''))}
+addEventListener('scroll',par,{passive:true});par();
 /* patience slider */
 const pr=$('#pr'),pw=$('#pw'),ps=$('#ps'),pd=$('#pdot');
 function pat(){const s=+pr.value,f=Math.min(1,Math.max(0,s-10)/30),ms=600+1400*f;ps.textContent=s;pw.textContent=(ms/1000).toFixed(1)+' s';

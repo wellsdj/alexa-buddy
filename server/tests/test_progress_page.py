@@ -96,11 +96,11 @@ def test_the_page_and_its_data_are_served(settings, apis, claude):
         assert d["version"] and "shipped" in d and "next" in d and "todo" in d
 
 
-def test_the_page_lists_what_buddy_can_do_and_uses_buddys_colours(tmp_path):
+def test_the_page_lists_what_buddy_can_do_in_midnight_blue_and_pink_with_solid_shapes(tmp_path):
     d = ProgressBoard(tmp_path).public()
     assert any("projects" in c["title"].lower() for c in d["can"]) and any("inbox" in c["title"].lower() for c in d["can"])
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1] / "web" / "progress.html").read_text()
-    assert "#ff3d6e" in html and "#0a1250" in html          # bright reddish pink on dark blue
-    assert 'id="can-list"' in html and "goo-field" in html and "translate3d(var(--dx)" in html   # rising blobs, no way back down
-    assert "s-lime" not in html                                                      # the old circle is gone
+    assert "#ff4f84" in html and "#070d3a" in html                      # bright pink on midnight blue
+    assert 'id="can-list"' in html and "s-lime" in html and "s-ring" in html   # the solid shapes are back
+    assert "goo-field" not in html and "blob" not in html                # and no floating blobs
