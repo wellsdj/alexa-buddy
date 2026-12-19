@@ -37,6 +37,7 @@ class Line:
     note: str = ""  # kept with it in the conversation (not said)
     pending: dict | None = None  # the question it leaves open (Conversation.pending)
     sound: str = ""  # a little sound first ("message_received")
+    audio: str = ""  # a finished sound file to play instead of making the voice (the Buddy 2 opening); text is what it says
     urgent: bool = False
     quiet_s: float = 0.0  # wait until Buddy has been quiet this long
     ready: object = None  # called just before it's said: None = don't bother, or a dict of changes to this line
@@ -172,7 +173,10 @@ class Floor:
         line.refused = False
         token = current.set(line)
         try:
-            await s.speak(line.text, then_listen=line.listen)
+            if line.audio:
+                await s.speak_file(line.audio, line.text)
+            else:
+                await s.speak(line.text, then_listen=line.listen)
         except Refused:
             pass
         finally:

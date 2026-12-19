@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from fastapi import WebSocket
 
-from . import board_limits, health, intents, moments, spend, timing, version
+from . import board_limits, health, intents, launch, moments, spend, timing, version
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
@@ -43,6 +43,7 @@ from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
 from .ainews import AiNews
 from .groq import GroqLLM
+from .launch import Launch
 from .mailwatch import Inbox, spoken_new
 from .contacts import ContactBook
 from .listening import ContextJudge, finished, looks_like_answer, plainly_a_request
@@ -750,6 +751,8 @@ class Hub:
         d = settings.data_dir
         self.llm = ClaudeLLM(settings, claude_http)  # Buddy's brain
         self.groq = GroqLLM(settings, http)  # a free helper for small, non-personal text jobs
+        self.launch = Launch(settings.data_dir)  # the Buddy 2 opening, played once
+        self._launching = False
         self.ainews = AiNews(settings, http)  # the daily "anything new in AI?" look (no tokens)
         self.judge = ContextJudge(settings, self.llm)  # is room talk meant for Buddy? (rules, then a quick check)
         self.stt = stt or LocalSTT(settings)
@@ -1003,9 +1006,32 @@ class Hub:
             await self.push_schedule(s)
             if self.should_play_startup(s):
                 await s.play_startup_sound()
+            if self.launch.pending() and self.just_switched_on(s):
+                self._soon(self.play_launch(s))
             if self.needs_warm_up(s):
                 self._soon(self.warm_up_day(s))
         self.record("connect", session=s.id, role=s.role, info=s.info)
+
+    async def play_launch(self, s: Session) -> bool:
+        """The Buddy 2 opening, the first time the desk unit is switched on after the update. Marked as done only once
+        it has been played all the way through, so it never comes round twice."""
+        if self._launching or not self.launch.pending():
+            return False
+        self._launching = True
+        try:
+            said = await self.announce(
+                s, launch.TEXT, audio=str(self.launch.path), awake_only=True, give_up_s=180,
+                note="(This was my Buddy 2 opening: a big recording, played once when I was first switched on after "
+                     "the update. It will not play again.)")
+            if said:
+                self.launch.mark_played()
+                state = self._morning_state()
+                state["version_said"] = version.UPDATE_NUMBER  # it has said it: no need to mention the update again
+                self._save_morning(state)
+                log.info("the Buddy 2 opening was played")
+            return bool(said)
+        finally:
+            self._launching = False
 
     def needs_warm_up(self, s: Session) -> bool:
         """The first switch-on of the day, or the first board to connect since Buddy (re)started."""
@@ -2753,6 +2779,7 @@ class Hub:
             "memory": {"count": len(self.memory), "status": self.memory_mgr.last_status},
             "weather_error": self.weather.last_error,
             "music": self.music.status(),
+            "launch": self.launch.status(),
             "alarm_sounds": self.sounds.status(),
             "voiceid": self.voiceid.status(float(self.settings["voice_trust_seconds"])),
         }

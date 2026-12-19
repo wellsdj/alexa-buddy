@@ -57,6 +57,20 @@ WAKE_SOUND = _sound("wake")  # it's sure it heard "hey buddy" (not when it liste
 NOTHING_SOUND = _sound("nothing_heard")  # it was listening, but you didn't say anything
 
 
+async def file_pcm(path: str):
+    """A sound file as the board's own sound (16 kHz mono), a little at a time, so it never holds up the loop."""
+    from .music import Decoder
+    dec = await asyncio.to_thread(Decoder, str(path), SR)
+    try:
+        while True:
+            chunk = await asyncio.to_thread(dec.read)
+            if not chunk:
+                break
+            yield chunk
+    finally:
+        dec.close()
+
+
 class Mouth:
     """The speaking half of a Session."""
 
@@ -245,6 +259,21 @@ class Mouth:
             return
         await self._play(self.hub.tts.stream(text), lambda: text, lambda: then_listen, after, hold_s=0.5,
                          engine=lambda: self.hub.tts.last_engine)
+
+    async def speak_file(self, path: str, text: str) -> None:
+        """Play a finished sound file (the Buddy 2 opening) the way speech is played: same pacing, same volume.
+        Like speak(), only for lines that come through hub.announce (floor.py)."""
+        if floor.current.get() is None:
+            await self.floor.turn_waits()
+        await self._after_interim()
+        if self.speak_task and not self.speak_task.done():
+            self.speak_task.cancel()
+        self.speak_task = asyncio.create_task(self._play(file_pcm(path), lambda: text, lambda: False, "idle",
+                                                         hold_s=0.5, engine=lambda: "file"))
+        try:
+            await self.speak_task
+        except asyncio.CancelledError:
+            pass
 
     async def speak_stream(self, speech) -> None:
         """Speak an answer while it's still being written (speech.SpeechStream)."""
