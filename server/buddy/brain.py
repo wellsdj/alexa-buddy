@@ -21,7 +21,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from .dates import spoken_dates
-from . import chats, homework, intents, loudness, timing, toolkit
+from . import chats, homework, honesty, intents, loudness, timing, toolkit
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -1145,6 +1145,17 @@ class Brain(Skills):
             model = res.model
             if not res.tool_calls:
                 text = res.content or _joined(confirmations)
+                claim = honesty.unbacked_claim(text, ctx.get("tool_log", []), request)
+                if claim and not ctx.get("honesty_asked"):
+                    # It says it did something, but no tool ran: ask once for it to be done properly (or admitted).
+                    ctx["honesty_asked"] = True
+                    log.warning("reply claimed it %s but no tool ran; asking again: %r", claim, text[:120])
+                    messages.append(res.assistant_message)
+                    messages.append({"role": "user", "content": honesty.NUDGE})
+                    continue
+                if claim:  # still claiming it: say plainly that it isn't done
+                    log.warning("reply still claimed it %s with no tool; replaced", claim)
+                    return Reply(honesty.FALLBACK, actions, model=model, intent=intent, streamed=False)
                 return Reply(text, actions, model=model, intent=intent, streamed=bool(heard) and bool(res.content))
             names = [c["function"]["name"] for c in res.tool_calls]
             if "think_harder" in names and tier != "smart":
