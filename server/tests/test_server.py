@@ -144,7 +144,7 @@ def test_token_protects_api_and_socket(settings, apis):
 def test_saving_a_key_says_whether_it_works(settings, apis):
     app = create_app(settings, apis.client(), None, apis.stt())
     with TestClient(app) as client:
-        old = client.post("/api/secrets", json={"name": "GROQ_API_KEY", "value": "gsk_right"})
-        assert old.status_code == 400  # Groq is gone
+        gq = client.post("/api/secrets", json={"name": "GROQ_API_KEY", "value": "gsk_right"})
+        assert gq.status_code == 200 and gq.json()["keys"]["GROQ_API_KEY"]["set"]
         el = client.post("/api/secrets", json={"name": "ELEVENLABS_API_KEY", "value": "sk_x"}).json()
         assert el["check"]["message"] == "ElevenLabs key works. 8,800 characters left this month."

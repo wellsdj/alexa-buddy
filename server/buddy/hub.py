@@ -41,6 +41,8 @@ from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
 from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
+from .ainews import AiNews
+from .groq import GroqLLM
 from .contacts import ContactBook
 from .listening import ContextJudge, finished, looks_like_answer, plainly_a_request
 from .messaging import Messenger
@@ -746,6 +748,8 @@ class Hub:
         self.settings = settings
         d = settings.data_dir
         self.llm = ClaudeLLM(settings, claude_http)  # Buddy's brain
+        self.groq = GroqLLM(settings, http)  # a free helper for small, non-personal text jobs
+        self.ainews = AiNews(settings, http)  # the daily "anything new in AI?" look (no tokens)
         self.judge = ContextJudge(settings, self.llm)  # is room talk meant for Buddy? (rules, then a quick check)
         self.stt = stt or LocalSTT(settings)
         self.voiceid = VoiceID(settings.data_dir)  # knows who is speaking
@@ -776,6 +780,7 @@ class Hub:
         self.contacts = ContactBook(d / "contacts.json")
         self.memory_mgr.contacts = self.contacts
         self.brain = Brain(settings, self.llm, self.alarms, self.memory, self.memory_mgr, self.weather)
+        self.brain.ainews = self.ainews
         self.brain.contacts = self.contacts
         self.line = TwilioLine(settings)
         self.brain.messenger = Messenger(settings, line=self.line)
@@ -1033,8 +1038,13 @@ class Hub:
                 await eleven.refresh_quota()
                 return eleven.quota_status == 200
 
+            async def news() -> bool:
+                if self.ainews.state.get("day") != self.brain.now().date().isoformat():
+                    await self.ainews.refresh()
+                return True
+
             await asyncio.gather(step("weather", weather()), step("claude", self.llm.warm()),
-                                 step("voice", voice()))
+                                 step("voice", voice()), step("news", news()))
             left = WARM_UP_MIN_S - (time.monotonic() - start)
             if left > 0:
                 await asyncio.sleep(left)  # at least one slow fade, so it doesn't just flicker
@@ -1047,7 +1057,20 @@ class Hub:
         took = round(time.monotonic() - start, 1)
         self.record("warm_up", seconds=took, **results)
         log.info("warm-up done in %.1f s: %s", took, results)
+        self._soon(self.deliver_ai_news(s))  # the first switch-on of the day: anything new in AI?
         return results
+
+    async def deliver_ai_news(self, s: "Session | None" = None) -> bool:
+        """Say today's AI news once (on waking, or in the evening) if there is any. Costs no tokens."""
+        today = self.brain.now().date().isoformat()
+        text = self.ainews.pending(today)
+        s = s or next(iter(self.devices()), None)
+        if not text or s is None or not self.awake:
+            return False
+        if await self.announce(s, text, note="(This was my daily AI news, said on my own.)"):
+            self.ainews.mark_said(today)
+            return True
+        return False
 
     async def mic_test(self, viewer: Session, on: bool, target: str, enroll: str = "", mode: str = "") -> None:
         """Start or stop the live mic test. target: "me" (this browser) or a desk unit's session id.
@@ -1514,6 +1537,10 @@ class Hub:
                     self._save_morning(state)
                 elif now.hour >= 5 and time.time() - self.weather_ready[0] > 3600:
                     await self.prepare_weather()  # keep it fresh through the day
+                if now.hour >= 5 and self.ainews.state.get("day") != today:
+                    await self.ainews.refresh()  # free public lists, once a day
+                if (now.hour, now.minute) >= (18, 30) and self.ainews.pending(today):
+                    await self.deliver_ai_news()  # not said this morning: the evening moment
                 busy = self.online.busy or state.get("blocked_day") == today
                 if now.hour >= 5 and state.get("homework_day") != today and not busy:
                     from .school_calendar import SchoolCalendar
@@ -2216,6 +2243,8 @@ class Hub:
         kind = act.get("type")
         if kind == "sleep":
             self.set_awake(False)
+            if self.music is not None and self.music.active:
+                self.music.pause()  # "off" means off: the music stops too (it can be resumed by asking)
         elif kind == "volume":
             await self.broadcast({"type": "volume", "level": act["level"]})
         elif kind == "sound":  # e.g. the "message sent" sound, played before Buddy says so
@@ -2601,6 +2630,7 @@ class Hub:
                          for s in self.sessions.values()],
             "version": version.UPDATE_NUMBER,
             "spend": spend.get(self.settings).summary(),
+            "groq": self.groq.status(),
             "keys": self.settings.secret_status(),
             "llm": self.llm_status(),
             "stt": self.stt.status(),

@@ -641,6 +641,8 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         settings.set_secret(name, value)
         if name in ("STUDY_SYNC_KEY", "GMAIL_APP_PASSWORD", "TWILIO_AUTH_TOKEN"):
             code, message = (200 if value else None), ("Saved." if value else "Removed.")
+        elif name == "GROQ_API_KEY":
+            code, message = (await hub.groq.check()) if value else (None, "Groq key removed. Small jobs go to Claude.")
         elif name == "ANTHROPIC_API_KEY":
             code, message = (await hub.llm.check()) if value else (
                 None, "Claude key removed. Buddy can't answer questions until you add one.")

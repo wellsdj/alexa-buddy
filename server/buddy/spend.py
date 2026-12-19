@@ -19,6 +19,7 @@ log = logging.getLogger("buddy.spend")
 
 # (input, output) dollars per million tokens, by the start of the model name. First match wins.
 PRICES: list[tuple[str, tuple[float, float]]] = [
+    ("groq/", (0.0, 0.0)),  # Groq's free plan: counted as calls, not money
     ("claude-haiku", (1.0, 5.0)),
     ("claude-sonnet", (3.0, 15.0)),
     ("claude-opus", (5.0, 25.0)),

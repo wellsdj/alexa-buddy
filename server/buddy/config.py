@@ -72,6 +72,9 @@ DEFAULTS: dict[str, Any] = {
     "play_hold_ms": 350,  # sound collected before Buddy starts playing a streamed answer (raise if it stutters)
     "warm_connections": True,
     "fast_haiku": True,
+    "groq_enabled": True,  # use Groq (free plan) for small, non-personal text jobs; needs a Groq key
+    "groq_model": "llama-3.1-8b-instant",  # change in Settings if Groq retires it
+    "groq_daily_calls": 300,  # stop leaning on Groq after this many calls a day (the free plan has limits)
     "lean_tools": True,  # show Claude only the tools a request needs (cheaper); more_tools fetches the rest
     # Stage 4: only short, plain commands are answered by rule; everything else is Claude's. Off: the old way.
     "one_brain": True,
@@ -109,12 +112,13 @@ DEFAULTS: dict[str, Any] = {
     "device_token": "",
 }
 
-SECRET_KEYS = ("ELEVENLABS_API_KEY", "ANTHROPIC_API_KEY", "STUDY_SYNC_KEY", "GMAIL_APP_PASSWORD", "TWILIO_AUTH_TOKEN")
+SECRET_KEYS = ("ELEVENLABS_API_KEY", "ANTHROPIC_API_KEY", "GROQ_API_KEY", "STUDY_SYNC_KEY", "GMAIL_APP_PASSWORD",
+               "TWILIO_AUTH_TOKEN")
 
 # No request runs longer than this: after an hour it's cancelled and cleaned up, whatever it was doing.
 MAX_REQUEST_SECONDS = 60 * 60
 
-RETIRED_SECRETS = ("GROQ_API_KEY",)  # dropped when settings load, and gone from the file at the next save
+RETIRED_SECRETS: tuple = ()  # old keys dropped when settings load, and gone from the file at the next save
 
 
 class Settings:

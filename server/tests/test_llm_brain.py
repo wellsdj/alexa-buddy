@@ -166,5 +166,5 @@ def test_quick_prompt_is_short_and_split_for_caching(settings, apis, claude):
     assert "Now:" in system[1]["text"] and "#1 Allergic to peanuts." in system[1]["text"]
     # The unchanging part is cached, so a list of skills is cheap. 6500 since Dec 2026: rules for using the whole
     # conversation (never re-asking, guessing past mishearings) were worth the extra. 6900: guessing harder at misheard
-    # words, and knowing there's no Spotify. 7600: being properly funny (asked for).
-    assert len(system[0]["text"]) < 7600
+    # words, and knowing there's no Spotify. 7600: being properly funny (asked for). 7700: Buddy owns its alarms (never "was never set").
+    assert len(system[0]["text"]) < 7700

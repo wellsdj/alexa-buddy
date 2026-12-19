@@ -35,16 +35,16 @@ def test_phrase_rules_decide_and_no_model_is_asked(settings, apis):
 def test_groq_is_gone(settings):
     import buddy.llm as llm
     from buddy.config import DEFAULTS, SECRET_KEYS
-    assert not hasattr(llm, "GroqLLM")
-    assert "GROQ_API_KEY" not in SECRET_KEYS
+    assert not hasattr(llm, "GroqLLM")  # the old all-purpose Groq brain stays gone; groq.py is a small-jobs helper
+    assert "GROQ_API_KEY" in SECRET_KEYS
     assert not {"fast_model", "smart_model", "fallback_models"} & set(DEFAULTS)
 
 
-def test_an_old_groq_key_is_dropped_on_load(tmp_path):
+def test_a_stored_groq_key_is_kept_and_old_model_settings_still_dropped(tmp_path):
     import json
     from buddy.config import Settings
     (tmp_path / "secrets.json").write_text(json.dumps({"GROQ_API_KEY": "gsk_old", "ANTHROPIC_API_KEY": "sk-ant"}))
     (tmp_path / "settings.json").write_text(json.dumps({"fast_model": "openai/gpt-oss-20b", "volume": 4}))
     s = Settings(tmp_path)
-    assert s.secret("GROQ_API_KEY") in ("", None) and s.secret("ANTHROPIC_API_KEY") == "sk-ant"
+    assert s.secret("GROQ_API_KEY") == "gsk_old" and s.secret("ANTHROPIC_API_KEY") == "sk-ant"
     assert s.get("fast_model") is None and s["volume"] == 4

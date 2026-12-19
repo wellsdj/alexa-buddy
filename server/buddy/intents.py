@@ -107,9 +107,10 @@ def about_buddy(text: str) -> bool:
 _OFF_CORE = (r"(turn|switch|power|shut) (yourself |it )?(off|down)|(you can )?(turn|switch) off|off|"
              r"power down|go (to sleep|away|quiet)|sleep|shut up|be quiet|quiet|silence|hush|shush|"
              r"stop (listening|talking|it)|leave me alone|that'?s (all|it|enough)|enough|i'?m (done|good|fine)|"
-             r"we'?re done|(good)?bye|see you( later)?|later|you can go|off you go|that'?ll do|done")
+             r"we'?re done|(good)?bye|see you( later)?|later|you can go|off you go|that'?ll do|done|all good|nothing else|"
+             r"that'?s everything|(good|nighty|night) ?night|talk (to you )?later|catch you later|ta ?ra")
 _OFF = re.compile(
-    r"((ok|okay|alright|all right|right|yeah|yes|cool|great|fine|thanks|thank you|cheers|buddy|please|"
+    r"((ok|okay|alright|all right|right|yeah|yes|no|cool|great|fine|thanks|thank you|cheers|buddy|please|"
     r"now|just|you can|can you|could you|and|so|well|oh|um|uh|never ?mind|actually|anyway|"
     r"anybody|everybody|nobody|body|bud)[ ,]*)*"
     r"(" + _OFF_CORE + r")"
@@ -333,6 +334,10 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
                      r" (.+)|(?:note for|for) the check ?-?up[:,]? (.+)", t)
     if m:
         return Intent("checkup", {"action": "add", "note": m.group(1) or m.group(2)})
+    if len(t.split()) <= 12 and re.search(
+            r"\bai news\b|\b(any|what'?s|anything) new (in )?(ai|a\.i\.)\b|\bnew (ai|a\.i\.|frontier|language) models?\b|"
+            r"\bany new models?\b|\bnew models? (out|released|come out|coming out)\b", t):
+        return Intent("ai_news")
     if re.fullmatch(r"(do|run)( a| your| the)? (daily )?check ?-?up|what (do you|does buddy) need( to)? work on|"
                     r"what needs work|read( me)? the check ?-?up", t):
         return Intent("checkup", {"action": "read"})

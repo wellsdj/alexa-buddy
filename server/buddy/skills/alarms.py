@@ -93,7 +93,7 @@ class AlarmSkill:
             if not uniq:
                 return "You don't have any timers running."
         if not uniq:
-            return "You don't have any alarms, timers or reminders set."
+            return "You don't have any alarms, timers or reminders set right now (one that already went off is gone from the list)."
         descs = [self.alarms.describe(x, now) for x in uniq[:6]]
         head = f"You have {len(uniq)}: " if len(uniq) > 1 else "You have "
         body = ", ".join(descs[:-1]) + (", and " if len(descs) > 1 else "") + descs[-1]

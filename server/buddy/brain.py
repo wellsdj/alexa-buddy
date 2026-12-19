@@ -196,6 +196,19 @@ class Conversation:
         return conv
 
 
+# Buddy closing the conversation itself ("Anytime.", "Talk later!", "Sleep well."): no listening for an answer after it,
+# so the blue light doesn't come back on for nothing (check-up, 15 Dec). A question always keeps it open.
+_SIGN_OFF = re.compile(r"(?:^|[.!]\s+)(?:no worries|no problem|any ?time|you'?re (?:very |most )?welcome|my pleasure|"
+                       r"talk (?:to you )?(?:later|soon)|speak (?:to you )?(?:later|soon)|see you(?: later| soon| tomorrow)?|"
+                       r"catch you later|bye(?: for now)?|goodbye|good ?night|sleep well|sweet dreams|take care|"
+                       r"have a (?:good|great|lovely|nice|brilliant)(?: \w+)?|enjoy(?: it| your \w+)?|cheers)\W*$", re.I)
+
+
+def signs_off(text: str) -> bool:
+    t = (text or "").strip()
+    return bool(t) and "?" not in t and bool(_SIGN_OFF.search(t))
+
+
 CHECK_TOOLS = {"school", "timetable", "get_weather", "web_search", "set_reminder", "list_alarms", "notes",
                "study_progress"}  # what a scheduled check may use
 ACTION_TOOLS = {"contact_someone", "set_alarm", "set_timer", "set_reminder", "schedule_check", "cancel_alarm", "remember", "forget",
@@ -224,6 +237,7 @@ What you remember about the user (numbers are ids for editing):
 {memories}
 Rules:
 - Use tools for alarms, timers, reminders, weather, memory, volume, music and changing your voice. Times are 24h HH:MM local.
+- Alarms are yours: you set them with tools, so never say one "was never set". A gone one went off or was cancelled: say so and offer to set it again. To change one, list_alarms, cancel, set anew.
 - Music: you can't use Spotify any more (or any streaming site). You play the tracks in their music folder on the Mac.
 - Earlier chats: every conversation is saved. If they mention something you can't see here or in your memories, call past_chats before saying you don't remember.
 - Their words come through speech-to-text and are often wrong: work out the likeliest thing they meant from how it \
@@ -313,6 +327,7 @@ saying you couldn't, and then say what you tried.
 Tools:
 - Use them for alarms, timers, reminders, weather, memory, volume, music and changing your voice. Times are 24h \
 HH:MM local.
+- Alarms are yours: you set them with tools, so never say one "was never set". A gone one went off or was cancelled: say so and offer to set it again. To change one, list_alarms, cancel, set anew.
 - Earlier chats: every conversation is saved. If they mention something you can't see here or in your memories, call past_chats before saying you don't remember.
 - Going online: call go_online straight away with what they said. They don't need to give an exact address: a \
 name like "ClubSpark" or "a tennis court booking site near me" is enough, it finds the site itself.
@@ -569,7 +584,7 @@ class Brain(Skills):
         if reply.intent != "more_memory" and reply.intent != "memory_list":
             conv.pager = None
         mode = self.settings["follow_up"]
-        if mode == "always" and reply.text:
+        if mode == "always" and reply.text and not signs_off(reply.text):
             reply.follow_up = True
         elif mode == "questions" and reply.text.rstrip().endswith("?"):
             reply.follow_up = True
