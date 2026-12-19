@@ -343,6 +343,11 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
         return Intent("moment", {"kind": "morning"})
     if re.fullmatch(r"(?:give me |tell me )?(?:my |the )?evening (?:rundown|briefing|brief|recap)|what'?s on tomorrow|what have i got tomorrow", t):
         return Intent("moment", {"kind": "evening"})
+    if re.fullmatch(r"(?:what|which) (?:projects|folders) (?:do you|can you) (?:know|work (?:in|on)|have)|(?:list|show|read) (?:me )?(?:my |your |the )?projects", t):
+        return Intent("project", {"what": "list"})
+    m = re.fullmatch(r"(?:please )?(?:code )?(?:review|check|look over|find (?:any )?(?:flaws|bugs|problems) in) (?:the |my )?(.{2,40}?) (?:project|code|repo|codebase)", t)
+    if m:
+        return Intent("project", {"what": "review", "name": m.group(1)})
     _page = r"(?:what'?s next|the next list|next list|the roadmap|roadmap|the website|the progress page|the progress website|buddy'?s plan|the buddy plan|my buddy website)"
     m = re.fullmatch(r"(?:please )?(?:add|put) (.{3,300}?) (?:to|on|onto) " + _page, t) or \
         re.fullmatch(r"(?:please )?(?:add|put) (?:to|on) " + _page + r"[:,]? ?(.{3,300})", t)

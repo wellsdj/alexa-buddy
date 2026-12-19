@@ -463,6 +463,7 @@ class Brain(Skills):
         self.groq = None  # groq.GroqLLM, set by the hub: small talk and weather wording go there when it's ready
         self.health_fn = None  # async () -> str, set by the hub: "check yourself"
         self.moment_fn = None  # async (kind) -> str, set by the hub: the morning / evening rundown
+        self._projects = None  # projects.Projects, made when first needed
         self._habits = None  # habits.Habits, made when first needed
         self._progress = None  # progress.ProgressBoard (the progress website), made when first needed
         self._skillbook = None  # skillbook.Skillbook, made when first needed
@@ -759,6 +760,10 @@ class Brain(Skills):
             return Reply(random.choice(["Okay.", "Got it.", "Righto."]), intent="online")
         if p.get("intent") == "job_go":
             return await self.job_go_pending(text, conv, p)
+        if p.get("intent") == "model_choice":
+            return await self.model_pending(text, conv, p)
+        if p.get("intent") == "project_add":
+            return await self.project_add_pending(text, conv, p)
         if p.get("intent") == "habit_skill":
             return await self.habit_pending(text, conv, p)
         if p.get("intent") == "teach_skill":

@@ -21,6 +21,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import time
@@ -48,7 +49,20 @@ FIND_BAD = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint
 # moves things to the Trash instead of deleting them, so nothing here is final.
 WRITE_FLAGS = {"mkdir": {"-p"}, "touch": set(), "cp": {"-n", "-r", "-R", "-p"}, "mv": {"-n"}, "trash": set(),
                "write": set(), "append": set()}
-BUILTIN = {"write", "append", "trash"}      # done by Buddy itself, not by a program
+WRITE_FLAGS["replace"] = set()
+BUILTIN = {"write", "append", "trash", "replace"}      # done by Buddy itself, not by a program
+# Real projects (1.5): tests and git, only after a spoken yes to the plan. Never push, reset, checkout or delete.
+RUN_PROGS = {"git", "pytest", "python3", "npm"}
+GIT_READ = {"status", "diff", "log", "show", "branch"}
+GIT_WRITE = {"add", "commit"}
+GIT_FLAGS = {"status": {"-s", "--short", "-b", "--branch"},
+             "diff": {"--stat", "--staged", "--cached", "--name-only", "--name-status", "--shortstat"},
+             "log": {"--oneline", "--stat", "--name-only"}, "show": {"--stat", "--oneline", "--name-only"},
+             "branch": {"-a", "-v", "--show-current", "-vv"}, "add": {"-A", "--all"}, "commit": {"-m"}}
+PYTEST_FLAGS = {"-q", "-x", "-v", "-vv", "--tb=short", "--tb=line", "--tb=no", "--maxfail=1", "-rf"}
+RUN_COMMAND_S = 180
+SENSITIVE = re.compile(r"(^|/)(\.env[^/]*|\.ssh|\.aws|\.gnupg|id_(rsa|ed25519|ecdsa)[^/]*|[^/]*\.pem|[^/]*\.key|"
+                       r"secrets?\.json|credentials[^/]*|\.netrc|\.npmrc|\.pypirc)(/|$)", re.I)
 MAX_TEXT = 4096
 MAX_SUB = 6
 ACTIVE = {"planning", "waiting_for_yes", "running", "paused", "stuck", "checking"}
@@ -81,10 +95,12 @@ def check_command(command: str, root: Path) -> list[str]:
     if not argv:
         raise Refused("that step has no command")
     prog = argv[0]
-    if prog not in READ_ONLY and prog not in WRITE_FLAGS:
+    if prog not in READ_ONLY and prog not in WRITE_FLAGS and prog not in RUN_PROGS:
         raise Refused(f"{prog} isn't one of the commands I'm allowed to run")
     if any(c in command for c in "|;&><`$\n"):
         raise Refused("pipes, redirects and chaining aren't allowed")
+    if prog in RUN_PROGS:
+        return _check_run(argv, root)
     if prog in WRITE_FLAGS:
         return _check_write(argv, root)
     if prog == "find" and FIND_BAD & set(argv):
@@ -107,6 +123,8 @@ def check_command(command: str, root: Path) -> list[str]:
             else Path(os.path.expanduser(a)).resolve()
         if root != p and root not in p.parents:
             raise Refused(f"{a} is outside the folder I'm allowed to look in")
+        if SENSITIVE.search(str(p.relative_to(root)) if p != root else ""):
+            raise Refused(f"{a} looks like a secret (keys, passwords), so I won't open it")
     return argv
 
 
@@ -116,6 +134,8 @@ def _inside(a: str, root: Path) -> Path:
     p = (Path(expanded) if os.path.isabs(expanded) else root / expanded).resolve()
     if root != p and root not in p.parents:
         raise Refused(f"{a} is outside the folder I'm allowed to work in")
+    if p != root and SENSITIVE.search(str(p.relative_to(root))):
+        raise Refused(f"{a} looks like a secret (keys, passwords), so I won't touch it")
     return p
 
 
@@ -124,8 +144,15 @@ def _check_write(argv: list[str], root: Path) -> list[str]:
     flags = [a for a in rest if a.startswith("-") and a != "-"]
     args = [a for a in rest if a not in flags]
     bad = [f for f in flags if f not in WRITE_FLAGS[prog]]
-    if bad and prog not in ("write", "append"):
+    if bad and prog not in ("write", "append", "replace"):
         raise Refused(f"{prog} {bad[0]} isn't allowed")
+    if prog == "replace":
+        if len(rest) != 3 or not rest[1]:
+            raise Refused("replace needs a file, the exact old text, and the new text")
+        _inside(rest[0], root)
+        if len(rest[1]) + len(rest[2]) > MAX_TEXT:
+            raise Refused("that's too much text for one step")
+        return argv
     if prog in ("write", "append"):
         if len(rest) < 2:
             raise Refused(f"{prog} needs a file name and the text")
@@ -144,18 +171,87 @@ def _check_write(argv: list[str], root: Path) -> list[str]:
     return argv
 
 
+_REF = re.compile(r"^[A-Za-z0-9_./~^@-]+$")
+
+
+def _check_run(argv: list[str], root: Path) -> list[str]:
+    """git (looking, add, commit), pytest and npm test: the tools for working on a real project."""
+    prog = argv[0]
+    if prog == "git":
+        sub = argv[1] if len(argv) > 1 else ""
+        if sub not in GIT_READ | GIT_WRITE:
+            raise Refused(f"git {sub or '(nothing)'} isn't allowed; I can look, add and commit, never push or rewrite")
+        rest, i = argv[2:], 0
+        out = ["git", sub]
+        while i < len(rest):
+            a = rest[i]
+            if a.startswith("-"):
+                if re.fullmatch(r"-\d{1,3}", a) and sub == "log":
+                    out.append(a)
+                elif a == "-n" and sub == "log" and i + 1 < len(rest) and rest[i + 1].isdigit():
+                    out += [a, rest[i + 1]]; i += 1
+                elif a == "-m" and sub == "commit" and i + 1 < len(rest) and rest[i + 1].strip():
+                    out += [a, rest[i + 1][:300]]; i += 1
+                elif a in GIT_FLAGS[sub]:
+                    out.append(a)
+                else:
+                    raise Refused(f"git {sub} {a} isn't allowed")
+            elif sub == "commit":
+                raise Refused("git commit needs a message: -m \"what changed\"")
+            elif sub == "add" or a == ".":
+                _inside(a, root)
+                out.append(a)
+            elif _REF.match(a) and ".." not in a.replace("...", "").replace("..", "") or re.fullmatch(r"[\w~^@-]+\.\.\.?[\w~^@-]+", a):
+                out.append(a)
+            else:
+                raise Refused(f"I don't understand {a} in a git command")
+            i += 1
+        if sub == "commit" and "-m" not in out:
+            raise Refused("git commit needs a message: -m \"what changed\"")
+        if sub == "add" and len(out) == 2:
+            raise Refused("git add needs something to add")
+        return out
+    if prog == "npm":
+        if argv[1:] in (["test"], ["run", "test"]):
+            return argv
+        raise Refused("npm: I can only run the tests (npm test)")
+    rest = argv[1:] if prog == "pytest" else argv[3:] if argv[:3] == ["python3", "-m", "pytest"] else None
+    if rest is None:
+        raise Refused("python3: I can only run the tests (python3 -m pytest)")
+    out, i = argv[:1] if prog == "pytest" else argv[:3], 0
+    while i < len(rest):
+        a = rest[i]
+        if a in PYTEST_FLAGS:
+            out.append(a)
+        elif a == "-k" and i + 1 < len(rest) and re.fullmatch(r"[\w .()-]{1,80}", rest[i + 1]):
+            out += [a, rest[i + 1]]; i += 1
+        elif a.startswith("-"):
+            raise Refused(f"pytest {a} isn't allowed")
+        else:
+            _inside(a.split("::")[0], root)
+            out.append(a)
+        i += 1
+    return out
+
+
 def is_write(command: str) -> bool:
+    """Anything that changes files or runs a project's code: planned first, and only after a yes."""
     try:
-        return bool(command.split()) and shlex.split(command)[0] in WRITE_FLAGS
+        argv = shlex.split(command)
     except ValueError:
         return False
+    if not argv:
+        return False
+    if argv[0] == "git":
+        return len(argv) > 1 and argv[1] not in GIT_READ
+    return argv[0] in WRITE_FLAGS or argv[0] in RUN_PROGS
 
 
 def trash_dir() -> Path:
     return Path(os.environ.get("BUDDY_TRASH") or Path.home() / ".Trash")
 
 
-def run_builtin(argv: list[str], root: Path) -> tuple[int, str]:
+def run_builtin(argv: list[str], root: Path, backup_dir: Path | None = None) -> tuple[int, str]:
     """write, append, trash: done in-process, inside the allowed folder, never overwriting."""
     prog = argv[0]
     root = root.resolve()
@@ -169,6 +265,20 @@ def run_builtin(argv: list[str], root: Path) -> tuple[int, str]:
             with open(target, "a") as f:
                 f.write(text)
             return 0, f"{'wrote' if prog == 'write' else 'added to'} {argv[1]}"
+        if prog == "replace":
+            target = _inside(argv[1], root)
+            if not target.is_file() or target.stat().st_size > 400_000:
+                return 1, f"{argv[1]} isn't a normal-sized text file"
+            text = target.read_text()
+            n = text.count(argv[2])
+            if n != 1:
+                return 1, (f"that text isn't in {argv[1]}" if n == 0 else f"that text appears {n} times in {argv[1]}, "
+                           "so I'm not sure which to change")
+            if backup_dir is not None:
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(target, backup_dir / f"{target.name}.{time.strftime('%H%M%S')}.bak")
+            target.write_text(text.replace(argv[2], argv[3], 1))
+            return 0, f"changed {argv[1]}" + (" (a backup is kept)" if backup_dir is not None else "")
         moved = []
         dest_dir = trash_dir()
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -202,6 +312,7 @@ class JobBoard:
         self.root = Path(root) if root else default_root()
         self.announce = announce            # async (text, listen) -> None, set by the brain (goes through hub.announce)
         self.thinker = None                 # async (task, words) -> text: research and writing steps (the old background jobs)
+        self.runner = None                  # async (step, root) -> text: reviews with a chosen model (projects.run_model_step)
         self.tasks: dict[str, asyncio.Task] = {}
         self.jobs: dict[str, dict] = {}
         self._load()
@@ -248,7 +359,14 @@ class JobBoard:
     def active(self) -> list[dict]:
         return [j for j in self.jobs.values() if j["status"] in ACTIVE]
 
-    def create(self, goal: str, steps: list[dict], plan_first: bool = False, ask: str = "") -> dict:
+    def _root(self, job: dict) -> Path:
+        return Path(job.get("root") or self.root)
+
+    def create(self, goal: str, steps: list[dict], plan_first: bool = False, ask: str = "",
+               root: Path | None = None, project: str = "") -> dict:
+        root = Path(root) if root else self.root
+        if not root.is_dir() and root != self.root:
+            raise Refused("that project folder isn't there any more")
         if len(steps) > MAX_STEPS:
             raise Refused(f"that's {len(steps)} steps and the limit is {MAX_STEPS}")
         if not steps:
@@ -258,12 +376,12 @@ class JobBoard:
             raise Refused("I've already got two jobs on the go")
         clean = []
         for s in steps:
-            clean.append(self._clean_step(s))
+            clean.append(self._clean_step(s, root))
         risky = any(is_write(s["command"]) for s in clean)
         if risky or len(clean) > 5:
             plan_first = True          # anything that changes files, or a long job, is planned and agreed first
-        self.root.mkdir(parents=True, exist_ok=True)
-        job = {"id": time.strftime("%Y%m%d-%H%M%S") + f"-{len(self.jobs) % 100:02d}", "goal": goal.strip()[:300],
+        root.mkdir(parents=True, exist_ok=True)
+        job = {"root": str(root), "project": project, "id": time.strftime("%Y%m%d-%H%M%S") + f"-{len(self.jobs) % 100:02d}", "goal": goal.strip()[:300],
                "status": "planning", "steps": clean, "notes": [], "created": time.time(), "heartbeat": time.time(),
                "budget": {"steps": MAX_STEPS, "seconds": MAX_JOB_S, "used_s": 0.0}, "note": "", "writes": risky,
                "ask": ask.strip()[:200]}
@@ -272,20 +390,22 @@ class JobBoard:
         self.log(job, event="created", goal=job["goal"], steps=len(clean))
         return job
 
-    def _clean_step(self, s: dict) -> dict:
+    def _clean_step(self, s: dict, root: Path) -> dict:
         text = str(s.get("text") or s.get("command") or "step").strip()[:200]
         cmd = str(s.get("command") or "").strip()
         if cmd:
-            check_command(cmd, self.root)   # refused here, at planning time, not half way through
+            check_command(cmd, root)   # refused here, at planning time, not half way through
         think = str(s.get("think") or "").strip()[:4000]
+        attach = [str(x)[:200] for x in (s.get("attach") or [])][:60]
+        model = str(s.get("model") or "")[:12]
         verify = str(s.get("verify") or "").strip()
         if verify:
-            check_command(verify, self.root)
+            check_command(verify, root)
             if is_write(verify):
                 raise Refused("a check can only look, not change anything")
         sub = [str(x).strip()[:80] for x in (s.get("sub") or []) if str(x).strip()][:MAX_SUB]
         return {"text": text, "command": cmd, "parallel": bool(s.get("parallel")), "long": bool(s.get("long")),
-                "think": think, "words": int(s.get("words") or 110),
+                "think": think, "words": int(s.get("words") or 110), "attach": attach, "model": model,
                 "verify": verify, "expect": str(s.get("expect") or "")[:80], "sub": sub, "checked": None,
                 "status": "todo", "output": "", "exit": None, "seconds": None}
 
@@ -316,7 +436,7 @@ class JobBoard:
         elif op == "add":
             if len(steps) >= MAX_STEPS:
                 raise Refused("that's the most steps a job can have")
-            new = self._clean_step({"text": text, "command": command})
+            new = self._clean_step({"text": text, "command": command}, self._root(job))
             at = min(max(i, 0), len(steps)) if n else len(steps)
             if at < len(steps) and steps[at]["status"] != "todo":
                 at = max(at, max((k for k, s in enumerate(steps) if s["status"] != "todo"), default=-1) + 1)
@@ -433,9 +553,12 @@ class JobBoard:
         if step.get("think"):            # research or writing: the old background jobs, now on the same board
             began = time.monotonic()
             try:
-                if self.thinker is None:
+                if not (step.get("model") and self.runner is not None) and self.thinker is None:
                     raise RuntimeError("nothing to think with")
-                text = await asyncio.wait_for(self.thinker(step["think"], step.get("words", 110)), timeout=THINK_LIMIT_S)
+                if step.get("model") and self.runner is not None:      # a review: the chosen model reads the project's files
+                    text = await asyncio.wait_for(self.runner(step, self._root(job)), timeout=THINK_LIMIT_S)
+                else:
+                    text = await asyncio.wait_for(self.thinker(step["think"], step.get("words", 110)), timeout=THINK_LIMIT_S)
                 step.update(status="done" if text else "failed", output=text or "no answer", exit=0 if text else 1)
             except asyncio.CancelledError:
                 step["status"] = "todo"
@@ -452,9 +575,12 @@ class JobBoard:
         began = time.monotonic()
         limit = LONG_COMMAND_S if step["long"] else COMMAND_S
         try:
-            argv = check_command(step["command"], self.root)   # checked again: an edit may have changed it
+            root = self._root(job)
+            argv = check_command(step["command"], root)   # checked again: an edit may have changed it
+            if argv[0] in RUN_PROGS:
+                limit = RUN_COMMAND_S
             if argv[0] in BUILTIN:
-                code, out = run_builtin(argv, self.root)
+                code, out = run_builtin(argv, root, self.dir / job["id"] / "backups")
                 step.update(exit=code, output=out, status="done" if code == 0 else "failed")
                 await self._verify(job, step)
                 step["seconds"] = round(time.monotonic() - began, 2)
@@ -464,8 +590,8 @@ class JobBoard:
             if argv[0] in ("cp", "mv") and "-n" not in argv:
                 argv.insert(1, "-n")                           # never overwrite a file that's already there
             proc = await asyncio.create_subprocess_exec(
-                *argv, cwd=str(self.root), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                stdin=asyncio.subprocess.DEVNULL)
+                *argv, cwd=str(root), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                stdin=asyncio.subprocess.DEVNULL, env=_clean_env())
         except Refused as e:
             step.update(status="failed", output=str(e), exit=None)
             self.log(job, event="refused", step=step["text"], why=str(e))
@@ -500,8 +626,8 @@ class JobBoard:
         if step["status"] != "done" or not step.get("verify"):
             return
         try:
-            argv = check_command(step["verify"], self.root)
-            proc = await asyncio.create_subprocess_exec(*argv, cwd=str(self.root), stdout=asyncio.subprocess.PIPE,
+            argv = check_command(step["verify"], self._root(job))
+            proc = await asyncio.create_subprocess_exec(*argv, cwd=str(self._root(job)), env=_clean_env(), stdout=asyncio.subprocess.PIPE,
                                                         stderr=asyncio.subprocess.STDOUT, stdin=asyncio.subprocess.DEVNULL)
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=COMMAND_S)
             text = _trim(out)
@@ -569,7 +695,10 @@ class JobBoard:
         steps = job["steps"]
         changes = sum(1 for s in steps if is_write(s["command"]))
         risk = (f"{changes} of them change files, none can delete for good" if changes else "none of them change anything")
-        return f"{len(steps)} steps, {risk}. {self.plan_text(job)} Want me to go?"
+        runs = any(s["command"].split()[:1] in (["pytest"], ["python3"], ["npm"]) for s in steps if s["command"])
+        where = f" in {job['project']}" if job.get("project") else ""
+        extra = " Running the tests runs that project's own code." if runs else ""
+        return f"{len(steps)} steps{where}, {risk}.{extra} {self.plan_text(job)} Want me to go?"
 
     def status_text(self, job: dict | None = None) -> str:
         job = job or self.latest()
@@ -618,7 +747,17 @@ class JobBoard:
         lines = ["Your jobs right now (this record is the truth; answer from it, never from memory):"]
         for j in live[-2:]:
             lines.append("- " + self.status_text(j) + " " + self.plan_text(j)[len(j["goal"]) + 2:][:400])
+            if j.get("project"):
+                lines.append(f"  (in the project {j['project']})")
         return "\n".join(lines)
+
+
+def _clean_env() -> dict:
+    """Programs started for a job get only what they need: none of Buddy's own settings or keys."""
+    keep = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SHELL")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_PAGER="cat", PAGER="cat", GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
+    return env
 
 
 def _first_line(text: str, n: int = 100) -> str:

@@ -74,6 +74,12 @@ DEFAULTS: dict[str, Any] = {
     "fast_haiku": True,
     "groq_enabled": True,  # use Groq (free plan) for small, non-personal text jobs; needs a Groq key
     "moments_on": True,  # an evening rundown said once a day from 7pm (skipped when voice credits are low)
+    "projects": {},  # folders Buddy may work in besides ~/BuddyTest: {"name": "/path"} (added by voice, with a yes)
+    "inbox_on": True,  # watch Gmail (read only) for the senders in inbox_watch; needs the Gmail app password
+    "inbox_watch": [  # who to tell you about: a label to say, and a pattern matched against the From line
+        {"label": "Vinted", "pattern": "vinted"},
+        {"label": "Claude", "pattern": "anthropic|claude"},
+        {"label": "Matthew de Tere", "pattern": "matt?hew.{0,4}de.?t[eè]rr?[eè]?"}],
     "groq_model": "openai/gpt-oss-20b",  # change in Settings if Groq retires it
     "groq_daily_calls": 300,  # stop leaning on Groq after this many calls a day (the free plan has limits)
     "lean_tools": True,  # show Claude only the tools a request needs (cheaper); more_tools fetches the rest

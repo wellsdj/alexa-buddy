@@ -50,6 +50,10 @@ GROUPS: dict[str, tuple[str, tuple[str, ...], re.Pattern]] = {
         "the progress website: add to what's next, add a to-do for them, move something to shipped, read what's next",
         ("progress",),
         re.compile(r"\b(web ?site|progress page|roadmap|what'?s next|next list|buddy'?s plan|the plan)\b", re.I)),
+    "projects": (
+        "their code projects: list, add, BUDDY.MD rules, review code (job tool also changes files and runs tests there)",
+        ("project",),
+        re.compile(r"\b(project|projects|repo|repository|code|codebase|buddy\.? ?md|review|git|commit|pytest|tests?)\b", re.I)),
     "study": (
         "revision progress, saving notes, cooking mode, planning a day, looking back at earlier chats",
         ("study_progress", "notes", "cooking", "plan_day", "past_chats"),

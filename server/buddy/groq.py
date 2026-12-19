@@ -105,16 +105,16 @@ class GroqLLM:
         return f"Groq HTTP {status}"
 
     # ---- the one thing it does ----
-    async def small(self, system: str, prompt: str, *, max_tokens: int = 200) -> str:
+    async def small(self, system: str, prompt: str, *, max_tokens: int = 200, model: str = "", effort: str = "low") -> str:
         """One small text job. Raises LLMError if Groq can't do it right now (the caller then uses Claude)."""
         if not self.ready():
             raise LLMError(self.last_error or "Groq isn't available")
-        model = str(self.settings["groq_model"])
+        model = model or str(self.settings["groq_model"])
         body = {"model": model, "max_tokens": max_tokens, "temperature": 0.7,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
         if model.startswith("openai/gpt-oss"):
             # A thinking model: think only a little, and keep the thinking out of the reply (it counts as tokens).
-            body.update(reasoning_effort="low", include_reasoning=False, max_tokens=max(max_tokens, 400))
+            body.update(reasoning_effort=effort, include_reasoning=False, max_tokens=max(max_tokens, 400))
         try:
             r = await self._client().post(f"{BASE}/chat/completions", headers=self._headers(), json=body)
         except httpx.HTTPError as e:

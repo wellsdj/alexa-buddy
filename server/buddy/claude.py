@@ -183,7 +183,8 @@ class ClaudeLLM:
 
     async def chat(self, messages: list[dict], *, tier: str = "fast", tools: list[dict] | None = None,
                    json_mode: bool = False, max_tokens: int = 600, temperature: float | None = None,
-                   builtin_tools: list[dict] | None = None, on_text=None, kind: str = "") -> ClaudeResult:
+                   builtin_tools: list[dict] | None = None, on_text=None, kind: str = "",
+                   effort: str = "") -> ClaudeResult:
         """on_text: called with each bit of the answer's text as Claude writes it (streaming)."""
         # temperature and builtin_tools are Groq knobs; Claude only takes default sampling.
         api = self._api()
@@ -201,9 +202,11 @@ class ClaudeLLM:
             # Thinking counts towards max_tokens, so leave room for it on top of the reply.
             "max_tokens": max(4096, max_tokens + 2048),
             "messages": msgs,
-            "output_config": {"effort": EFFORT.get(tier, "low")},
+            "output_config": {"effort": effort or EFFORT.get(tier, "low")},
         }
-        if self.settings["fast_haiku"] and tier != "smart" and model.startswith("claude-haiku-5"):
+        if effort:
+            params["max_tokens"] = max(4096, max_tokens + 2048)   # a deliberate "think a bit more" job: leave the room
+        elif self.settings["fast_haiku"] and tier != "smart" and model.startswith("claude-haiku-5"):
             # Everyday answers: no thinking first (Haiku 5.x allows it off at low effort), so the first
             # word comes sooner, and a low cap since spoken answers are a sentence or two.
             params["thinking"] = {"type": "disabled"}

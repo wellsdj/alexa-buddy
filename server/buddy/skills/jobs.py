@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import re
 
-from .. import intents
+from .. import intents, projects
 from ..jobboard import JobBoard, Refused
 from .base import Reply
 
 HOW = ("Run commands in their test folder (~/BuddyTest) and report back. You write the steps; a small program runs "
        "them (nothing costs while they run) and tells them when it's done. Look: ls, cat, head, tail, wc, du, df, grep, "
        "find, file, stat, sort, uniq, date. Change things (always planned and agreed first): mkdir, touch, cp, mv, "
-       "write FILE TEXT (a new file), append FILE TEXT, trash PATH (to the Trash, never a real delete). No pipes or "
+       "write FILE TEXT (a new file), append FILE TEXT, replace FILE OLD NEW (one exact change, backed up), trash PATH (to the Trash, never a real delete). In a project: "
+       "git status/diff/log/show/branch, git add, git commit -m MSG, pytest, python3 -m pytest, npm test; never push. No pipes or "
        "redirects. Give a step a `verify` look-command (and `expect` text) so it only counts as done when it checks "
        "out, and `sub` lines for its small to-dos. Put `parallel` on steps that don't depend on each other. Also: "
        "status, plan, why (what step n did), details (step n's sub-steps), edit, pause, resume, stop, go.")
@@ -31,6 +32,7 @@ class JobsSkill:
                 "sub": {"type": "array", "items": {"type": "string"}, "description": "this step's small to-dos"}},
                 "required": ["text"]}},
             "plan_first": {"type": "boolean", "description": "start: only plan, run when they say yes"},
+            "project": {"type": "string", "description": "start: the name of one of their projects (see the project tool) to work in instead of the test folder"},
             "op": {"type": "string", "enum": ["add", "skip", "remove", "goal"], "description": "edit: what to change"},
             "n": {"type": "integer", "description": "the step number (from 1)"},
             "text": {"type": "string"}, "command": {"type": "string"}},
@@ -52,13 +54,21 @@ class JobsSkill:
         action = a.get("action", "status")
         try:
             if action == "start":
-                job = b.create(str(a.get("goal") or "that job"), list(a.get("steps") or []), bool(a.get("plan_first")))
+                root, pname, rules = None, "", ""
+                if a.get("project"):
+                    found = self.projects.resolve(str(a["project"]))
+                    if found is None:
+                        return "unknown project", f"I don't know a project called {a['project']}. " + self.projects.list_text(), []
+                    pname, root = found
+                    rules = projects.notes(root)
+                job = b.create(str(a.get("goal") or "that job"), list(a.get("steps") or []), bool(a.get("plan_first")),
+                               root=root, project=pname)
                 if job["status"] == "waiting_for_yes":
                     said = "Here's the plan. " + b.dry_run_text(job)
                     conv.pending = {"intent": "job_go", "job": job["id"]}
-                    return said, said, []
+                    return said + (f" (Project rules, BUDDY.MD: {rules})" if rules else ""), said, []
                 b.start(job["id"])
-                return "started", f"On it. {len(job['steps'])} step{'s' if len(job['steps']) != 1 else ''}.", []
+                return ("started" + (f". The project's own rules (BUDDY.MD), follow them: {rules}" if rules else "")), f"On it. {len(job['steps'])} step{'s' if len(job['steps']) != 1 else ''}.", []
             job = b.latest()
             if job is None:
                 return "no jobs", "I haven't got any jobs.", []
