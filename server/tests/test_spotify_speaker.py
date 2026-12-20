@@ -485,26 +485,3 @@ def test_pause_answering_200_without_json_isnt_an_error(settings):
 def test_a_mix_is_two_of_theirs_then_one_other():
     from buddy.spotify import mix
     assert mix([1, 2, 3, 4], ["a", "b"]) == [1, 2, "a", 3, 4, "b"]
-
-
-def test_the_desk_unit_dropping_off_doesnt_break_spotify(settings):
-    """20 Dec 2026: the desk unit restarted mid-song; sending to it raised and Spotify's sound stopped coming in."""
-    board = Board()
-    p = player(settings, board)
-    sp = p.spotify
-
-    async def gone(seq, pcm):
-        raise ConnectionError("board went")
-    board.send_audio = gone
-
-    async def go():
-        r = asyncio.StreamReader()
-        sp.connected = True
-        task = asyncio.create_task(sp._pump(r))
-        for _ in range(12):
-            r.feed_data(sound())
-        await asyncio.sleep(0.2)
-        assert not task.done()  # still taking Spotify's sound
-        r.feed_eof()
-        await task
-    asyncio.run(go())

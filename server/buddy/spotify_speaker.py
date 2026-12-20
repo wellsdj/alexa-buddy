@@ -313,14 +313,9 @@ class SpotifySpeaker:
                 if len(stream["pre"]) < PREROLL_S * stream["rate"] * 2:
                     continue
                 pcm, stream["pre"], stream["started"] = stream["pre"], b"", True
-            try:
-                for s in stream["to"]:
-                    for i in range(0, len(pcm), 3200):
-                        await s.send_audio(stream["seq"][s.id], pcm[i:i + 3200])
-            except Exception as e:  # noqa: BLE001 - the desk unit dropped off (20 Dec: it restarted): start afresh
-                log.info("spotify: the desk unit went (%s): the stream starts again when it's back", type(e).__name__)
-                stream, self.playing = None, False
-                continue
+            for s in stream["to"]:
+                for i in range(0, len(pcm), 3200):
+                    await s.send_audio(stream["seq"][s.id], pcm[i:i + 3200])
             stream["sent"] += len(pcm)
             self.bytes_out += len(pcm)
             self.playing = True
