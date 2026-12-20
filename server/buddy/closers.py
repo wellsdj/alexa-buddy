@@ -36,6 +36,37 @@ _OFFER = re.compile(r"^\W*(?:or\s+|and\s+|so\s+)?(?:want(?: me)? to|do you want(
 _SENTENCES = re.compile(r"[^.!?]+[.!?]+[\"')\]]*|[^.!?]+$")
 
 
+# Commentary on how it's looking for the answer, which they don't need (Dec 2026: "I can't see that at first glance,
+# let me search deeper"). Only short sentences that are nothing but that; anything with an answer in it stays.
+_NARRATION = re.compile(
+    r"^\W*(?:(?:hmm|ok(?:ay)?|right|ah|so|alright|sure),?\s+)*(?:"
+    r"(?:let me|i'?ll|i will|i'?m going to|i'?m gonna|going to|just going to|i need to|give me a (?:sec|second|moment),?"
+    r"(?:\s+(?:and|while))?\s+i'?ll)\s+(?:just\s+)?(?:have a |take a |do a )?(?:(?:quick|proper|closer|better|deeper|"
+    r"wider|another|second|bit of a|little)\s+)*(?:look|search|dig|check|hunt|try|go|rummage|scan)"
+    r"(?:\s+(?:a bit|a little|a tad|some))?(?:\s+(?:deeper|further|harder|more|properly|again|around|online|the web|on the web|for (?:it|that|them|this)|"
+    r"into (?:it|that|this)|it up|that up|up)){0,3}|"
+    r".{0,60}\b(?:at first glance|straight off|straight away|first try|right away|on the first go)\b.{0,40}|"
+    r".{0,40}\b(?:search|dig|look) (?:deeper|further|harder|more widely)\b.{0,40}|"
+    r"(?:i'?m )?(?:not|still not) (?:finding|seeing) (?:it|that|anything) (?:yet|straight away)|"
+    r"i (?:can'?t|couldn'?t|don'?t) (?:see|find|spot) (?:it|that|anything) (?:yet|straight away|at first)"
+    r")(?:,?\s+(?:wells|mate|then))?\W*$", re.I)
+
+
+def is_narration(sentence: str) -> bool:
+    """A sentence that only says how Buddy is searching ("let me dig a bit deeper"), with no answer in it."""
+    s = (sentence or "").strip()
+    return len(s.split()) <= 16 and bool(_NARRATION.match(s))
+
+
+def drop_narration(text: str) -> str:
+    """The answer without its searching commentary. A reply that was only that is kept."""
+    parts = [p for p in _SENTENCES.findall(text or "") if p.strip()]
+    kept = [p for p in parts if not is_narration(p)]
+    if not kept or len(kept) == len(parts):
+        return text
+    return " ".join(p.strip() for p in kept)
+
+
 def is_filler(sentence: str) -> bool:
     """A closing line that asks nothing that needs answering."""
     return bool(_FILLER.match((sentence or "").strip()))

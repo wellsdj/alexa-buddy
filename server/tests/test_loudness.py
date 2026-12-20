@@ -45,5 +45,5 @@ def test_buddy_is_told_to_work_out_misheard_words(settings, apis, claude):
         system = system if isinstance(system, str) else " ".join(b["text"] for b in system)
         system = " ".join(system.split())
         assert "lemon for seven" in system and "send, book, pay" in system, fast
-        assert "Spotify (music, spotify = true) only if they say Spotify" in system, fast
+        assert "Music comes from their Spotify" in system or "Music: their Spotify" in system, fast
         claude.requests.clear()

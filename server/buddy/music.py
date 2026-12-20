@@ -360,11 +360,13 @@ class MusicPlayer:
         from .spotify import Spotify
         self.spotify.control = Spotify(settings)  # and Spotify's controls, once signed in ("play my jazz playlist")
         self.spotify.control.speaker = self.spotify
+        self.last_source = ""  # "spotify" or "folder": what "carry on" means
 
     # ---------- starting up ----------
     async def start(self) -> None:
         self.task = asyncio.create_task(self._pump())
         await self.spotify.start()
+        self.spotify.control.refresh_taste_soon()  # their top artists and liked songs, so Buddy knows their music
         try:
             n = await self.scan()
             log.info("music: %d tracks in %s", n, self.library.folder)

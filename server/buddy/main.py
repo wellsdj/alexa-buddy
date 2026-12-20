@@ -250,6 +250,7 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
             await hub.music.spotify.control.finish_login(code, state, spotify_redirect())
         except SpotifyError as e:
             return spotify_page("Spotify", str(e), 400)
+        asyncio.create_task(hub.music.spotify.control.refresh_taste())  # their top artists and liked songs
         who = hub.music.spotify.control.state.get("account")
         return spotify_page("Spotify connected", f"Connected{' as ' + who if who else ''}. You can close this tab "
                                                  "and ask Buddy to play one of your playlists on Spotify.")

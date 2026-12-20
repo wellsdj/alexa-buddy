@@ -46,6 +46,12 @@ class Spotify:
         self.speaker = None  # spotify_speaker.SpotifySpeaker: the "Buddy" speaker everything plays on
         self._lists: list[dict] = []
         self._lists_at = 0.0
+        self.taste_path = settings.data_dir / "spotify_taste.json"
+        try:
+            self.taste = json.loads(self.taste_path.read_text())  # what they listen to most, kept a day
+        except (OSError, ValueError):
+            self.taste = {}
+        self._tasting = False
         self.last_device = ""
         self.last_error = ""
 
@@ -234,10 +240,17 @@ class Spotify:
         if own:  # one of their own playlists comes first ("play my jazz playlist")
             await self._with_device("PUT", "/me/player/play", json={"context_uri": own["uri"]})
             return f"Playing your {own['name']} playlist." if await self._is_playing() else self._not_started()
+        self.refresh_taste_soon()
+        known = self.known_track(query) if kind in ("", "track") else None
+        if known:  # a song they love, by its name ("play Gravity"): theirs, not a stranger's cover
+            await self._with_device("PUT", "/me/player/play", json={"uris": [known["uri"]]})
+            if await self._is_playing():
+                return f"Playing {known['name']} by {known['artist']} on Spotify."
+            return self._not_started()
         kinds = [kind] if kind in ("track", "artist", "album", "playlist") else ["track", "artist", "playlist"]
         search = re.sub(r"^(some|a bit of|a little|a few|me)\s+", "", query.lower()) or query
-        found = await self._api("GET", "/search", params={"q": search, "type": ",".join(kinds), "limit": 5})
-        pick = _best(found or {}, query, kinds)
+        found = await self._api("GET", "/search", params={"q": search, "type": ",".join(kinds), "limit": 10})
+        pick = _best(self._known_first(found or {}), query, kinds)
         if not pick:
             return f"I couldn't find {query} on Spotify."
         item_kind, item = pick
@@ -298,6 +311,95 @@ class Spotify:
                 return p
         return next((p for p in lists if len(q) >= 3 and q in _norm(p["name"])), None)
 
+    # ---------- what they like (top artists and songs, liked songs), so Buddy knows their music ----------
+    def refresh_taste_soon(self) -> None:
+        if self.connected and not self._tasting and time.time() - float(self.taste.get("at", 0)) > 12 * 3600:
+            try:
+                asyncio.get_running_loop().create_task(self.refresh_taste())
+            except RuntimeError:
+                pass
+
+    async def refresh_taste(self) -> dict:
+        """Their top artists and songs (the last six months) and newest liked songs, from Spotify. Kept in
+        data/spotify_taste.json, refreshed twice a day at most."""
+        self._tasting = True
+        try:
+            def song(t):
+                return {"name": t.get("name", ""), "artist": ", ".join(a["name"] for a in t.get("artists", [])[:2]),
+                        "uri": t.get("uri", "")}
+            top_a = await self._api("GET", "/me/top/artists", params={"limit": 15, "time_range": "medium_term"}) or {}
+            top_t = await self._api("GET", "/me/top/tracks", params={"limit": 20, "time_range": "medium_term"}) or {}
+            liked = await self._api("GET", "/me/tracks", params={"limit": 50}) or {}
+            self.taste = {
+                "at": time.time(),
+                "artists": [a.get("name", "") for a in top_a.get("items") or [] if a],
+                "top": [song(t) for t in top_t.get("items") or [] if t and t.get("uri")],
+                "liked": [song(i["track"]) for i in liked.get("items") or [] if i and (i.get("track") or {}).get("uri")],
+                "playlists": [p["name"] for p in await self.my_playlists() if p["name"]][:30],
+            }
+            self.taste_path.write_text(json.dumps(self.taste, indent=1))
+            try:
+                self.taste_path.chmod(0o600)
+            except OSError:
+                pass
+            log.info("spotify: knows %d top artists, %d top songs, %d liked songs", len(self.taste["artists"]),
+                     len(self.taste["top"]), len(self.taste["liked"]))
+        except SpotifyError as e:
+            log.info("spotify: couldn't read their taste: %s", e)
+        finally:
+            self._tasting = False
+        return self.taste
+
+    def _songs(self) -> list[dict]:
+        return list(self.taste.get("top") or []) + list(self.taste.get("liked") or [])
+
+    def known_track(self, query: str) -> dict | None:
+        """One of their own top or liked songs, named ("Gravity", "Gravity by Lincoln", "the song Gravity")."""
+        q = re.sub(r"^(the (song|track|tune)|my (song|track))\s+", "", (query or "").lower().strip())
+        q = re.sub(r"\s+(song|track)$", "", q)
+        nq = _norm(q)
+        if len(nq) < 3:
+            return None
+        for s in self._songs():
+            n, a = _norm(s["name"]), _norm(s["artist"])
+            if nq in (n, n + a, n + "by" + a) or (nq.startswith(n) and len(n) >= 4 and a and a[:4] in nq[len(n):]):
+                return s
+        return None
+
+    def _known_first(self, found: dict) -> dict:
+        """Search results with their own songs and favourite artists moved to the front."""
+        uris = {s["uri"] for s in self._songs()}
+        artists = {_norm(a) for a in self.taste.get("artists") or []} | {_norm(s["artist"].split(",")[0])
+                                                                           for s in self._songs()}
+
+        def known(item: dict) -> bool:
+            names = [_norm(a.get("name", "")) for a in item.get("artists") or []] + [_norm(item.get("name", ""))]
+            return item.get("uri") in uris or any(n and n in artists for n in names)
+        out = dict(found)
+        for k in ("tracks", "artists", "albums"):
+            items = ((found.get(k) or {}).get("items")) or []
+            if items:
+                out[k] = {**found[k], "items": sorted([i for i in items if i], key=lambda i: not known(i))}
+        return out
+
+    def taste_line(self) -> str:
+        """For Claude: their music, in one line."""
+        t = self.taste
+        if not t:
+            return ""
+        parts = []
+        if t.get("artists"):
+            parts.append("top artists " + ", ".join(t["artists"][:12]))
+        songs = [f"{s['name']} by {s['artist']}" for s in (t.get("top") or [])[:10]]
+        if songs:
+            parts.append("most played " + "; ".join(songs))
+        liked = [f"{s['name']} by {s['artist']}" for s in (t.get("liked") or [])[:8]]
+        if liked:
+            parts.append("newest liked " + "; ".join(liked))
+        if t.get("playlists"):
+            parts.append("playlists " + ", ".join(t["playlists"][:20]))
+        return ("Their Spotify (what they know and like): " + ". ".join(parts) + ".")[:1400]
+
     async def playlist_names(self) -> str:
         names = [p["name"] for p in await self.my_playlists() if p["name"]][:12]
         if not names:
@@ -347,6 +449,25 @@ class Spotify:
 
     async def skip(self, back: bool = False) -> str:
         await self._with_device("POST", "/me/player/previous" if back else "/me/player/next")
+        return ""
+
+    async def shuffle(self, on: bool) -> str:
+        await self._with_device("PUT", f"/me/player/shuffle?state={'true' if on else 'false'}")
+        return "Shuffle's on." if on else "Shuffle's off."
+
+    async def repeat(self, mode: str) -> str:
+        """mode: "song", "all" (the playlist or album) or "" (off)."""
+        state = {"song": "track", "all": "context"}.get(mode, "off")
+        await self._with_device("PUT", f"/me/player/repeat?state={state}")
+        return {"track": "Looping this song.", "context": "Looping the playlist.", "off": "Looping's off."}[state]
+
+    async def seek(self, seconds: float, absolute: bool = False) -> str:
+        if absolute:
+            ms = max(0, int(seconds * 1000))
+        else:
+            st = await self._api("GET", "/me/player") or {}
+            ms = max(0, int(st.get("progress_ms") or 0) + int(seconds * 1000))
+        await self._with_device("PUT", f"/me/player/seek?position_ms={ms}")
         return ""
 
     async def set_volume(self, percent: int) -> str:

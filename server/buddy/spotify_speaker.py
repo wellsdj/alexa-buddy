@@ -253,6 +253,8 @@ class SpotifySpeaker:
                 self.holding = False
                 if time.monotonic() - self.last_sound > GAP_S + 0.6 and self.music.folder_active:
                     self.music.paused = True  # Spotify started: the folder music stops, not both at once
+                if time.monotonic() - self.last_sound > GAP_S + 0.6:
+                    self.music.last_source = "spotify"
                 self.last_sound = time.monotonic()
                 if stream is None:
                     rate = 32000 if all(_fw(s) >= (1, 2) for s in targets) else 16000

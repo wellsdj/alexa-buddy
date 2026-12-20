@@ -164,7 +164,7 @@ def test_pause_volume_a_bad_file_and_an_empty_folder(settings, monkeypatch):
 
 
 # ---------- Spotify is back (Dec 2026), through Buddy's own speaker ----------
-def test_spotify_only_when_asked_and_buddy_says_how(settings, apis, claude):
+def test_music_comes_from_spotify_and_the_folder_when_asked(settings, apis, claude):
     brain = make_brain(settings, apis, claude)
     played = []
 
@@ -192,7 +192,11 @@ def test_spotify_only_when_asked_and_buddy_says_how(settings, apis, claude):
     brain.music = FakePlayer()
     assert run(brain.handle("play parklife on spotify", Conversation())).text == "Playing parklife on Spotify."
     assert played == [("spotify", "parklife")]
-    assert run(brain.handle("play parklife", Conversation())).text == "Playing parklife."  # the folder
+    assert run(brain.handle("play parklife", Conversation())).text == "Playing parklife on Spotify."  # the default
+    assert run(brain.handle("play parklife from my music folder", Conversation())).text == "Playing parklife."
+    settings.update({"music_source": "folder"})  # "use my music folder by default"
+    assert run(brain.handle("play parklife", Conversation())).text == "Playing parklife."
+    settings.update({"music_source": "spotify"})
     run(brain.handle("stop", Conversation()))
     assert played[-1] == "paused"
     brain.music.spotify.control = SimpleNamespace(connected=False)  # speaker only: say how to use it
@@ -202,9 +206,10 @@ def test_spotify_only_when_asked_and_buddy_says_how(settings, apis, claude):
     claude.script = [claude_message(claude_text("Sure."))]
     run(brain.handle("can you connect to my spotify account please mate", Conversation()))
     req = claude.requests[-1]
-    assert "Spotify (music, spotify = true)" in " ".join(b["text"] for b in req["system"])
+    system = " ".join(" ".join(b["text"] for b in req["system"]).split())
+    assert "Music comes from their Spotify" in system and "folder = true" in system
     tool = next(t for t in req["tools"] if t["name"] == "music")
-    assert "spotify = true" in tool["description"] and "spotify" in tool["input_schema"]["properties"]
+    assert "from Spotify" in tool["description"] and "folder" in tool["input_schema"]["properties"]
 
 
 def test_music_words():

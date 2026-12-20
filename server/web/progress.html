@@ -152,7 +152,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
 
 <header class="hero wrap">
   <div class="label rv">Buddy · progress report · <span id="when"></span></div>
-  <h1 class="rv" style="--d:.06s">Buddy<br><b id="ver">0.1</b></h1>
+  <h1 class="rv" style="--d:.06s">Buddy<br><b id="ver">2</b></h1>
   <div class="sub rv" style="--d:.16s" id="headline"></div>
   <div class="stats" id="stats"></div>
 </header>
@@ -161,51 +161,6 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border:0;border-radiu
   <div class="wrap">
     <div class="label rv">01 · Shipped</div>
     <h2 class="rv">What changed.</h2>
-
-    <article class="glass row rv">
-      <div class="no">0.1<small>Version number</small></div>
-      <div><h3>Ask it which update it's on.</h3><p>"What version number are you on?" gets a clear answer however you word it. "Update number" works too, and the number shows on the status page.</p><div class="asked">So you can check an update really arrived.</div></div>
-      <div class="demo"><div class="chat" data-chat><div class="bub you">what version number are you on?</div><div class="bub bud">I'm on update number zero point five.</div></div></div>
-    </article>
-
-    <article class="glass row rv">
-      <div class="no">0.2<small>Cost meter</small></div>
-      <div><h3>Buddy counts what its thinking costs.</h3><p>Every call to Claude is logged with its size and an estimated price. Ask "what have I spent?" and it answers from that log, with no Claude call.</p><div class="asked">How much you'd used, and whether £10 would last.</div></div>
-      <div class="demo"><div class="meter" data-meter><i style="--h:34%"></i><i style="--h:58%"></i><i style="--h:22%"></i><i style="--h:71%"></i><i style="--h:46%"></i><i style="--h:30%"></i><i style="--h:64%"></i><i style="--h:40%"></i><i style="--h:26%"></i><i style="--h:52%"></i></div></div>
-    </article>
-
-    <article class="glass row rv">
-      <div class="no">0.3<small>Cheaper turns</small></div>
-      <div><h3>Claude sees only the tools a request needs.</h3><p>Every request used to carry the full tool list. Now it carries the common ones, and others appear when your words call for them. The fixed part is cached.</p><div class="asked">Clever savings with no loss of quality. Figures are my estimate from text size; real cache savings can only be measured once Claude has credit.</div></div>
-      <div class="demo bars" data-bars>
-        <div class="bar"><div class="t"><span>Before</span><span>~4,250 tokens</span></div><div class="track"><div class="fill f1" style="--w:100%"></div></div></div>
-        <div class="bar"><div class="t"><span>Now</span><span>~1,900 tokens</span></div><div class="track"><div class="fill f2" style="--w:45%"></div></div></div>
-      </div>
-    </article>
-
-    <article class="glass row rv pat">
-      <div class="no">0.4<small>Patience</small></div>
-      <div><h3>The longer you talk, the longer it waits.</h3><p>Short commands still finish after 0.6 s of quiet. After 10 s of talking the wait grows steadily to 2 s. The old hard stop at 15 s is now 120 s. Drag the slider.</p><div class="asked">It cuts me off on long sentences. Not yet tried by voice.</div></div>
-      <div class="demo">
-        <svg viewBox="0 0 520 200" role="img" aria-label="Wait rises from 0.6 to 2 seconds between 10 and 40 seconds of talking">
-          <line class="ax" x1="40" y1="165" x2="510" y2="165"/><line class="ax" x1="40" y1="20" x2="40" y2="165"/>
-          <path class="old" d="M40 145 H510"/><path class="curve" d="M40 145 H150 L384 30 H510"/>
-          <circle id="pdot" cx="40" cy="145" r="8" fill="#fff"/>
-          <text x="46" y="14">WAIT, SECONDS</text><text x="40" y="184">0</text><text x="142" y="184">10 S</text><text x="368" y="184">40 S TALKING</text>
-          <text x="8" y="149">0.6</text><text x="8" y="34">2.0</text><text x="392" y="136">BEFORE: ALWAYS 0.6</text>
-        </svg>
-        <div class="readout"><span>After <b id="ps">0</b> s</span><input id="pr" type="range" min="0" max="45" value="0" aria-label="Seconds of talking"><span>waits <output id="pw">0.6 s</output></span></div>
-      </div>
-    </article>
-
-    <article class="glass row rv">
-      <div class="no">0.5<small>Honesty guard</small></div>
-      <div><h3>It can't say "done" unless it did it.</h3><p>If a reply claims it saved, set or cancelled something and no tool really ran, Buddy asks once for it to be done properly. If it still claims it, the reply becomes an honest "I haven't done that yet". It catches the common wordings, not every possible one.</p><div class="asked">Stop it saying an alarm was never set when it was.</div></div>
-      <div class="demo"><div class="chat" data-chat>
-        <div class="bub you">I always take oat milk in my tea, remember that</div>
-        <div class="bub bad">Done, I've saved that.</div><div class="stamp">no tool ran</div>
-        <div class="bub bud">Got it, I'll remember that.</div></div></div>
-    </article>
 
         <div id="shipped-new"></div>
   </div>
@@ -260,7 +215,7 @@ function item(r,first){const a=el('div','glass item rv'+(first?' first':'')),n=e
 function can(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.05)+'s');a.style.setProperty('--c',['#d01a30','#8a1020','#a8321c','#d01a30','#8a1020'][i%5]);a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
 function todo(r,i){const a=el('div','glass rv');a.style.setProperty('--d',(i*.08)+'s');a.appendChild(el('div','no',String(i+1)));a.appendChild(el('h3',null,r.title||''));if(r.text)a.appendChild(el('p',null,r.text));return a}
 fetch('/api/progress',{cache:'no-store'}).then(r=>r.json()).then(d=>{
-  $('#ver').textContent=d.version;$('#when').textContent=d.updated||'';$('#headline').textContent=d.headline||'';
+  $('#ver').textContent=d.version||'2';$('#when').textContent=d.updated||'';$('#headline').textContent=d.headline||'';
   const st=$('#stats');(d.stats||[]).forEach((s,i)=>{const g=el('div','glass stat rv');g.style.setProperty('--d',(.24+i*.06)+'s');const b=el('b',null,String(s.value));if(typeof s.value==='number'){b.dataset.count=s.value;b.textContent='0'}g.appendChild(b);g.appendChild(el('span',null,s.label));st.appendChild(g)});
   (d.shipped||[]).forEach(r=>$('#shipped-new').appendChild(row(r)));
   (d.next||[]).forEach((r,i)=>$('#next-list').appendChild(item(r,i===0)));
@@ -282,11 +237,6 @@ function run(el){
 const shapes=$$('.shape');
 function par(){const y=scrollY;shapes.forEach(s=>s.style.transform='translateY('+(y*parseFloat(s.dataset.p)*-1)+'px)'+(s.classList.contains('s-bar')?' rotate(-14deg)':''))}
 addEventListener('scroll',par,{passive:true});par();
-/* patience slider */
-const pr=$('#pr'),pw=$('#pw'),ps=$('#ps'),pd=$('#pdot');
-function pat(){const s=+pr.value,f=Math.min(1,Math.max(0,s-10)/30),ms=600+1400*f;ps.textContent=s;pw.textContent=(ms/1000).toFixed(1)+' s';
-  pd.setAttribute('cx',40+(s/45)*470);pd.setAttribute('cy',s<=10?145:s>=40?30:145-115*((s-10)/30))}
-pr.addEventListener('input',pat);pat();
 </script>
 </body>
 </html>

@@ -166,3 +166,61 @@ def test_no_buddy_speaker_says_why_rather_than_playing_on_the_tv(settings):
 
 async def _no_sleep(*_a, **_k):
     return None
+
+
+# ---------- their taste: Buddy knows the songs they love ----------
+def taste_handler(calls):
+    def handler(req: httpx.Request):
+        calls.append((req.method, req.url.path, dict(req.url.params), req.content))
+        p = req.url.path
+        if p == "/v1/me/top/artists":
+            return httpx.Response(200, json={"items": [{"name": "Lincoln"}, {"name": "Nils Frahm"}]})
+        if p == "/v1/me/top/tracks":
+            return httpx.Response(200, json={"items": [{"name": "Gravity", "uri": "spotify:track:mine",
+                                                        "artists": [{"name": "Lincoln"}]}]})
+        if p == "/v1/me/tracks":
+            return httpx.Response(200, json={"items": [{"track": {"name": "Says", "uri": "spotify:track:says",
+                                                                  "artists": [{"name": "Nils Frahm"}]}}]})
+        if p == "/v1/me/playlists":
+            return httpx.Response(200, json={"items": [{"name": "Late Night Jazz", "uri": "spotify:playlist:j"}]})
+        if p == "/v1/me/player/devices":
+            return httpx.Response(200, json={"devices": [{"id": "bud", "name": "Buddy", "is_active": True}]})
+        if p == "/v1/me/player" and req.method == "GET":
+            return httpx.Response(200, json={"is_playing": True})
+        if p == "/v1/search":
+            return httpx.Response(200, json={"tracks": {"items": [
+                {"name": "Gravity", "uri": "spotify:track:cover", "artists": [{"name": "Someone Else"}]},
+                {"name": "Gravity (Live)", "uri": "spotify:track:live", "artists": [{"name": "Lincoln"}]}]}})
+        return httpx.Response(204)
+    return handler
+
+
+def test_knows_their_taste_and_plays_their_version(settings, monkeypatch):
+    calls = []
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    s = controls(settings, taste_handler(calls))
+    asyncio.run(s.refresh_taste())
+    line = s.taste_line()
+    assert "Lincoln" in line and "Gravity by Lincoln" in line and "Says by Nils Frahm" in line and "Late Night Jazz" in line
+    assert json.loads((settings.data_dir / "spotify_taste.json").read_text())["artists"][0] == "Lincoln"
+    assert asyncio.run(s.play("gravity")) == "Playing Gravity by Lincoln on Spotify."  # their song, no search
+    play = [c for c in calls if c[1] == "/v1/me/player/play"][-1]
+    assert json.loads(play[3]) == {"uris": ["spotify:track:mine"]}
+    s.taste["top"] = []  # not one of theirs: the search result by an artist they love comes first
+    asyncio.run(s.play("gravity live"))
+    play = [c for c in calls if c[1] == "/v1/me/player/play"][-1]
+    assert json.loads(play[3]) == {"uris": ["spotify:track:live"]}
+
+
+def test_claude_is_told_their_taste_and_that_music_is_spotify(settings, apis, claude):
+    from buddy.brain import Conversation
+    from tests.fakes import claude_message, claude_text
+    from tests.test_llm_brain import make_brain, run
+    brain = make_brain(settings, apis, claude)
+    brain.music = SimpleNamespace(spotify=SimpleNamespace(control=SimpleNamespace(
+        connected=True, taste_line=lambda: "Their Spotify (what they know and like): top artists Lincoln.")),
+        active=False)
+    claude.script = [claude_message(claude_text("Sure."))]
+    run(brain.handle("what kind of music do i like", Conversation()))
+    system = " ".join(" ".join(b["text"] for b in claude.requests[-1]["system"]).split())
+    assert "top artists Lincoln" in system and "Music comes from their Spotify" in system

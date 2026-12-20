@@ -113,3 +113,11 @@ def test_the_shapes_have_depth_not_flat_fills():
         rule = html[html.index(cls):].split("}", 1)[0]
         assert "box-shadow" in rule, cls
     assert html.count("radial-gradient(circle at 30%") >= 2
+
+
+def test_only_buddy_2_items_are_shown():
+    """Dec 2026: "clear up everything we've done before, so it's just number twos and up"."""
+    import re
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "web" / "progress.html").read_text()
+    assert not re.search(r'class="no">[01]\.', html) and "patience slider" not in html

@@ -24,6 +24,8 @@ SETTABLE: dict[str, tuple[str, Any, str]] = {
     "patience_start_s": ("int", (0, 60), "after this many seconds of talking, Buddy waits longer before answering (0 = never)"),
     "patience_ramp_s": ("int", (5, 120), "how many seconds it takes the wait to grow to its longest"),
     "patience_cap_ms": ("int", (600, 4000), "the longest pause Buddy waits for after a long sentence, in ms"),
+    "music_source": ("choice", ("spotify", "folder"), "where 'play X' plays from: Spotify, or their music folder "
+                                                   "on the Mac (the other one only when they name it)"),
     "music_remote": ("bool", None, "while music plays, their own voice can say stop, pause, next or turn it down "
                                    "without 'hey buddy'"),
     "follow_up": ("choice", ("off", "questions", "always"), "keep listening after you speak: never, only after a "

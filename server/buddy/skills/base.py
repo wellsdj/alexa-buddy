@@ -14,8 +14,8 @@ NO = re.compile(r"^\W*(no|nah|nope|don'?t|quick(ly)?|just (tell|give|answer)|sho
 
 # Said out loud while Buddy goes off to do something slow, so it never just goes quiet.
 WHILE_I = {
-    "retry": ["Hmm, couldn't find that straight off. Let me have a dig.", "Not finding it yet, give me a sec.",
-              "Hang on, let me try that another way."],
+    # Dec 2026: no "couldn't find that straight off, let me have a dig": they don't need the searching story.
+    "retry": ["One sec.", "Hmm, one sec.", "Two secs."],
     "search": ["One sec, I'll look that up.", "Give me a sec, I'll check.", "Hang on, let me have a look.",
                "Two secs, I'll find out.", "Let me check that for you."],
     "think": ["One sec.", "Hmm, one sec.", "One sec, let me think.", "Good question. One sec."],

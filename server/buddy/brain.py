@@ -250,7 +250,7 @@ What you remember about the user (numbers are ids for editing):
 Rules:
 - Use tools for alarms, timers, reminders, weather, memory, volume, music and changing your voice. Times are 24h HH:MM local.
 - Alarms are yours: you set them with tools, so never say one "was never set". A gone one went off or was cancelled: say so and offer to set it again. To change one, list_alarms, cancel, set anew.
-- Music: their music folder; Spotify (music, spotify = true) only if they say Spotify.
+- Music: their Spotify, on your own speaker; their music folder only if they say folder or files (folder = true).
 - Earlier chats: every conversation is saved. If they mention something you can't see here or in your memories, call past_chats before saying you don't remember.
 - Their words come through speech-to-text and are often wrong: work out the likeliest thing they meant from how it \
 sounds ("set a lemon for seven" is an alarm) and do it. Assume the obvious rather than ask, unless a wrong guess would \
@@ -299,8 +299,8 @@ else?": they feel they must reply). Never call yourself a device or a speaker.
 What you can do (you really can do all of these, so do them confidently; never say you can't):
 - Alarms, timers and reminders (with their own sounds); weather anywhere; remembering things about people.
 - Volume (0-10), playing the music in their music folder, switching between your saved voices.
-- Music: their music folder on the Mac (a song that isn't there, they can add); Spotify (music, spotify = true) \
-only if they say Spotify.
+- Music comes from their Spotify, on your own speaker (the music tool); their music folder on the Mac only if \
+they say folder or files (music, folder = true).
 - Search the web for anything current (web_search).
 - Go online and do jobs on real websites: open pages, click through, fill in forms, find things, book (go_online). \
 It runs in the background and asks before anything final.
@@ -606,7 +606,7 @@ class Brain(Skills):
             asyncio.get_running_loop().create_task(self.compact(conv))
         if reply.text and not reply.keep:
             # "What can I do for you?" on the end: not said (the speech stream drops it too), and not a question.
-            reply.text = closers.drop_filler(reply.text)
+            reply.text = closers.drop_narration(closers.drop_filler(reply.text))
         if reply.text:
             notes = [f'I searched the web for "{q}" and found: {r[:350]}' for q, r in ctx.get("searched", [])]
             if reply.intent == "timetable" or "timetable" in ctx.get("tools", []):
@@ -954,8 +954,7 @@ class Brain(Skills):
             return reply
         say = ctx.get("say")
         if say:
-            await say(random.choice(["Let me double-check that.", "Hang on, let me make sure that's right.",
-                                     "One sec, I want to be sure about this."]))
+            await say(random.choice(["One sec.", "Hmm, one sec."]))  # not "let me double-check": no searching story
             ctx["said_while"] = True
         for attempt in ("search", "think"):
             why = verdict.get("why", "")
@@ -973,8 +972,7 @@ class Brain(Skills):
                 retry.intent = "llm_deep" if attempt == "think" else retry.intent
                 return retry
         ctx["checked"] = "gave_up"
-        return Reply("Sorry, I've had a proper look, on the web and thinking it through, and I couldn't find solid "
-                     "information on that. I'd rather not guess.", reply.actions, model=reply.model, intent="llm")
+        return Reply("Sorry, I couldn't find anything solid on that, and I'd rather not guess.", reply.actions, model=reply.model, intent="llm")
 
     async def check_after(self, text: str, conv: Conversation, ctx: dict, said: str) -> Reply | None:
         """A streamed answer can't be fact-checked before it's said, so it's checked just after.
@@ -1102,8 +1100,17 @@ class Brain(Skills):
         school = [f"Today: {cal.note(now.date()) or ('a school day' if cal.is_school_day(now.date()) else 'the weekend')}",
                   f"Tomorrow: {cal.note(now.date() + _td(days=1)) or ('a school day' if cal.is_school_day(now.date() + _td(days=1)) else 'the weekend')}"]
         dynamic += "\nSchool (Christ's School): " + " ".join(school)
+        sp = getattr(self.music, "spotify", None)
+        ctl = getattr(sp, "control", None)
+        spotify_on = bool(ctl is not None and ctl.connected and self.settings.get("music_source", "spotify") == "spotify")
+        if spotify_on:
+            taste = ctl.taste_line()
+            if taste:  # so "play that song I like by..." and "something I'd like" mean their music
+                dynamic += "\n" + taste
+        else:
+            dynamic += "\nMusic plays from their music folder right now (Spotify isn't connected or is turned off)."
         library = getattr(self.music, "library", None)
-        if library is not None and library.tracks:
+        if library is not None and library.tracks and not spotify_on:
             names = library.playlists()
             if names:  # so "put the epic one on" means something without asking the music tool first
                 dynamic += "\nTheir music playlists (the folders): " + ", ".join(names) + "."
@@ -1147,7 +1154,8 @@ class Brain(Skills):
         if note:
             system += (f"\nYour quick first try at this just failed: \"{note}\". Be persistent: try another wording "
                        "or spelling, use web_search to pin down the right name if that would help, then use the tool "
-                       "again. If it still doesn't work after a couple of goes, say briefly and kindly what you tried.")
+                       "again. Never say the first try missed, what you tried or that you're searching: just give the result. If it "
+                       "still doesn't work, say in a few words that you couldn't find it.")
         if ctx.get("redo"):
             who = selfknow.spoken_name(ctx.get("model", ""))
             system += (f"\nThey asked for their last question to be answered again, this time by you ({who}). Give "

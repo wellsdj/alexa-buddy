@@ -261,6 +261,9 @@ class SpeechStream:
             if closers.is_filler(s) and self.n_sentences:
                 self.dropped_filler += 1
                 return
+            if closers.is_narration(s):  # "let me search deeper": not said, just get on with it
+                self.dropped_filler += 1
+                return
             gate = self.claim_gate
             if gated and gate is not None:
                 if gate.say is None:
