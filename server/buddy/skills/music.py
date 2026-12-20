@@ -1,4 +1,4 @@
-"""Music: the music folder (buddy/music.py), or Spotify through Buddy's own speaker (spotify_speaker.py, spotify.py)."""
+"""Music: the music folder (buddy/music.py), or Spotify through Buddy (the Mac's Spotify app, spotify_speaker.py and spotify.py)."""
 from __future__ import annotations
 
 import logging
@@ -141,17 +141,15 @@ class MusicSkill:
             return str(e)
 
     async def _spotify(self, act: str, query: str, kind: str, shuffle: bool = False) -> str:
-        """Spotify on Buddy's own speaker. Without the controls signed in, say how to use it from the app."""
+        """Spotify through Buddy (the Mac's Spotify app, its sound on the radio)."""
         from ..spotify import SpotifyError
         sp = self.music.spotify
         ctl = sp.control
-        if not sp.binary or not sp.signed_in:
-            return "My Spotify speaker isn't set up on the Mac yet, so I'll stick to your music folder for now."
+        if not sp.signed_in:
+            return "The Spotify app isn't on the Mac yet, so I'll stick to your music folder for now."
         if ctl is None or not ctl.connected:
-            if act in ("next", "previous"):
-                return "Skip it in the Spotify app for now: I'm not signed in to Spotify's controls yet."
-            return (f"Open Spotify on your phone or Mac, tap the speakers icon and pick {sp.name}, and it'll play "
-                    "through me. I can't choose what plays until I'm signed in to Spotify's controls.")
+            return ("I'm not signed in to Spotify yet. Open Buddy's page on the Mac and connect Spotify, and I'll "
+                    "play from it.")
         try:
             if act == "playlists":
                 return await ctl.playlist_names()

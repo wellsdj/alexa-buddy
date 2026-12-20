@@ -264,7 +264,9 @@ def fact_sheet(brain, conv, topic: str = "all") -> str:
         "- The desk unit is a small ESP32-S3 board (8 MB of extra memory, 16 MB of storage) with a microphone, a "
         "light strip and a sound chip (PCM5102) wired into the radio's AUX input: that's your speaker. It streams "
         "the mic to the Mac over Wi-Fi and plays what the Mac sends back. It has no classic Bluetooth audio.",
-        "- Music comes from the \"Buddy Music\" folder on the Mac, streamed to the radio. No Spotify.",
+        "- Music comes from Wells's Spotify: the Spotify app on the Mac plays it, and a small helper (Buddy Audio) "
+        "takes its sound to the radio instead of the Mac's speakers. The \"Buddy Music\" folder on the Mac too, "
+        "when he asks for the folder.",
         "- The web page (Buddy's controls, the progress website) runs on the Mac too.",
     ])
     insight = ""

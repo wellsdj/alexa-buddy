@@ -1,11 +1,10 @@
 """Spotify's controls: "play my Jazz playlist on Spotify", pause, skip, "what's this song?" (back, Dec 2026).
 
-The sound comes through Buddy's own speaker (spotify_speaker.py, librespot, which shows up in Spotify as "Buddy");
-this file tells Spotify what to play on it, using Spotify's Web API. You make a free Spotify app once
+The Spotify app on the Mac plays, and its sound goes to the radio, not the Mac's speakers (spotify_speaker.py);
+this file tells Spotify what to play there, using Spotify's Web API. You make a free Spotify app once
 (developer.spotify.com), its Client ID goes in Buddy's settings (spotify_client_id), and you sign in once at
 http://127.0.0.1:8000/spotify/login. That uses Spotify's PKCE login, so there's no client secret, and only a refresh
 token is kept (in data/spotify.json, readable only by you). Needs Spotify Premium.
-Without it the speaker still works: pick "Buddy" in the Spotify app, and "stop", "off" and "pause" work by voice.
 """
 from __future__ import annotations
 
@@ -32,6 +31,12 @@ SCOPES = ("user-read-playback-state user-modify-playback-state user-read-current
           "user-top-read playlist-read-private playlist-read-collaborative user-library-read")
 
 
+HEAR_WAIT_S = 5.0  # after Spotify says it's playing, its sound should reach Buddy within this long
+NO_PERMISSION = ("Spotify's playing on the Mac, but the Mac isn't letting me take its sound yet. On the Mac, open "
+                 "System Settings, then Privacy and Security, then Screen and System Audio Recording, and turn on "
+                 "Buddy Audio. Then ask me again.")
+
+
 class SpotifyError(Exception):
     pass
 
@@ -43,7 +48,7 @@ class Spotify:
         self.path = settings.data_dir / "spotify.json"
         self.state = self._load()
         self._verifier: dict[str, str] = {}  # login "state" -> PKCE verifier
-        self.speaker = None  # spotify_speaker.SpotifySpeaker: the "Buddy" speaker everything plays on
+        self.speaker = None  # spotify_speaker.SpotifySpeaker: takes the Mac Spotify app's sound to the radio
         self._lists: list[dict] = []
         self._lists_at = 0.0
         self.taste_path = settings.data_dir / "spotify_taste.json"
@@ -169,28 +174,37 @@ class Spotify:
         return ((await self._api("GET", "/me/player/devices")) or {}).get("devices", [])
 
     async def _pick_device(self) -> dict | None:
-        """Buddy's own speaker (by its name). Never another device: "play X" means on the radio."""
-        devs = [d for d in await self.devices() if not d.get("is_restricted")]
-        want = (self.speaker.name if self.speaker else self.settings["assistant_name"] or "Buddy").strip().lower()
-        for d in devs:
-            if (d.get("name") or "").strip().lower() == want:
-                return d
+        """The Spotify app on this Mac (its sound goes to the radio). Never another device: "play X" means here.
+        Opens the app (in the background) if it isn't running."""
+        sp = self.speaker
+        want = sp.name if sp else ""
+        for attempt in range(12):
+            devs = [d for d in await self.devices() if not d.get("is_restricted")]
+            for d in devs:
+                if _same_name(d.get("name"), want):
+                    return d
+            if attempt == 0 and sp is not None and sp.signed_in:
+                await asyncio.to_thread(_open_spotify)
+            elif attempt == 0:
+                break
+            await asyncio.sleep(1.0)
         raise SpotifyError(self._speaker_missing())
 
     def _speaker_missing(self) -> str:
-        """Buddy's own speaker isn't in Spotify's list: say why."""
+        """The Mac's Spotify app isn't in Spotify's list: say why."""
         sp = self.speaker
-        if sp is None or not sp.binary:
-            return "My Spotify speaker isn't installed on the Mac yet."
-        if not sp.signed_in:
-            return "My Spotify speaker needs signing in to Spotify, just once, on the Mac."
-        if not sp.running:
-            return "My Spotify speaker is switched off at the moment. Restarting Buddy on the Mac should bring it back."
-        return (f"Spotify can't see my speaker yet. Just once: open Spotify, tap the speakers icon and pick "
-                f"{sp.name}, then ask me again.")
+        if sp is None or not sp.signed_in:
+            return "The Spotify app isn't on the Mac. Install it there and sign in, then ask me again."
+        return ("Spotify on the Mac isn't showing up. Open the Spotify app on the Mac and check it's signed in, "
+                "then ask me again.")
 
     async def _ready_device(self) -> dict:
-        """Make sure a device is ready to play: choose it and hand playback to it if it isn't active."""
+        """The Mac's Spotify app, ready to play through Buddy: its sound is being taken (so nothing comes out of the
+        Mac's speakers), and playback is handed to it if it isn't active."""
+        sp = self.speaker
+        if sp is not None and not await sp.ensure():
+            raise SpotifyError(sp.error or "I can't take Spotify's sound on the Mac just yet. Give me a moment and "
+                               "ask again.")
         d = await self._pick_device()
         if not d:
             raise SpotifyError(self._speaker_missing())
@@ -222,8 +236,26 @@ class Spotify:
             except SpotifyError:
                 continue
             if st and st.get("is_playing"):
+                await self._check_heard()
                 return True
         return False
+
+    async def _check_heard(self) -> None:
+        """Spotify says it's playing: check its sound is reaching Buddy. If not, the Mac hasn't allowed Buddy Audio to
+        take it yet: pause (so it doesn't play on the Mac unheard) and say how to allow it."""
+        sp = self.speaker
+        if sp is None or not getattr(sp, "connected", False):
+            return
+        end = time.monotonic() + HEAR_WAIT_S
+        while time.monotonic() < end:
+            if sp.heard_within(HEAR_WAIT_S + 3):
+                return
+            await asyncio.sleep(0.25)
+        try:
+            await self._api("PUT", "/me/player/pause")
+        except SpotifyError:
+            pass
+        raise SpotifyError(NO_PERMISSION)
 
     # ---------- what Buddy can do ----------
     async def play(self, query: str = "", kind: str = "") -> str:
@@ -487,6 +519,16 @@ class Spotify:
 LIKED = {"likedsongs", "likes", "likedmusic", "favouritesongs", "savedsongs", "likedones"}
 GENERIC = {"music", "somemusic", "something", "anything", "asong", "somesongs", "songs", "tunes", "sometunes",
            "somethinggood", "mymusic", "mysongs", "myfavourites", "myfavorites", "somethingnice", "atune"}
+
+
+def _same_name(a, b) -> bool:
+    from .spotify_speaker import same_name
+    return same_name(a or "", b or "")
+
+
+def _open_spotify() -> None:
+    import subprocess
+    subprocess.run(["open", "-g", "-j", "-a", "Spotify"], capture_output=True, timeout=30)
 
 
 def _norm(s: str) -> str:

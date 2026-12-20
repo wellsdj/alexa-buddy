@@ -1,68 +1,98 @@
-"""Spotify through Buddy's own speaker (the radio), as a Spotify Connect speaker called "Buddy" (back, Dec 2026).
+"""Spotify through Buddy's own speaker (the radio), using the real Spotify app on the Mac (Dec 2026).
 
-librespot (free, open source, installed with Homebrew) runs on the Mac and shows up in the Spotify app (phone or Mac)
-as a speaker called "Buddy". Whatever you play on it comes out of librespot as raw sound; this turns it into the desk
-unit's format and streams it to the board, which plays it on the radio, the same way as the music folder.
+Why not librespot any more: since 6 Dec 2026 Spotify refuses song keys to librespot for newer accounts (theirs among
+them: every track failed with "audio key error"; librespot issue #1649, no fix). So the official Spotify app plays,
+and "Buddy Audio" (tools/audiotap.swift, a tiny helper built here with swiftc) takes the Spotify app's sound with
+macOS's own process tap, muted on the Mac, and hands it to Buddy on 127.0.0.1:8771. This streams it to the desk unit,
+the same way as the folder music. spotify.py tells the Spotify app what to play (Spotify's Web API, on this Mac's
+Spotify device).
 
-It works like the folder music: it dips while you talk to Buddy, stops while Buddy speaks or an alarm rings (librespot
-simply waits: nothing is read from it), and "stop", "off" and "pause" stop it. Stopping uses Spotify itself when Buddy
-is signed in to Spotify's controls (spotify.py); otherwise the speaker is restarted, which leaves Spotify paused.
+While Buddy speaks (or an alarm rings, or a call), Spotify is paused through the Web API and carries on after; while
+you're talking to Buddy it just dips. "Stop", "off" and "pause" pause Spotify.
 
-Needs Spotify Premium. librespot isn't made by Spotify (it's technically outside Spotify's terms). It only starts once
-its sign-in is saved (data/librespot/credentials.json): it never opens a login page by itself (Nov 2026: a Spotify
-"authorise an app on localhost" page kept popping up). Costs: no board memory or CPU (the board just gets music, as
-for the folder); on the Mac, librespot uses about 30 MB and a little CPU while playing.
+macOS asks once whether "Buddy Audio" may capture audio from other apps (Privacy & Security, Screen & System Audio
+Recording). Until it's allowed the helper only hears silence, and Buddy says so. Costs: nothing on the board (it gets
+music as for the folder); on the Mac the helper is tiny, plus the Spotify app itself.
 """
 from __future__ import annotations
 
 import asyncio
-import collections
+import hashlib
+import json
 import logging
-import os
 import re
-import shutil
+import subprocess
 import time
+from pathlib import Path
 
 import numpy as np
 
 log = logging.getLogger("buddy.spotify")
 
-IN_RATE = 44100  # librespot's pipe output: 44.1 kHz, stereo, 16-bit
-IN_CHUNK = IN_RATE * 4 // 20  # 50 ms
-SEARCH_PATHS = ("/opt/homebrew/bin/librespot", "/usr/local/bin/librespot")
-LEAD_S = 0.8  # kept this far ahead of the board (enough for Wi-Fi hiccups, short enough to stop quickly)
-GAP_S = 0.6  # no sound from Spotify for this long: it's paused or between songs, so the stream ends
+TAP_PORT = 8771
+APP_NAME = "Buddy Audio"
+SOURCE = Path(__file__).resolve().parents[1] / "tools" / "audiotap.swift"
+SPOTIFY_APP = Path("/Applications/Spotify.app")
+GAP_S = 1.5  # this long without sound: Spotify's paused (or between songs), so the stream to the board ends
+PREROLL_S = 0.4  # sound gathered before a stream starts, so a Wi-Fi hiccup doesn't make a gap
+SILENT = 1e-4  # quieter than this (RMS, full scale 1.0) counts as nothing playing
+INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.buddy.audio</string>
+<key>CFBundleName</key><string>Buddy Audio</string>
+<key>CFBundleExecutable</key><string>buddy-audio</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>LSUIElement</key><true/>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>NSAudioCaptureUsageDescription</key><string>Buddy plays Spotify's sound on your radio instead of the Mac's speakers.</string>
+</dict></plist>
+"""
 
 
-def find_librespot() -> str | None:
-    return shutil.which("librespot") or next((p for p in SEARCH_PATHS if os.path.exists(p)), None)
+def computer_name() -> str:
+    """The Mac's name, which is what its Spotify app is called in Spotify's list of devices."""
+    try:
+        return subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True,
+                              timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def same_name(a: str, b: str) -> bool:
+    def n(s):
+        return re.sub(r"[^a-z0-9]", "", (s or "").lower().replace("\u2019", "'"))
+    return bool(n(a)) and n(a) == n(b)
 
 
 class Resampler:
-    """44.1 kHz stereo -> mono at the board's rate (soxr, high quality and streaming; a plain one if it's missing)."""
+    """Float stereo at the Mac's rate -> mono 16-bit at the board's rate (soxr; a plain one if it's missing)."""
 
-    def __init__(self, out_rate: int):
-        self.out_rate = out_rate
+    def __init__(self, in_rate: int, out_rate: int, channels: int = 2):
+        self.in_rate, self.out_rate, self.channels = in_rate, out_rate, max(1, channels)
         self.stream = None
         try:
             import soxr
-            self.stream = soxr.ResampleStream(IN_RATE, out_rate, 1, dtype="float32", quality="HQ")
+            self.stream = soxr.ResampleStream(in_rate, out_rate, 1, dtype="float32", quality="HQ")
         except Exception:  # noqa: BLE001
             self.pos, self.last = 0.0, 0.0
 
-    def process(self, pcm: bytes) -> bytes:
-        x = np.frombuffer(pcm[: len(pcm) - len(pcm) % 4], dtype="<i2").astype(np.float32)
-        mono = (x[0::2] + x[1::2]) * 0.5 / 32768.0
+    def mono(self, raw: bytes) -> np.ndarray:
+        x = np.frombuffer(raw[: len(raw) - len(raw) % (4 * self.channels)], dtype="<f4")
+        return x.reshape(-1, self.channels).mean(axis=1).astype(np.float32) if self.channels > 1 else x
+
+    def process(self, mono: np.ndarray, gain: float = 1.0) -> bytes:
         if self.stream is not None:
             y = self.stream.resample_chunk(mono)
         else:
-            step = IN_RATE / self.out_rate
+            step = self.in_rate / self.out_rate
             src = np.concatenate([[self.last], mono])
             idx = np.arange(self.pos, len(src) - 1, step)
             y = np.interp(idx, np.arange(len(src)), src) if len(idx) else np.zeros(0, np.float32)
             self.pos = (idx[-1] + step - (len(src) - 1)) if len(idx) else self.pos - (len(src) - 1)
             self.last = src[-1]
-        return (np.clip(y, -1.0, 1.0) * 32000).astype("<i2").tobytes()
+        return (np.clip(y * gain, -1.0, 1.0) * 32000).astype("<i2").tobytes()
 
 
 class SpotifySpeaker:
@@ -70,220 +100,220 @@ class SpotifySpeaker:
         self.settings = settings
         self.hub = hub
         self.music = music  # the folder player: one stops when the other starts
-        self.proc: asyncio.subprocess.Process | None = None
-        self.task: asyncio.Task | None = None
-        self.err_task: asyncio.Task | None = None
-        self.binary = find_librespot()
+        self.control = None  # spotify.Spotify: Spotify's controls (what plays, pause, resume)
+        self.server = None
         self.error = ""
-        self.track = ""  # what Spotify is playing, from librespot's own log ("Loading <...>")
-        self.last_sound = 0.0  # when sound last came from Spotify
-        self.holding = False  # Spotify was playing when Buddy started talking: it's waiting, not stopped
+        self.connected = False  # the helper is tapping Spotify and talking to us
+        self.in_rate, self.channels = 48000, 2
+        self.last_sound = 0.0  # when Spotify's sound was last heard
+        self.paused_for_talk = False  # Buddy paused Spotify to speak: carry on afterwards
         self.playing = False
         self.rate = 0
         self.bytes_in = self.bytes_out = 0
-        self.log_tail: collections.deque = collections.deque(maxlen=8)
-        self.control = None  # spotify.SpotifyControl, when signed in to Spotify's controls
+        self.track = ""
+        self._name = ""
+        self._building: asyncio.Task | None = None
 
     # ---------- state ----------
     @property
     def name(self) -> str:
-        return (self.settings.get("spotify_speaker_name") or self.settings["assistant_name"] or "Buddy").strip()
+        """This Mac's Spotify device, as Spotify lists it."""
+        if not self._name:
+            self._name = computer_name()
+        return self._name
 
     @property
-    def cache(self):
-        return self.settings.data_dir / "librespot"
+    def app(self) -> Path:
+        return self.settings.data_dir / "audiotap" / f"{APP_NAME}.app"
+
+    @property
+    def exe(self) -> Path:
+        return self.app / "Contents" / "MacOS" / "buddy-audio"
+
+    @property
+    def binary(self) -> str:
+        return str(self.exe) if self.exe.exists() else ""
 
     @property
     def signed_in(self) -> bool:
-        return (self.cache / "credentials.json").exists()
+        """The Spotify app is installed on the Mac (you're signed in there)."""
+        return SPOTIFY_APP.exists()
 
     @property
     def running(self) -> bool:
-        return self.proc is not None and self.proc.returncode is None
+        return self.connected
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.settings.get("spotify_speaker", True) and self.signed_in)
 
     @property
     def active(self) -> bool:
-        """Spotify is playing through Buddy (or waiting while Buddy talks)."""
-        return self.running and (self.holding or time.monotonic() - self.last_sound < GAP_S + 0.6)
+        """Spotify is playing through Buddy (or paused just while Buddy talks)."""
+        return self.connected and (self.paused_for_talk or time.monotonic() - self.last_sound < GAP_S + 0.5)
+
+    def heard_within(self, seconds: float) -> bool:
+        """Spotify's sound reached Buddy in the last few seconds."""
+        return self.last_sound > 0 and time.monotonic() - self.last_sound < seconds
 
     def status(self) -> dict:
         return {"enabled": bool(self.settings.get("spotify_speaker", True)), "installed": bool(self.binary),
                 "signed_in": self.signed_in, "running": self.running, "name": self.name, "active": self.active,
                 "playing": self.playing, "now": self.track if self.active else "", "error": self.error,
                 "rate": self.rate, "kb_in": self.bytes_in // 1024, "kb_out": self.bytes_out // 1024,
-                "controls": bool(self.control and self.control.connected), "log": list(self.log_tail)[-4:]}
+                "controls": bool(self.control and self.control.connected)}
 
     def now_playing(self) -> str:
         return f"This is {self.track}, on Spotify." if self.track else "Something on Spotify."
 
-    # ---------- starting and stopping ----------
+    # ---------- starting ----------
     async def start(self) -> None:
-        if not self.settings.get("spotify_speaker", True) or self.running:
+        if not self.settings.get("spotify_speaker", True):
             return
-        self.binary = find_librespot()
-        if not self.binary:
-            self.error = "librespot isn't installed (brew install librespot)."
-            return
-        if not self.signed_in:
-            self.error = "the speaker isn't signed in to Spotify yet"
-            log.info("spotify: %s; not starting it", self.error)
-            return
-        self.cache.mkdir(parents=True, exist_ok=True)
-        args = [self.binary, "--name", self.name, "--backend", "pipe", "--format", "S16", "--bitrate", "320",
-                "--device-type", "speaker", "--initial-volume", "80", "--enable-volume-normalisation",
-                "--cache", str(self.cache), "--disable-audio-cache"]
-        try:
-            self.proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
-                                                             stderr=asyncio.subprocess.PIPE)
-        except OSError as e:
-            self.error = f"couldn't start librespot: {e}"
-            log.warning("spotify: %s", self.error)
-            return
-        self.error = ""
-        log.info("spotify: %s is a Spotify speaker", self.name)
-        self.task = asyncio.create_task(self._pump())
-        self.err_task = asyncio.create_task(self._read_log())
+        if self.server is None:
+            try:
+                self.server = await asyncio.start_server(self._connection, "127.0.0.1", TAP_PORT)
+            except OSError as e:
+                self.error = f"couldn't listen for Spotify's sound: {e}"
+                log.warning("spotify: %s", self.error)
+                return
+        if self.signed_in and self._building is None:
+            self._building = asyncio.create_task(self._build_and_launch())
 
     async def stop(self) -> None:
-        for t in (self.task, self.err_task):
-            if t:
-                t.cancel()
-        self.task = self.err_task = None
-        if self.running:
-            self.proc.terminate()
-            try:
-                await asyncio.wait_for(self.proc.wait(), 5)
-            except asyncio.TimeoutError:
-                self.proc.kill()
-        self.proc = None
-        self.playing = self.holding = False
-        self.last_sound = 0.0
+        if self.server is not None:
+            self.server.close()
+            self.server = None
+        if self._building:
+            self._building.cancel()
+            self._building = None
+
+    async def _build_and_launch(self) -> None:
+        try:
+            await asyncio.to_thread(build_helper, self.app)
+            await asyncio.to_thread(launch_helper, self.app)
+        except Exception as e:  # noqa: BLE001 - Spotify through the radio is optional: say why, carry on
+            self.error = f"couldn't set up Buddy Audio: {e}"[:300]
+            log.warning("spotify: %s", self.error)
+        finally:
+            self._building = None
+
+    async def ensure(self, wait_s: float = 8.0) -> bool:
+        """Before Spotify plays: the helper is tapping (so nothing comes out of the Mac's speakers)."""
+        if not self.connected:
+            if self._building is None and self.signed_in:
+                self._building = asyncio.create_task(self._build_and_launch())
+            end = time.monotonic() + wait_s
+            while not self.connected and time.monotonic() < end:
+                await asyncio.sleep(0.2)
+        return self.connected
 
     def pause(self) -> None:
         """"Stop" / "off" / "pause" while Spotify plays through Buddy."""
         if not self.active:
             return
-        self.holding, self.last_sound, self.playing = False, 0.0, False
+        self.paused_for_talk, self.last_sound, self.playing = False, 0.0, False
+        self._spawn(self._control("pause"))
+
+    def _spawn(self, coro) -> None:
         try:
-            asyncio.get_running_loop().create_task(self._pause())
-        except RuntimeError:  # no event loop (only in tests): nothing is playing anyway
-            pass
+            asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:  # no event loop (only in tests)
+            coro.close()
 
-    async def _pause(self) -> None:
-        if self.control is not None and self.control.connected:
-            try:
-                await self.control.pause()  # Spotify shows it paused, ready to carry on
-                return
-            except Exception as e:  # noqa: BLE001 - Spotify not answering: stop it here instead
-                log.info("spotify: couldn't pause through Spotify: %s", e)
-        # Not signed in to Spotify's controls: restarting the speaker leaves Spotify paused on it.
-        await self._restart()
+    async def _control(self, what: str) -> None:
+        ctl = self.control
+        if ctl is None or not ctl.connected:
+            return
+        try:
+            if what == "pause":
+                await ctl.pause()
+            else:
+                await ctl.resume()
+        except Exception as e:  # noqa: BLE001 - Spotify not answering: nothing to do but log it
+            log.info("spotify: couldn't %s: %s", what, e)
 
-    async def _restart(self) -> None:
-        await self.stop()
-        await self.start()
-
-    # ---------- librespot's log: what's playing ----------
-    async def _read_log(self) -> None:
-        assert self.proc and self.proc.stderr
-        async for line in self.proc.stderr:
-            text = line.decode(errors="ignore").strip()
-            if not text:
-                continue
-            self.log_tail.append(text[-200:])
-            m = re.search(r"Loading <(.+?)> with Spotify URI", text)
-            if m:
-                self.track = m.group(1)
-                log.info("spotify: playing %s", self.track)
-            elif re.search(r"\b(ERROR|WARN)\b", text):
-                log.info("librespot: %s", text[:240])
-
-    # ---------- the sound ----------
+    # ---------- the sound, from the helper ----------
     def _targets(self) -> list:
         from .music import _free
         calls = getattr(self.hub, "calls", None)
         if getattr(calls, "current", None):
             return []
-        devices = [s for s in self.hub.sessions.values() if s.role == "device"]
-        return [s for s in devices if _free(s, True)]
+        return [s for s in self.hub.sessions.values() if s.role == "device" and _free(s, True)]
 
-    async def _pump(self) -> None:
-        """Read Spotify's sound at the board's pace and send it on. While Buddy talks nothing is read, so Spotify
-        waits (and carries on afterwards); a gap means it's paused, so the stream ends."""
+    async def _connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head = json.loads((await asyncio.wait_for(reader.readline(), 5)).decode() or "{}")
+            self.in_rate, self.channels = int(head.get("rate") or 48000), int(head.get("channels") or 2)
+        except (asyncio.TimeoutError, ValueError, UnicodeDecodeError):
+            writer.close()
+            return
+        log.info("spotify: Buddy Audio is tapping the Spotify app (%d Hz)", self.in_rate)
+        self.connected, self.error = True, ""
+        try:
+            await self._pump(reader)
+        finally:
+            self.connected, self.playing = False, False
+            writer.close()
+
+    async def _pump(self, reader: asyncio.StreamReader) -> None:
         from .music import DUCK, _fw, _level
-        assert self.proc and self.proc.stdout
-        out = self.proc.stdout
+        piece = int(self.in_rate / 20) * self.channels * 4  # 50 ms
         stream = None
-        held = b""
         while True:
             try:
-                targets = self._targets()
-                if stream and (not targets or {s.id for s in stream["to"]} != {s.id for s in targets}):
+                raw = await reader.readexactly(piece)
+            except (asyncio.IncompleteReadError, ConnectionError):
+                if stream:
+                    await self._end(stream)
+                return
+            self.bytes_in += len(raw)
+            mono = Resampler.mono(stream["rs"] if stream else Resampler(self.in_rate, 32000, self.channels), raw)
+            now = time.monotonic()
+            loud = bool(mono.size) and float(np.sqrt(np.mean(mono * mono))) > SILENT
+            if loud:
+                if now - self.last_sound > GAP_S + 0.5:
+                    self.music.last_source = "spotify"
+                    if self.music.folder_active:
+                        self.music.paused = True  # Spotify started: the folder stops, not both at once
+                self.last_sound = now
+            targets = self._targets()
+            if not targets:
+                if stream:
                     await self._end(stream, drop=True)
                     stream, self.playing = None, False
-                if not targets:
-                    units = [x for x in self.hub.sessions.values() if x.role == "device"]
-                    # Buddy's talking: Spotify waits and carries on after. No desk unit at all: it isn't "on".
-                    self.holding = bool(units) and (time.monotonic() - self.last_sound < GAP_S + 0.6 or self.holding)
-                    await asyncio.sleep(0.1)  # Buddy's talking (or no desk unit): Spotify waits
+                units = [s for s in self.hub.sessions.values() if s.role == "device"]
+                if units and loud and not self.paused_for_talk:
+                    self.paused_for_talk = True  # Buddy's speaking: Spotify waits, then carries on
+                    self._spawn(self._control("pause"))
+                continue
+            if self.paused_for_talk:
+                self.paused_for_talk = False
+                self._spawn(self._control("resume"))
+            if stream and {s.id for s in stream["to"]} != {s.id for s in targets}:
+                await self._end(stream)
+                stream = None
+            if not loud and (stream is None or now - self.last_sound > GAP_S):
+                if stream:  # paused (or a long gap): the stream ends
+                    await self._end(stream)
+                    stream, self.playing = None, False
+                continue
+            if stream is None:
+                rate = 32000 if all(_fw(s) >= (1, 2) for s in targets) else 16000
+                stream = await self._begin(targets, rate)
+            gain = (int(self.settings["music_volume"]) / 100) ** 2 * (DUCK if _level(targets) < 1 else 1.0)
+            pcm = stream["rs"].process(mono, gain)
+            if not stream["started"]:
+                stream["pre"] += pcm
+                if len(stream["pre"]) < PREROLL_S * stream["rate"] * 2:
                     continue
-                if held:  # read just as Buddy started talking: it goes first, now it's quiet again
-                    data, held = held, b""
-                else:
-                    try:
-                        data = await asyncio.wait_for(out.read(IN_CHUNK), timeout=GAP_S)
-                    except asyncio.TimeoutError:
-                        data = None
-                    if data and not self._targets():
-                        held = data  # Buddy started talking while this was being read: keep it for after
-                        continue
-                if data == b"":  # librespot stopped
-                    self.error, self.playing, self.holding = "librespot stopped", False, False
-                    log.warning("spotify: librespot stopped")
-                    if stream:
-                        await self._end(stream)
-                    return
-                if data is None:  # paused, or between songs
-                    self.holding = False
-                    if stream:
-                        await self._end(stream)
-                        stream, self.playing = None, False
-                    continue
-                self.bytes_in += len(data)
-                self.holding = False
-                if time.monotonic() - self.last_sound > GAP_S + 0.6 and self.music.folder_active:
-                    self.music.paused = True  # Spotify started: the folder music stops, not both at once
-                if time.monotonic() - self.last_sound > GAP_S + 0.6:
-                    self.music.last_source = "spotify"
-                self.last_sound = time.monotonic()
-                if stream is None:
-                    rate = 32000 if all(_fw(s) >= (1, 2) for s in targets) else 16000
-                    stream = await self._begin(targets, rate)
-                pcm = stream["rs"].process(data)
-                if not pcm:
-                    continue
-                level = _level(targets)
-                gain = (int(self.settings["music_volume"]) / 100) ** 2 * (DUCK if level < 1 else 1.0)
-                if gain < 0.999:
-                    pcm = (np.frombuffer(pcm, "<i2") * gain).astype("<i2").tobytes()
-                per_s = stream["rate"] * 2
-                ahead = stream["sent"] / per_s - (time.monotonic() - stream["from"])
-                if ahead < 0:
-                    stream["from"] -= ahead
-                elif ahead > LEAD_S:
-                    await asyncio.sleep(ahead - LEAD_S)
-                for s in stream["to"]:
-                    for i in range(0, len(pcm), 3200):
-                        await s.send_audio(stream["seq"][s.id], pcm[i:i + 3200])
-                stream["sent"] += len(pcm)
-                self.bytes_out += len(pcm)
-                self.playing = True
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:  # noqa: BLE001 - a board that vanished mustn't end Spotify
-                log.warning("spotify: sound problem: %s", e, exc_info=True)
-                stream, self.playing = None, False
-                await asyncio.sleep(0.2)
+                pcm, stream["pre"], stream["started"] = stream["pre"], b"", True
+            for s in stream["to"]:
+                for i in range(0, len(pcm), 3200):
+                    await s.send_audio(stream["seq"][s.id], pcm[i:i + 3200])
+            stream["sent"] += len(pcm)
+            self.bytes_out += len(pcm)
+            self.playing = True
 
     async def _begin(self, sessions, rate: int) -> dict:
         seqs = {}
@@ -292,7 +322,8 @@ class SpotifySpeaker:
             seqs[s.id] = s.seq
             await s.send_json({"type": "audio_start", "seq": s.seq, "rate": rate, "text": "", "music": True})
         self.rate = rate
-        return {"to": sessions, "seq": seqs, "from": time.monotonic(), "sent": 0, "rate": rate, "rs": Resampler(rate)}
+        return {"to": sessions, "seq": seqs, "sent": 0, "rate": rate, "pre": b"", "started": False,
+                "rs": Resampler(self.in_rate, rate, self.channels)}
 
     async def _end(self, stream: dict, drop: bool = False) -> None:
         from .music import deep_buffer
@@ -303,3 +334,39 @@ class SpotifySpeaker:
                 await s.send_json({"type": "audio_end", "seq": stream["seq"][s.id], "bytes": stream["sent"]})
             except Exception:  # noqa: BLE001 - a board that's gone
                 pass
+
+
+# ---------- building and starting the helper (on the Mac, once) ----------
+def build_helper(app: Path) -> None:
+    """Compile tools/audiotap.swift into "Buddy Audio.app" (only when the source changed: a rebuild means macOS asks
+    for the permission again)."""
+    exe = app / "Contents" / "MacOS" / "buddy-audio"
+    digest = hashlib.sha256(SOURCE.read_bytes() + INFO_PLIST.encode()).hexdigest()
+    stamp = app / "Contents" / "source.sha256"
+    if exe.exists() and stamp.exists() and stamp.read_text().strip() == digest:
+        return
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    sdk = subprocess.run(["xcrun", "--sdk", "macosx", "--show-sdk-path"], capture_output=True, text=True,
+                         timeout=60).stdout.strip()
+    # The SDK is named outright: a stray /usr/local/include/Block.h (from xz) breaks the default header search.
+    r = subprocess.run(["xcrun", "--sdk", "macosx", "swiftc", "-O", "-sdk", sdk, "-o", str(exe), str(SOURCE)],
+                       capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        errors = [ln for ln in r.stderr.splitlines() if "error:" in ln][:3]
+        raise RuntimeError("Swift build failed: " + (" | ".join(errors) or r.stderr[-300:]))
+    (app / "Contents" / "Info.plist").write_text(INFO_PLIST)
+    subprocess.run(["codesign", "--force", "--sign", "-", str(app)], capture_output=True, timeout=60)
+    stamp.write_text(digest)
+    log.info("spotify: built %s", app)
+
+
+def helper_running() -> bool:
+    return subprocess.run(["pgrep", "-f", f"{APP_NAME}.app/Contents/MacOS/buddy-audio"],
+                          capture_output=True, timeout=10).returncode == 0
+
+
+def launch_helper(app: Path) -> None:
+    """Started with `open`, so macOS asks about "Buddy Audio" itself (not Python) and remembers the answer."""
+    if helper_running():
+        return
+    subprocess.run(["open", "-g", "-j", str(app), "--args", "--port", str(TAP_PORT)], capture_output=True, timeout=30)

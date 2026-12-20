@@ -76,3 +76,17 @@ def no_live_voice(monkeypatch, request):
         raise TTSUnavailable("no live voice in tests")
     if request.node.name != "test_live_voice_talks_to_elevenlabs_the_documented_way":  # fakes the socket itself
         monkeypatch.setattr(LiveVoice, "open", refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_real_buddy_audio(monkeypatch, tmp_path_factory):
+    """Tests never build or start the real Buddy Audio helper, never listen on its real port (the running Buddy has
+    it), and never use the real Mac's name or Spotify app."""
+    from buddy import spotify_speaker
+    app = tmp_path_factory.getbasetemp() / "Spotify.app"  # not in the test's own folder: some tests list it
+    app.mkdir(exist_ok=True)
+    monkeypatch.setattr(spotify_speaker, "TAP_PORT", 0)
+    monkeypatch.setattr(spotify_speaker, "SPOTIFY_APP", app)
+    monkeypatch.setattr(spotify_speaker, "computer_name", lambda: "Kitchen Mac")
+    monkeypatch.setattr(spotify_speaker, "build_helper", lambda app: None)
+    monkeypatch.setattr(spotify_speaker, "launch_helper", lambda app: None)

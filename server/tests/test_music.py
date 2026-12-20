@@ -180,7 +180,7 @@ def test_music_comes_from_spotify_and_the_folder_when_asked(settings, apis, clau
 
     class FakePlayer:
         active, folder_active, paused = True, False, False
-        spotify = SimpleNamespace(binary="/x/librespot", signed_in=True, active=False, name="Buddy", control=Ctl())
+        spotify = SimpleNamespace(signed_in=True, active=False, name="Kitchen Mac", control=Ctl())
 
         async def play(self, query="", kind="", shuffle=False):
             played.append(query)
@@ -199,9 +199,9 @@ def test_music_comes_from_spotify_and_the_folder_when_asked(settings, apis, clau
     settings.update({"music_source": "spotify"})
     run(brain.handle("stop", Conversation()))
     assert played[-1] == "paused"
-    brain.music.spotify.control = SimpleNamespace(connected=False)  # speaker only: say how to use it
+    brain.music.spotify.control = SimpleNamespace(connected=False)  # not signed in: say how
     said = run(brain.handle("play my jazz playlist on spotify", Conversation())).text
-    assert "pick Buddy" in said and "Spotify" in said
+    assert "connect Spotify" in said
     from tests.fakes import claude_message, claude_text
     claude.script = [claude_message(claude_text("Sure."))]
     run(brain.handle("can you connect to my spotify account please mate", Conversation()))

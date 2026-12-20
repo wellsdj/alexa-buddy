@@ -356,7 +356,7 @@ class MusicPlayer:
         from .free_music import FreeMusic
         self.free = FreeMusic(self.library)
         from .spotify_speaker import SpotifySpeaker
-        self.spotify = SpotifySpeaker(settings, hub, self)  # Spotify through the radio, as a speaker called "Buddy"
+        self.spotify = SpotifySpeaker(settings, hub, self)  # Spotify: the Mac's Spotify app, its sound on the radio
         from .spotify import Spotify
         self.spotify.control = Spotify(settings)  # and Spotify's controls, once signed in ("play my jazz playlist")
         self.spotify.control.speaker = self.spotify
@@ -397,7 +397,7 @@ class MusicPlayer:
 
     @property
     def active(self) -> bool:
-        """Music is on: the folder, or Spotify through the "Buddy" speaker."""
+        """Music is on: the folder, or Spotify (the Mac's app, through the radio)."""
         return self.folder_active or self.spotify.active
 
     def status(self) -> dict:
