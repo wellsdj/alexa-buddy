@@ -62,6 +62,7 @@ DEFAULTS: dict[str, Any] = {
     "mac_video_check": True,  # a video playing on the Mac makes Buddy careful, like the TV (macmedia.py)
     "spotify_speaker": True,  # Spotify plays in the Mac's Spotify app, and its sound goes to the radio (Buddy Audio)
     "spotify_client_id": "",
+    "spotify_mix_artists": "",  # "play some music" / "a mix" leads with these artists (comma separated; set on the Mac)
     "music_source": "spotify",  # "play X": from Spotify (once its controls are signed in) or the music folder  # your free Spotify app (developer.spotify.com), so Buddy can choose what plays
     "music_remote": True,  # while music plays, your own voice can say "stop", "next", "turn it down" without "hey buddy"
     "soft_follow_up": True,  # after an answer with no question: a few seconds of quiet listening (no light), same voice only
@@ -106,6 +107,7 @@ DEFAULTS: dict[str, Any] = {
     "tennis_courts": "4, 5, 6",  # Pensford courts to pick first, in order (the rest only if these are taken)
     "echo_cancel": True,  # the board takes Buddy's own voice out of the mic (firmware 1.7.0+)
     "sound_effects": True,  # switch-on, "hey buddy" heard, and "didn't hear anything" sounds
+    "wake_sound": 1,  # the "hey buddy" turn-on sound: 1 = their own recording (data/sounds/wake1.pcm), 2 = the original
     # In the evening the "hey buddy" noise and the "didn't hear anything" noise are off (the light still shows
     # Buddy is listening). Hours on the 24-hour clock: from 18 (6pm) until 6 the next morning. Same number = never.
     "evening_quiet_from": 18,

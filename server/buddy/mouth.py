@@ -72,6 +72,23 @@ async def file_pcm(path: str):
 
 
 WAKE_SOUND_GAP_S = 2.0  # the start sound never plays twice within this (Dec 2026: it did, very quickly)
+WAKE_EPISODE_S = 30.0  # nor twice for one "hey buddy": until Buddy has been idle again (or this long has passed)
+_own_wake = {"mtime": None, "pcm": b""}
+
+
+def own_wake_sound(data_dir) -> bytes:
+    """Turn-on sound 1: their own recording, kept on the Mac in data/sounds/wake1.pcm (16 kHz mono, never in the
+    public repo). Empty if it isn't there."""
+    from pathlib import Path
+    f = Path(data_dir) / "sounds" / "wake1.pcm"
+    try:
+        mtime = f.stat().st_mtime
+    except OSError:
+        return b""
+    if _own_wake["mtime"] != mtime:
+        raw = f.read_bytes()[: int(3 * BYTES_PER_S)]
+        _own_wake.update(mtime=mtime, pcm=raw[: len(raw) - len(raw) % 2])
+    return _own_wake["pcm"]
 
 
 class Mouth:
@@ -107,11 +124,35 @@ class Mouth:
         music: the music dipping says it. Never twice in a row: Dec 2026, a quiet "hey buddy" on its own was checked
         (sound), then listened for properly (the same sound again), so it played twice, very quickly."""
         now = time.time()
-        if now - getattr(self, "wake_sound_played_at", 0.0) < WAKE_SOUND_GAP_S:
+        last = getattr(self, "wake_sound_played_at", 0.0)
+        if now - last < WAKE_SOUND_GAP_S:
+            return
+        # Dec 2026 (it still played twice sometimes): an unsure "hey buddy" got its sound, was checked (2 to 3 s), and
+        # once sure got it again, past the 2 s gap. Now it's once per "hey buddy": not again until Buddy's been idle.
+        if now - last < WAKE_EPISODE_S and getattr(self, "idle_at", 0.0) < last:
             return
         if not self.evening_quiet() and not self.music_on():
             self.wake_sound_played_at = now
-            await self.play_sound(WAKE_SOUND)
+            await self.play_sound(Mouth.wake_pcm(self))
+
+    def wake_pcm(self) -> bytes:
+        """The turn-on sound chosen in settings: 1 is their own recording (the default), 2 the original."""
+        settings = getattr(getattr(self, "hub", None), "settings", None)
+        if settings is not None and str(settings.get("wake_sound", 1)) == "1":
+            pcm = own_wake_sound(settings.data_dir)
+            if pcm:
+                return pcm
+        return WAKE_SOUND
+
+    @property
+    def state(self) -> str:
+        return self.__dict__.get("_state", "idle")
+
+    @state.setter
+    def state(self, value: str) -> None:
+        if value == "idle":
+            self.__dict__["idle_at"] = time.time()  # a "hey buddy" after this is a new one (its own sound)
+        self.__dict__["_state"] = value
 
     async def wake_sound_once(self) -> None:
         """The wake noise, unless it was just made for this same "hey buddy"."""

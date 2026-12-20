@@ -50,8 +50,30 @@ def test_the_start_sound_never_plays_twice_in_a_row(settings):
     run(s.wake_sound())
     run(s.wake_sound())  # the check, then the proper listen: the same "hey buddy"
     assert len(played) == 1
+    s.state = "idle"  # Buddy went back to sleep...
     s.wake_sound_played_at = time.time() - 3
-    run(s.wake_sound())  # a new "hey buddy" a few seconds later still gets its sound
+    run(s.wake_sound())  # ...so a new "hey buddy" a few seconds later still gets its sound
+    assert len(played) == 2
+
+
+def test_the_start_sound_plays_once_for_one_hey_buddy_however_long_the_check_takes(settings):
+    """20 Dec 2026, still twice sometimes: an unsure "hey buddy" got its sound, its words were checked (2 to 3 s,
+    past the 2 s gap), and once sure it got the sound again."""
+    hub, s, ws, spoken = setup(settings, "")
+    played = []
+
+    async def play_sound(pcm):
+        played.append(len(pcm))
+    s.play_sound = play_sound
+    s.idle_at = time.time() - 60  # asleep for a minute before it
+    run(s.wake_sound_once())  # unsure, in a room that isn't quiet: the sound, then a quiet check
+    s.state = "listening"
+    s.state = "thinking"
+    s.wake_sound_played_at = time.time() - 2.8  # the check took 2.8 s
+    run(s.wake_sound())  # it was "hey buddy" after all: no second sound
+    assert len(played) == 1
+    s.state = "idle"
+    run(s.wake_sound())  # a new "hey buddy" later on gets its own
     assert len(played) == 2
 
 
@@ -196,3 +218,31 @@ def test_an_answer_dropped_by_the_check_is_not_counted_as_answered(settings):
     assert not spoken
     e = hub.wakes.get(wid)
     assert e["answered"] is False and "not for me" in e["why"]
+
+
+# ---------- turn-on sound 1 (their recording) or 2 (the original) ----------
+def test_turn_on_sound_1_is_their_recording_and_2_the_original(settings):
+    from buddy.mouth import WAKE_SOUND
+    hub, s, ws, spoken = setup(settings, "")
+    assert settings["wake_sound"] == 1  # theirs is the default
+    assert s.wake_pcm() == WAKE_SOUND  # no recording saved: the original, never silence
+    own = (np.sin(np.arange(4000) / 5) * 9000).astype("<i2").tobytes()
+    (settings.data_dir / "sounds").mkdir(parents=True, exist_ok=True)
+    (settings.data_dir / "sounds" / "wake1.pcm").write_bytes(own)
+    assert s.wake_pcm() == own
+    settings.update({"wake_sound": "2"})  # chosen on Buddy's page
+    assert settings["wake_sound"] == 2 and s.wake_pcm() == WAKE_SOUND
+    played = []
+
+    async def play_sound(pcm):
+        played.append(pcm)
+    s.play_sound = play_sound
+    settings.update({"wake_sound": 1})
+    run(s.wake_sound())
+    assert played == [own]
+
+
+def test_buddy_can_switch_the_turn_on_sound_itself(settings):
+    from buddy import tuning
+    kind, rng, _ = tuning.SETTABLE["wake_sound"]
+    assert kind == "int" and rng == (1, 2)

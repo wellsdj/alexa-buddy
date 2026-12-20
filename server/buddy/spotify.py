@@ -31,6 +31,7 @@ SCOPES = ("user-read-playback-state user-modify-playback-state user-read-current
           "user-top-read playlist-read-private playlist-read-collaborative user-library-read")
 
 
+DEVICE_KEEP_S = 120  # the Mac's Spotify device is remembered this long (saves a lookup on every command)
 HEAR_WAIT_S = 5.0  # after Spotify says it's playing, its sound should reach Buddy within this long
 NO_PERMISSION = ("Spotify's playing on the Mac, but the Mac isn't letting me take its sound yet. On the Mac, open "
                  "System Settings, then Privacy and Security, then Screen and System Audio Recording, and turn on "
@@ -58,6 +59,7 @@ class Spotify:
             self.taste = {}
         self._tasting = False
         self.last_device = ""
+        self._device, self._device_at = None, 0.0  # the Mac's Spotify, remembered for DEVICE_KEEP_S
         self.last_error = ""
 
     # ---------- saved login ----------
@@ -167,7 +169,10 @@ class Spotify:
                 raise SpotifyError("Spotify isn't letting me in just yet. It says the account needs Premium, and "
                                    "it can take a few hours to notice. Let's try again a bit later.")
             raise SpotifyError(f"Spotify error {r.status_code}: {msg or reason}")
-        return r.json()
+        try:
+            return r.json()
+        except ValueError:  # Dec 2026: pause and play answer 200 with a body that isn't JSON; it worked
+            return None
 
     # ---------- devices ----------
     async def devices(self) -> list[dict]:
@@ -199,6 +204,16 @@ class Spotify:
                 "then ask me again.")
 
     async def _ready_device(self) -> dict:
+        d = self._device if time.monotonic() - self._device_at < DEVICE_KEEP_S else None
+        if d is not None:
+            sp = self.speaker
+            if sp is None or getattr(sp, "connected", True):
+                return d
+        d = await self._find_device()
+        self._device, self._device_at = d, time.monotonic()
+        return d
+
+    async def _find_device(self) -> dict:
         """The Mac's Spotify app, ready to play through Buddy: its sound is being taken (so nothing comes out of the
         Mac's speakers), and playback is handed to it if it isn't active."""
         sp = self.speaker
@@ -214,7 +229,7 @@ class Spotify:
             except SpotifyError as e:
                 log.info("couldn't hand playback to %s: %s", d.get("name"), e)
         self.last_device = d.get("name", "")
-        return d
+        return {**d, "is_active": True}
 
     async def _with_device(self, method: str, path: str, **kw):
         """Run a player command on the chosen device (picking and waking one if needed)."""
@@ -225,12 +240,15 @@ class Spotify:
         except SpotifyError as e:
             if str(e) != "NO_DEVICE":
                 raise
+            if self._device is not None:  # the remembered device went (Spotify restarted): look again, once
+                self._device = None
+                return await self._with_device(method, path, **kw)
             raise SpotifyError(f"Spotify on {d.get('name', 'that device')} isn't answering. Give the app a tap "
                                "to wake it up, then ask me again.") from e
 
-    async def _is_playing(self, tries: int = 4) -> bool:
+    async def _is_playing(self, tries: int = 12) -> bool:
         for _ in range(tries):
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(0.25)
             try:
                 st = await self._api("GET", "/me/player")
             except SpotifyError:
@@ -250,7 +268,7 @@ class Spotify:
         while time.monotonic() < end:
             if sp.heard_within(HEAR_WAIT_S + 3):
                 return
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.1)
         try:
             await self._api("PUT", "/me/player/pause")
         except SpotifyError:
@@ -318,7 +336,7 @@ class Spotify:
 
     async def my_playlists(self) -> list[dict]:
         """Their own (and followed) playlists, kept for five minutes."""
-        if time.time() - self._lists_at < 300 and self._lists:
+        if time.time() - self._lists_at < 1800 and self._lists:
             return self._lists
         found: list[dict] = []
         for offset in range(0, 200, 50):
@@ -453,19 +471,42 @@ class Spotify:
         return "Here are your liked songs." if await self._is_playing() else self._not_started()
 
     async def _play_my_music(self) -> str:
-        """"Play some music": your own most-played songs, shuffled; else carry on what was last on."""
-        try:
-            uris = []
-            for offset in (0, 10, 20):  # small pages: Spotify's limits for apps like Buddy are tight now
-                top = await self._api("GET", "/me/top/tracks", params={"limit": 10, "offset": offset,
-                                                                       "time_range": "medium_term"})
-                uris += [t["uri"] for t in (top or {}).get("items", []) if t and t.get("uri")]
-        except SpotifyError:
-            uris = []  # older login without that permission: reconnect Spotify to get it
+        """"Play some music", "play a mix": their own songs, shuffled, straight from what Buddy already knows of their
+        taste (no waiting on Spotify), led by the artists they like for mixes (setting spotify_mix_artists, kept on the
+        Mac). Else carry on what was last on."""
+        import random
+        songs, seen = [], set()
+        for song in self._songs():
+            if song.get("uri") and song["uri"] not in seen:
+                seen.add(song["uri"])
+                songs.append(song)
+        mix_artists = [a.strip().lower() for a in str(self.settings.get("spotify_mix_artists", "")).split(",")
+                       if a.strip()]
+        lead = [x for x in songs if any(a in (x.get("artist") or "").lower() for a in mix_artists)]
+        rest = [x for x in songs if x not in lead]
+        if mix_artists and len(lead) < 15:  # a few more of theirs from Spotify (one quick search)
+            try:
+                found = await self._api("GET", "/search", params={"q": f"artist:{mix_artists[0]}", "type": "track",
+                                                                  "limit": 10})
+                for t in ((found or {}).get("tracks") or {}).get("items") or []:
+                    by = " ".join(a.get("name", "") for a in (t or {}).get("artists") or []).lower()
+                    if t and t.get("uri") and t["uri"] not in seen and mix_artists[0] in by:
+                        seen.add(t["uri"])
+                        lead.append({"uri": t["uri"]})
+            except SpotifyError:
+                pass
+        random.shuffle(lead)
+        random.shuffle(rest)
+        uris = [x["uri"] for x in mix(lead, rest)]
+        if not uris:
+            try:  # nothing known yet: ask Spotify for their most played
+                top = await self._api("GET", "/me/top/tracks", params={"limit": 10, "time_range": "medium_term"})
+                uris = [t["uri"] for t in (top or {}).get("items", []) if t and t.get("uri")]
+                random.shuffle(uris)
+            except SpotifyError:
+                uris = []
         if uris:
-            import random
-            random.shuffle(uris)
-            await self._with_device("PUT", "/me/player/play", json={"uris": uris})
+            await self._with_device("PUT", "/me/player/play", json={"uris": uris[:100]})
             if await self._is_playing():
                 return "Here's a mix of your favourites on Spotify."
             return self._not_started()
@@ -523,7 +564,22 @@ class Spotify:
 
 LIKED = {"likedsongs", "likes", "likedmusic", "favouritesongs", "savedsongs", "likedones"}
 GENERIC = {"music", "somemusic", "something", "anything", "asong", "somesongs", "songs", "tunes", "sometunes",
-           "somethinggood", "mymusic", "mysongs", "myfavourites", "myfavorites", "somethingnice", "atune"}
+           "somethinggood", "mymusic", "mysongs", "myfavourites", "myfavorites", "somethingnice", "atune",
+           "mix", "amix", "mymix", "mymixes", "somemixes", "mixes", "amixofmyfavourites", "myusual"}
+
+
+def mix(lead: list, rest: list) -> list:
+    """Two of the mix artists' songs, then one of the others, and so on."""
+    out, li, ri = [], 0, 0
+    while li < len(lead) or ri < len(rest):
+        for _ in range(2):
+            if li < len(lead):
+                out.append(lead[li])
+                li += 1
+        if ri < len(rest):
+            out.append(rest[ri])
+            ri += 1
+    return out
 
 
 def _same_name(a, b) -> bool:

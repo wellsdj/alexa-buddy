@@ -442,3 +442,46 @@ def test_the_fake_controls_match_the_real_ones():
     """The fake used above must only have what the real Spotify class has (a missing resume() hid a bug once)."""
     for name in ("pause", "resume", "connected"):
         assert hasattr(Spotify, name)
+
+
+# ---------- quicker, and mixes led by the artists they like for mixes ----------
+def test_a_mix_leads_with_their_mix_artist_from_what_buddy_already_knows(settings, monkeypatch):
+    calls = []
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    s = controls(settings, taste_handler(calls))
+    asyncio.run(s.refresh_taste())
+    settings.update({"spotify_mix_artists": "Nils Frahm"})
+    calls.clear()
+    assert asyncio.run(s.play("a mix")) == "Here's a mix of your favourites on Spotify."
+    paths = [c[1] for c in calls]
+    assert "/v1/me/top/tracks" not in paths  # known already: no waiting on Spotify for their top songs
+    uris = json.loads([c for c in calls if c[1] == "/v1/me/player/play"][-1][3])["uris"]
+    assert uris[0] == "spotify:track:says"  # the mix artist's song first
+    assert "spotify:track:mine" in uris
+
+
+def test_the_macs_device_is_remembered_between_commands(settings, monkeypatch):
+    calls = []
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    s = controls(settings, devices_handler(calls, [{"id": "mac", "name": "Kitchen Mac", "is_active": True}]))
+
+    async def go():
+        await s.pause()
+        await s.resume()
+        await s.pause()
+    asyncio.run(go())
+    assert [c[1] for c in calls].count("/v1/me/player/devices") == 1
+
+
+def test_pause_answering_200_without_json_isnt_an_error(settings):
+    def handler(req):
+        if req.url.path == "/v1/me/player/devices":
+            return httpx.Response(200, json={"devices": [{"id": "mac", "name": "Kitchen Mac", "is_active": True}]})
+        return httpx.Response(200, content=b"ok")  # what Spotify sent on 20 Dec 2026
+    s = controls(settings, handler)
+    assert asyncio.run(s.pause()) == ""
+
+
+def test_a_mix_is_two_of_theirs_then_one_other():
+    from buddy.spotify import mix
+    assert mix([1, 2, 3, 4], ["a", "b"]) == [1, 2, "a", 3, 4, "b"]
