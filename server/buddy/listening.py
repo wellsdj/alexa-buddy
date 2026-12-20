@@ -5,7 +5,7 @@ uses simple phrase rules to decide whether each sentence is meant for Buddy. So 
 question" works without a wake word, while "my buddy Dave said..." or a chat between other people
 is ignored.
 
-The unclear cases go to a quick Claude check (addressed()): "hey buddy" said in the middle of a sentence (talking
+The unclear cases go to a quick check (addressed(), on Groq for free since Dec 2026; Claude only if Groq can't): "hey buddy" said in the middle of a sentence (talking
 *about* Buddy, Dec 2026: "make it only answer when I really say hey buddy" got answered), and what's said while
 Buddy waits for a reply after speaking (stray words or talking to someone else got answered).
 """
@@ -54,6 +54,7 @@ class ContextJudge:
     def __init__(self, settings: Settings, llm=None):
         self.settings = settings
         self.llm = llm  # for the unclear cases; None = phrase rules only
+        self.groq = None  # groq.GroqLLM (the hub sets it): does the check for free; Claude only if Groq can't
         self.conversation = lambda: []  # the hub sets this: the last few lines of the conversation with Buddy
         self.heard: deque = deque(maxlen=8)  # (time, text) said near Buddy, oldest first
         self.last_how = ""
@@ -88,7 +89,7 @@ class ContextJudge:
         return self._verdict(bool(DIRECT.search(t)), "phrase rules")
 
     async def addressed(self, text: str, last_reply: str = "", since_reply_s: float = 1e9) -> bool | None:
-        """Ask Claude whether it was said to Buddy. None if it can't tell in time (no key, slow, error)."""
+        """Ask Groq (or, if it can't, Claude) whether it was said to Buddy. None if it can't tell in time."""
         if not self.llm or not getattr(self.llm, "ready", lambda: True)():
             return None
         name = self.settings["assistant_name"] or "Buddy"
@@ -103,8 +104,19 @@ class ContextJudge:
         if before:
             lines.append("Said nearby just before: " + " / ".join(f'"{b[:120]}"' for b in before))
         lines.append(f'The sentence: "{text[:500]}"')
-        msgs = [{"role": "system", "content": ADDRESSED_PROMPT.format(name=name, user=user)},
-                {"role": "user", "content": "\n".join(lines)}]
+        system, prompt = ADDRESSED_PROMPT.format(name=name, user=user), "\n".join(lines)
+        groq = self.groq
+        if groq is not None and self.settings.get("judge_on_groq", True) and groq.ready():
+            # Dec 2026, their call: this small yes/no goes to Groq (free) so Claude's money goes on answers.
+            try:
+                text = await asyncio.wait_for(groq.small(system, prompt, max_tokens=30), timeout=3.5)
+                m = re.search(r"\{.*\}", text or "", re.S)
+                value = json.loads(m.group(0)).get("for_buddy") if m else None
+                if isinstance(value, bool):
+                    return value
+            except Exception as e:  # noqa: BLE001 - Groq busy or odd: Claude does it this time
+                log.info("for-Buddy check on Groq failed (%s): asking Claude", e)
+        msgs = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
         try:
             res = await asyncio.wait_for(self.llm.chat(msgs, tier="judge", json_mode=True, max_tokens=30), timeout=3.5)
             m = re.search(r"\{.*\}", res.content or "", re.S)
