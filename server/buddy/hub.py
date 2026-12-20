@@ -232,6 +232,7 @@ class Session(Mouth):
         self.last_level_push = 0.0
         self.info: dict = {}
         self.verify_times: collections.deque = collections.deque(maxlen=200)
+        self.remote_times: collections.deque = collections.deque(maxlen=40)  # quiet checks over music
 
     # ---------- sending ----------
     async def send_json(self, msg: dict) -> None:
@@ -475,6 +476,13 @@ class Session(Mouth):
                 self.cut_in = not was_off and not self.ringing
                 return
         if (self.role == "device" and self.state == "idle" and not self.ringing and now >= self.quiet_until
+                and self.hub.music.active and self.hub.settings.get("music_remote", True) and self.hub.awake
+                and self.hub.voiceid_knows_someone() and probs and max(probs) > 0.7 and self._remote_allowed(now)):
+            # Music on: someone talking might be "stop", "next" or "turn it down" without "hey buddy". A quiet check
+            # (the music carries on); only their own voice saying a music command counts (Hub.process_audio).
+            await self.start_listening(preroll_s=0.5, silent="remote", earcon=False, no_speech_s=2.0)
+            return
+        if (self.role == "device" and self.state == "idle" and not self.ringing and now >= self.quiet_until
                 and not self.hub.music.active  # the singer isn't talking to Buddy: only "hey buddy" over music
                 and self.hub.room_listening_active() and probs and max(probs) > 0.6):
             await self.start_listening(preroll_s=0.6, silent="room", earcon=False, no_speech_s=3.0)
@@ -601,6 +609,15 @@ class Session(Mouth):
         if not window:
             return True
         return sum(p > 0.5 for p in window) / len(window) < 0.3
+
+    def _remote_allowed(self, now: float) -> bool:
+        """Quiet checks over the music for a command: at most one every 3 s and 20 a minute, so a chat over the music
+        doesn't keep the Mac transcribing."""
+        recent = [t for t in self.remote_times if now - t < 60]
+        if (recent and now - recent[-1] < 3) or len(recent) >= 20:
+            return False
+        self.remote_times.append(now)
+        return True
 
     def _verify_allowed(self, now: float, quiet: bool = False) -> bool:
         """A limit on silent checks, so a TV saying "buddy-ish" things can't keep Buddy busy. Dec 2026: in a quiet room
@@ -1334,6 +1351,10 @@ class Hub:
         cutoff = time.time() - minutes * 60
         return [n for n, t in sorted(self.heard.items(), key=lambda x: -x[1]) if t >= cutoff]
 
+    def voiceid_knows_someone(self) -> bool:
+        """Voice ID is on and knows at least one voice (so "only your voice" can be checked)."""
+        return bool(self.settings["voice_id_on"] and self.voiceid.people and self.voiceid.installed())
+
     async def who_spoke(self, audio: np.ndarray) -> dict:
         """{"name": ..., "score": ...} for whoever said this ("" if unknown); {} when voice ID is off."""
         if not self.settings["voice_id_on"] or not self.voiceid.people or not self.voiceid.installed():
@@ -1377,7 +1398,8 @@ class Hub:
         timing.mark("stt_done")
         s.speaker = await who_task
         s.turn_audio = audio
-        await self._learn_voice(s.speaker)
+        if silent != "remote":  # over the music the voice is muddied: don't learn from it
+            await self._learn_voice(s.speaker)
         wid, s.wake_id = s.wake_id, ""
         known = bool(s.speaker.get("name")) if s.speaker else None  # None: voice ID is off or knows nobody yet
         mood = self.guard.mood()
@@ -1415,7 +1437,33 @@ class Hub:
                         **({"speaker": s.speaker.get("name") or (f"{s.speaker['learning']} (still learning)"
                                                                  if s.speaker.get("learning") else "unknown"),
                             "voice_score": s.speaker.get("score")} if s.speaker else {}))
+        if silent == "remote":
+            # Listening over the music for a short command (Dec 2026: "stop" or "off" should just work over music).
+            # Only their own voice counts, and only a music command: anything else, lyrics included, is let go.
+            if known and self._music_command(text):
+                self.record("music_remote", session=s.id, heard=text)
+                await self._accept(s, text, stt_ms)
+                return
+            if intents.wake_heard(text) and known is not False:
+                # "Hey buddy, ..." that the wake word missed under the music: the words decide, as for an unsure one.
+                verdict, why = wakeguard.decide_words("unsure", text, known_voice=known, mood=mood)
+                if verdict == "answer":
+                    self.record("wake_verified", session=s.id, heard=text)
+                    await s.wake_sound_once()
+                    self.guard.answering("unsure")
+                    await self._accept(s, text, stt_ms)
+                    return
+            await s.set_state("idle")
+            return
         if silent and self.music.active and not intents.wake_heard(text):
+            if known and self._music_command(text):
+                # A voice Buddy knows saying "stop" or "off" over the music: that's the music (the singer isn't
+                # someone Buddy knows, so lyrics still don't count).
+                if wid:
+                    self.wakes.update(wid, words=text, answered=True, known_voice=known,
+                                      why="your voice, saying a music command over the music")
+                await self._accept(s, text, stt_ms)
+                return
             await s.set_state("idle")  # over music, only words with "hey buddy" in them count: the rest is lyrics
             return
         if silent == "soft":
@@ -1645,6 +1693,18 @@ class Hub:
                 raise
             except Exception:  # noqa: BLE001 - a failed check just means no change
                 log.debug("mac video check failed", exc_info=True)
+
+    def _music_command(self, text: str) -> bool:
+        """A short thing for the music, said while it plays: stop, off, pause, next, back, louder, quieter."""
+        rest = intents.strip_wake(text or "").strip()
+        if not rest or len(rest.split()) > 8:
+            return False
+        if intents.halts_music(rest) or intents.wants_off(rest) or intents.stops_music(rest):
+            return True
+        it = intents.match(rest, self.brain.now())
+        return bool(it and (it.name in ("off", "stop", "volume") or
+                            (it.name == "music" and it.args.get("action") in
+                             ("pause", "next", "previous", "seek", "shuffle", "favourite"))))
 
     def _always_heard(self, text: str) -> bool:
         """"Stop", "off", "snooze": these always work, whatever mood Buddy is in."""

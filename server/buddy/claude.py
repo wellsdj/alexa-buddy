@@ -198,13 +198,13 @@ class ClaudeLLM:
     async def chat(self, messages: list[dict], *, tier: str = "fast", tools: list[dict] | None = None,
                    json_mode: bool = False, max_tokens: int = 600, temperature: float | None = None,
                    builtin_tools: list[dict] | None = None, on_text=None, kind: str = "",
-                   effort: str = "", cache_tail: bool = False) -> ClaudeResult:
+                   effort: str = "", cache_tail: bool = False, model: str = "") -> ClaudeResult:
         """on_text: called with each bit of the answer's text as Claude writes it (streaming)."""
         # temperature and builtin_tools are Groq knobs; Claude only takes default sampling.
         api = self._api()
         if time.time() < self.blocked_until and self.last_error:
             raise LLMError(self.last_error)  # key rejected or out of credit: don't hammer the API
-        model = self.model(tier)
+        model = model or self.model(tier)  # model: the one they chose ("use Sonnet for that"), else the tier's
         system, msgs = convert_messages(messages)
         if cache_tail:
             msgs = cache_last(msgs)

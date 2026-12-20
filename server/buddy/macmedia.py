@@ -16,8 +16,9 @@ import sys
 _DISPLAY = re.compile(r"(PreventUserIdleDisplaySleep|NoDisplaySleepAssertion)\s+named:\s*\"([^\"]*)\"", re.I)
 _VIDEO = re.compile(r"video|media playback|is playing|playing video|now playing|netflix|youtube|iina|vlc|quicktime|"
                     r"\btv\b|disney|prime video|iplayer|wake lock", re.I)
-_NOT_VIDEO = re.compile(r"amphetamine|caffeinate|powerd|keepingyouawake|theine|lungo|zoom|teams|facetime|meet",
-                        re.I)
+# Spotify and Apple Music play music, not a video (Dec 2026: "the Mac is playing a video (Spotify): being careful").
+_NOT_VIDEO = re.compile(r"amphetamine|caffeinate|powerd|keepingyouawake|theine|lungo|zoom|teams|facetime|meet|"
+                        r"spotify|apple ?music|\bmusic\b|tidal|deezer|soundcloud", re.I)
 
 
 def video_in(assertions: str) -> str:

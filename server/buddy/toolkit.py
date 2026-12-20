@@ -78,11 +78,15 @@ GROUPS: dict[str, tuple[str, tuple[str, ...], re.Pattern]] = {
                    r"ingredients?|plan|sort out|earlier|yesterday|last (time|week|night)|before|chats?|"
                    r"said|talked|told you)\b", re.I)),
     "device": (
+        "yourself (which model answered, what you're made of, costs, everything you can do), choosing the model, "
         "your own settings, Wi-Fi, voices, the Mac, the check-up file, erasing all memories",
-        ("get_settings", "change_setting", "wifi", "switch_voice", "mac", "checkup", "clear_memory"),
+        ("get_settings", "change_setting", "wifi", "switch_voice", "mac", "checkup", "clear_memory", "about_me",
+         "choose_model"),
         re.compile(r"\b(settings?|wi-?fi|network|voices?|speed|fast|slow|credits?|battery|mac|laptop|computer|"
                    r"check-?up|fix|improve|feedback|clear|erase|wipe|everything about me|version|update|spen[dt]|"
-                   r"sci-?fi|mode|brightness|lights?|quiet hours)\b", re.I)),
+                   r"sci-?fi|mode|brightness|lights?|quiet hours|models?|haiku|sonnet|opus|groq|grok|yourself|"
+                   r"about you|who (made|built) you|what are you|how do you (work|know)|your (brain|code|board|chip|"
+                   r"memory)|a\.?i\.?|claude|smarter|cleverer|cheaper)\b", re.I)),
 }
 
 MORE = "more_tools"

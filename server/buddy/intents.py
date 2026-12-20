@@ -254,7 +254,8 @@ def plain(text: str) -> bool:
 
 def instant(name: str, text: str) -> bool:
     """May this quick rule answer without Claude? Stopping always does; "help" is better answered properly."""
-    return (name in ("off", "stop", "snooze", "quiet_mode", "quiet_end", "not_for_you", "wake_why", "quiet_status")
+    return (name in ("off", "stop", "snooze", "quiet_mode", "quiet_end", "not_for_you", "wake_why", "quiet_status",
+                     "model_last", "model_setup", "model_choose")
             or (name == "music" and stops_music(text))
             or (name != "help" and plain(text)))
 
@@ -290,6 +291,74 @@ _UPDATE_NUMBER = re.compile(
 
 def _asks_update_number(t: str) -> bool:
     return bool(_UPDATE_NUMBER.fullmatch(_FILLER.sub("", t.rstrip("?. ")).strip()))
+
+
+# "What model did you use for that?" / "What model are you using?" (selfknow.py answers from what really happened).
+_AI = r"(?:ai |a\.i\. |claude |language )?(?:model|brain|ai|a\.i\.)"
+_MODEL_LAST = re.compile(
+    rf"(?:what|which) {_AI} (?:did you (?:just )?use|was (?:that|it|used)|answered (?:that|it|me)|did (?:that|it)|"
+    rf"made (?:that|it)|was that (?:from|done (?:on|with)|on)|did you (?:just )?answer (?:that|it|me) with|"
+    rf"(?:did|was) that (?:answer )?(?:come from|use))(?: for (?:that|this|it|the last (?:one|answer|question)))?|"
+    rf"who answered (?:that|it|me)|was that (?:haiku|sonnet)(?: or (?:haiku|sonnet))?|"
+    rf"did you use (?:haiku|sonnet)(?: or (?:haiku|sonnet))?(?: for (?:that|this|it))?")
+_MODEL_SETUP = re.compile(
+    rf"(?:what|which) {_AI}s? (?:are you|do you|r u)(?: (?:using|on|running|running on|use|run on))?(?: (?:now|right now|"
+    rf"at the moment|today))?|what are you (?:running on|powered by|built on)|what {_AI}s? do you (?:have|use)|"
+    rf"(?:what|which) (?:ai|a\.i\.) are you|are you (?:haiku|sonnet|claude)")
+_MODEL_VERB = re.compile(
+    r"(?:just |now |okay |ok )*(?:use|switch(?: over)? to|change to|swap to|move to|go to|try|ask|"
+    r"answer (?:that|this|it)(?: again)? (?:with|using|on)|redo (?:that|this|it) (?:with|using|on)|"
+    r"do (?:that|this|it)(?: again)? (?:with|using|on)|put (?:me|it|yourself) on|always use|from now on use|"
+    r"(?:can|could|will) you use)\b")
+_MODEL_RESET = re.compile(
+    r"(?:go |switch |change |get )?back to (?:haiku|(?:the |your )?(?:normal|usual|default|everyday) (?:model|brain))"
+    r"(?: (?:now|please|again|then))*|(?:stop|don'?t keep) using sonnet|use (?:the |your )?(?:normal|usual|default) "
+    r"(?:model|brain) again|(?:reset|undo) (?:the |your )?model(?: choice)?")
+_SCOPE_ALWAYS = r"from now on|always|for everything|for good|by default|permanently|every time|forever"
+_SCOPE_CHAT = r"for the rest of (?:this|the|our) (?:chat|conversation)|(?:for|in) (?:this|the) (?:chat|conversation)|for now|for a bit|for a while"
+_SCOPE_ONCE = r"for (?:that|this|it|that one|this one|the last (?:one|answer|question))|again|instead|this time"
+
+
+def model_question(t: str) -> Intent | None:
+    """"What model did you use for that?" -> model_last; "what model are you using?" -> model_setup."""
+    t = _FILLER.sub("", t.rstrip("?. ")).strip()
+    if _MODEL_LAST.fullmatch(t):
+        return Intent("model_last")
+    if _MODEL_SETUP.fullmatch(t):
+        return Intent("model_setup")
+    return None
+
+
+def model_request(t: str) -> Intent | None:
+    """"Use Sonnet for that", "use Sonnet for the rest of this chat", "always use Sonnet", "go back to normal".
+    Only when that's ALL they said: "use Sonnet to write me a poem" goes to Claude (its choose_model tool)."""
+    from .selfknow import pick
+    t = _FILLER.sub("", t.rstrip("?. ")).strip()
+    if len(t.split()) > 14:
+        return None
+    if _MODEL_RESET.fullmatch(t):
+        return Intent("model_choose", {"model": "haiku", "scope": "reset"})
+    key = pick(t)
+    if key is None:
+        return None
+    m = _MODEL_VERB.match(t)
+    always = re.search(rf"\b(?:{_SCOPE_ALWAYS})\b", t)
+    if not m and not always:
+        return None
+    once = bool(re.search(rf"\b(?:{_SCOPE_ONCE})\b|^(?:answer|redo|do) ", t))
+    chat = re.search(rf"\b(?:{_SCOPE_CHAT})\b", t)
+    # Whatever's left once the verb, the model and the "how long" are taken out must be nothing but filler.
+    rest = t[m.end():] if m else t
+    for pat in (_SCOPE_ALWAYS, _SCOPE_CHAT, _SCOPE_ONCE, r"always use|from now on use|use"):
+        rest = re.sub(rf"\b(?:{pat})\b", " ", rest)
+    from .selfknow import _PICK
+    rest = re.sub(rf"\b(?:{dict(_PICK)[key]})\b", " ", rest)
+    rest = re.sub(r"\b(?:please|now|then|instead|buddy|the|model|models|brain|one|claude|ai|5\.5|five point five|"
+                  r"me|you|your|just|okay|ok|and|on|with|using|answer|again|for|it|that|this|to)\b", " ", rest)
+    if rest.strip(" ,"):
+        return None
+    scope = "always" if always else "chat" if chat else "once" if once else "chat"
+    return Intent("model_choose", {"model": key, "scope": scope})
 
 
 # "What have I spent?", "how much has Buddy cost this month?"
@@ -538,6 +607,9 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
         return Intent("thanks")
     if _asks_update_number(t):
         return Intent("update_number")
+    model = model_question(t) or model_request(t)
+    if model:
+        return model
     if _asks_spend(t):
         return Intent("spend")
     if re.fullmatch(r"(say that again|repeat( that)?|what did you (just )?say|pardon|sorry|come again|"
@@ -636,6 +708,28 @@ def stops_music(text: str) -> bool:
         return False
     return not re.search(r"\b(don'?t|do not|never|not|did|why|how|have you|when|until|after|before|if|in \d+|"
                          r"in (a|an|one|two|five|ten|half)|at \d+|and (play|put))\b", t)
+
+
+# While music plays, these words on their own mean the music (Dec 2026: turning a playlist off by name, "kill it" and
+# "that's enough" went to Claude, and a short "..., off" left the music playing).
+_HALT_MUSIC = re.compile(r"\b(stop|stop it|off|pause|enough|kill it|kill that|cut it|end it|silence|turn (it|that|this) "
+                   r"off|switch (it|that|this) off)\b")
+_NOT_THE_MUSIC = re.compile(r"\b(alarm|alarms|timer|timers|reminder|reminders|light|lights|tv|telly|heating|lamp|"
+                            r"wi-?fi|mode|sci-?fi|talking|speaking|saying|reading|listening|asking|telling|that job|"
+                            r"the job|search|searching|booking|checking|looking)\b")
+
+
+def halts_music(text: str) -> bool:
+    """Said while music is playing: is it "stop the music", however short ("stop", "pause", "turn the jazz off",
+    "kill it", "that's enough")? Not "stop talking", "turn off my alarm", "don't stop" or a question."""
+    t = " ".join(re.sub(r"[,.!?]", " ", strip_wake(text or "").lower()).split())
+    if not t or len(t.split()) > 8 or not _HALT_MUSIC.search(t) or _NOT_THE_MUSIC.search(t):
+        return False
+    if re.search(r"\b(off|stop|pause) (to|for|at|with)\b|\b(played|playing|stopped|paused) (it|that|the)\b", t) and \
+            not stops_music(t):
+        return False  # "off to school", "stop for a sec at the shop": not a command to the music
+    return not re.search(r"\b(don'?t|do not|never|not|why|how|have you|when|until|after|before|if|in \d+|"
+                         r"in (a|an|one|two|five|ten|half)|at \d+|and (play|put)|what|who|is it|was it)\b", t)
 
 
 def _music(t: str) -> Intent | None:

@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from .dates import spoken_dates
 from .groq import small_text
-from . import closers, personality, chats, homework, honesty, intents, loudness, smalltalk, timing, toolkit
+from . import closers, personality, chats, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing, toolkit
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -115,6 +115,8 @@ class Conversation:
     compacting: bool = False
     small_run: int = 0  # small-talk replies in a row (smalltalk.py): after two, Claude takes over
     loaded_tools: list[str] = field(default_factory=list)  # tool groups already shown this conversation (toolkit.py)
+    turns: list[dict] = field(default_factory=list)  # how each answer was made: model, why, cost (selfknow.py)
+    model_choice: dict | None = None  # "use Sonnet for the rest of this chat": {"model": ..., "t": ...}
 
     def add(self, role: str, content: str, note: str = "", speaker: str = "") -> None:
         """note: private background for later turns (e.g. "I searched the web for ..."), never spoken.
@@ -345,8 +347,9 @@ say "Got it"; never ask "shall I save that?". Forget/update_memory use the memor
 call it with confirmed=true only after a yes.
 - News, sport, prices, opening hours or anything recent: web_search (you've already said "one sec, I'll check").
 - Advice, planning, tricky explanations, longer writing: think_harder (you say "one sec" first).
-- Questions about yourself (how fast you are, your settings, your voice credits): get_settings. Change a setting \
-with change_setting only when they ask or say yes to your offer; say what changed in plain words, never setting names.
+- About yourself: speed, settings, voice credits: get_settings; which model answered, what you're made of, costs: \
+about_me (never guess). change_setting only when asked or after a yes; say what changed in plain words. To use \
+another model: choose_model.
 - Never say you did something unless a tool confirmed it. If a tool finds nothing, try another way before giving up.
 - Wanting you to stop or go away entirely: go_quiet. Dropping one subject: drop_topic, then carry on.
 - When you use a tool, you may say a brief sentence first. If no tool can do what they asked, say so instead of \
@@ -494,6 +497,7 @@ class Brain(Skills):
     async def handle(self, text: str, conv: Conversation, ctx: dict | None = None) -> Reply:
         ctx = ctx or {}
         t0 = time.monotonic()
+        spent0 = spend.get(self.settings).today()
         text = intents.fix_heard(intents.strip_wake(text))
         if not text:
             return Reply("", intent="empty")
@@ -505,6 +509,14 @@ class Brain(Skills):
             reply = await self._intent(mode, conv, ctx)
         if reply is None and intents.wants_off(text) and not ctx.get("ringing"):
             reply = Reply("", [{"type": "stop"}, {"type": "sleep"}], intent="off")  # "no, I said off": off
+            self._music_off()  # with music on, "off" means the music too (the hub pauses it as well)
+        if (reply is None and not ctx.get("ringing") and self.music is not None and self.music.active
+                and intents.halts_music(text)
+                and (intents.match(text, self.now()) or intents.Intent("")).name not in ("music", "stop", "off")):
+            # Music playing and "turn the jazz off", "kill it", "cut it": that's the music, at once. ("Stop" and
+            # "pause" already were, and "pause" keeps listening for "play".)
+            self._music_off()
+            reply = Reply("", [{"type": "stop"}], intent="music")
         if reply is None and homework.plain_ask(text):
             reply = self._homework_saved()
         if reply is None:
@@ -528,7 +540,8 @@ class Brain(Skills):
             reply = await self._call_quick(text, conv, ctx)
         if reply is None and (not one or intents.plain(text)):
             reply = await self._text_quick(text, conv, ctx)
-        if reply is None and smalltalk.is_small_talk(text) and not smalltalk.in_a_conversation(conv):
+        if (reply is None and smalltalk.is_small_talk(text) and not smalltalk.in_a_conversation(conv)
+                and not selfknow.choice_for(conv, self.settings)):  # "use Sonnet for this chat" means all of it
             said = await smalltalk.answer(self.groq, self.settings, text)
             if said:
                 reply = Reply(said, intent="smalltalk", model="groq/" + str(self.settings["groq_model"]))
@@ -647,6 +660,8 @@ class Brain(Skills):
             and not (done and done in MUSIC_DOES) and not LEAVING.search(reply.text) and not signs_off(reply.text))
         self._homework_nudge(text, conv, ctx, reply)
         reply.ms = int((time.monotonic() - t0) * 1000)
+        selfknow.record_turn(conv, text, reply, ctx, max(0.0, spend.get(self.settings).today() - spent0))
+        selfknow.chat_touch(conv)
         conv.last_intent = reply.intent
         self._habit(text, conv, reply)
         conv.small_run = conv.small_run + 1 if reply.intent == "smalltalk" else 0
@@ -1133,6 +1148,11 @@ class Brain(Skills):
             system += (f"\nYour quick first try at this just failed: \"{note}\". Be persistent: try another wording "
                        "or spelling, use web_search to pin down the right name if that would help, then use the tool "
                        "again. If it still doesn't work after a couple of goes, say briefly and kindly what you tried.")
+        if ctx.get("redo"):
+            who = selfknow.spoken_name(ctx.get("model", ""))
+            system += (f"\nThey asked for their last question to be answered again, this time by you ({who}). Give "
+                       "a fresh, careful answer to it; don't repeat the earlier answer word for word or say you're "
+                       "a different model unless they ask.")
         if force_search:
             system += ("\nYour last answer to this didn't pass a fact-check. Use web_search to get current, reliable "
                        "facts before answering, and only say what the results support.")
@@ -1252,9 +1272,12 @@ class Brain(Skills):
                 spoke.append(delta)
                 on_text(delta)
 
+            chosen = ctx.get("model") or selfknow.choice_for(conv, self.settings)
+            if chosen and not ctx.get("model"):
+                ctx["model_chosen"] = True  # "use Sonnet for the rest of this chat"
             with timing.span("haiku"):
                 res = await self.llm.chat(messages, tier=tier, tools=tools,
-                                          max_tokens=LONGEST_ANSWER,
+                                          max_tokens=LONGEST_ANSWER, **({"model": chosen} if chosen else {}),
                                           **({"on_text": tap} if on_text else {}))
             model = res.model
             if gate is not None:
