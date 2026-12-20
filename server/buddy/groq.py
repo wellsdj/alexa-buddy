@@ -2,9 +2,7 @@
 
 Groq runs open-source models on its own chips and has a free plan with daily limits. Buddy uses it only for small
 jobs where the words sent are harmless: wording a weather line, a one-sentence news summary, tidying a list of
-public headlines. It never gets memories, contacts, school or homework details. One exception, the owner's own choice
-(Dec 2026): the "was that said to Buddy?" yes/no check (listening.py), which sends the sentence heard and the last few
-lines of the chat (setting judge_on_groq; off sends it to Claude again).
+public headlines. It never gets memories, contacts, what someone said to Buddy, school or homework details.
 (Nothing here decides that: whoever calls `small_text` is responsible for sending only harmless text.)
 
 Safety nets, all automatic:

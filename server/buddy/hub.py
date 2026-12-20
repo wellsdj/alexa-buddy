@@ -791,7 +791,6 @@ class Hub:
         self._launching = False
         self.ainews = AiNews(settings, http)  # the daily "anything new in AI?" look (no tokens)
         self.judge = ContextJudge(settings, self.llm)  # is room talk meant for Buddy? (rules, then a quick check)
-        self.judge.groq = self.groq  # the quick check runs on Groq (free); Claude only when Groq can't
         self.stt = stt or LocalSTT(settings)
         self.voiceid = VoiceID(settings.data_dir)  # knows who is speaking
         self.guard = wakeguard.Guard(settings)  # Plan A: the room's mood (quiet mode, company, a video, strikes)
