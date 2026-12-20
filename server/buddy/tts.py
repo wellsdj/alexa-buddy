@@ -222,7 +222,12 @@ class TTSRouter:
         return [self.eleven, self.piper]
 
     def _cache_path(self, text: str, engine: str) -> Path:
-        key = f"{engine}|{self.settings['elevenlabs_voice_id']}|{self.settings['voice_speed']}|{text}"
+        voice = self.settings["elevenlabs_voice_id"]
+        if engine == "piper":  # a new free voice (Alan -> Cori, 20 Dec 2026) mustn't replay the old one's recordings
+            find = getattr(self.piper, "_find_voice", None)
+            found = find() if find else None
+            voice = found.name if found else ""
+        key = f"{engine}|{voice}|{self.settings['voice_speed']}|{text}"
         return self.cache_dir / (hashlib.sha1(key.encode()).hexdigest() + ".pcm")
 
     async def stream(self, text: str) -> AsyncIterator[bytes]:

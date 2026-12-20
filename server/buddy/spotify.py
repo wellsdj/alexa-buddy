@@ -286,6 +286,15 @@ class Spotify:
             return await self._play_my_music()
         if _norm(re.sub(r"^(my|me|the)\s+", "", query.lower())) in LIKED:
             return await self._play_liked()
+        fav = FAVOURITE_ARTIST.search(query)
+        if fav:  # "my favourite artist" / "my top artists": theirs, not a search for those words (20 Dec 2026)
+            top = [a for a in (self.taste.get("artists") or []) if a]
+            if fav.group(2).lower().endswith("s") or not top:
+                return await self._play_my_music()
+            said = await self.play(top[0], "artist")
+            return said.replace(f"Playing {top[0]}", f"Playing {top[0]}, your top artist", 1)
+        if _is_dj(query):  # Spotify's own DJ, not a search for the words "the dj mode" (20 Dec 2026)
+            return await self._play_dj()
         own = await self._own_playlist(query) if kind in ("", "playlist") else None
         if own:  # one of their own playlists comes first ("play my jazz playlist")
             await self._with_device("PUT", "/me/player/play", json={"context_uri": own["uri"]})
@@ -300,9 +309,19 @@ class Spotify:
         kinds = [kind] if kind in ("track", "artist", "album", "playlist") else ["track", "artist", "playlist"]
         search = re.sub(r"^(some|a bit of|a little|a few|me)\s+", "", query.lower()) or query
         found = await self._api("GET", "/search", params={"q": search, "type": ",".join(kinds), "limit": 10})
-        pick = _best(self._known_first(found or {}), query, kinds)
+        ranked = self._known_first(found or {})
+        pick = _best(ranked, query, kinds)
         if not pick:
             return f"I couldn't find {query} on Spotify."
+        if not _vague(query) and not _fits(pick[1], query) and not self._is_known(pick[1]):
+            # Nothing found has their words in it ("the dj mode" -> "Django"; "a mech" -> an unrelated song):
+            # say what it was instead of playing something random (20 Dec 2026).
+            item = pick[1]
+            by = ", ".join(a["name"] for a in item.get("artists", [])[:1])
+            closest = f"{item.get('name', '')}" + (f" by {by}" if by else "")
+            return (f"I couldn't find anything called {query} on Spotify. The closest was {closest}, which didn't "
+                    f"sound right, so I haven't played it. Say \"play {item.get('name', '')}\" if you want it, or "
+                    "tell me another way.")
         item_kind, item = pick
         body = {"uris": [item["uri"]]} if item_kind == "track" else {"context_uri": item["uri"]}
         try:
@@ -415,6 +434,28 @@ class Spotify:
             if nq in (n, n + a, n + "by" + a) or (nq.startswith(n) and len(n) >= 4 and a and a[:4] in nq[len(n):]):
                 return s
         return None
+
+    def _is_known(self, item: dict) -> bool:
+        """One of their own songs, or by an artist they listen to."""
+        uris = {x["uri"] for x in self._songs()}
+        artists = {_norm(a) for a in self.taste.get("artists") or []} | {_norm(x["artist"].split(",")[0])
+                                                                           for x in self._songs()}
+        names = [_norm(a.get("name", "")) for a in item.get("artists") or []]
+        return item.get("uri") in uris or any(n and n in artists for n in names)
+
+    async def _play_dj(self) -> str:
+        """Spotify's DJ (the voice that picks songs for you). It only exists on Premium, and Spotify may refuse
+        apps like Buddy: then say so and how to start it, never play something else instead."""
+        try:
+            await self._with_device("PUT", "/me/player/play", json={"context_uri": DJ_URI})
+            if await self._is_playing(tries=8):
+                return "Here's your Spotify DJ."
+        except SpotifyError as e:
+            if "anywhere" in str(e) or "answering" in str(e):
+                raise
+            log.info("spotify: the DJ wouldn't start: %s", e)
+        return ("Spotify wouldn't start the DJ for me. You can tap DJ in the Spotify app on the Mac and I'll play it "
+                "through the radio, or I can play a mix of your favourites instead.")
 
     def _known_first(self, found: dict) -> dict:
         """Search results with their own songs and favourite artists moved to the front."""
@@ -590,6 +631,55 @@ def _same_name(a, b) -> bool:
 def _open_spotify() -> None:
     import subprocess
     subprocess.run(["open", "-g", "-j", "-a", "Spotify"], capture_output=True, timeout=30)
+
+
+FAVOURITE_ARTIST = re.compile(r"\b(top|favou?rites?|fave|best|most (?:played|listened(?: to)?))\b(?:\s+\w+){0,2}?\s+"
+                              r"(artists?|singers?|bands?|rappers?)\b", re.I)
+DJ_NEXT = {"", "mode", "x", "thing", "guy", "feature", "voice", "on", "for", "please", "now", "again", "um", "uh",
+           "c", "then", "thingy", "bit"}
+
+
+def _is_dj(query: str) -> bool:
+    """Spotify's DJ ("the DJ mode", "my DJ", "Spotify DJ"), not an artist called DJ something ("DJ Khaled")."""
+    t = re.sub(r"\bd\.?\s?j\b\.?", "dj", (query or "").lower())
+    words = re.findall(r"[a-z0-9']+", t)
+    for i, w in enumerate(words):
+        if w == "dj":
+            nxt = words[i + 1] if i + 1 < len(words) else ""
+            if nxt in DJ_NEXT:
+                return True
+    return False
+
+
+DJ_URI = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq"  # Spotify's DJ, as its own app starts it
+FILLER = {"the", "a", "an", "some", "me", "my", "for", "on", "of", "to", "please", "um", "uh", "erm", "like", "bit",
+          "little", "play", "put", "can", "you", "i", "it", "this", "that", "song", "songs", "music", "track", "by",
+          "and", "in", "with", "just", "something", "spotify", "c", "um", "mode"}
+VAGUE = ("bangers", "vibes", "mix", "playlist", "chill", "hits", "music", "songs", "something", "anything")
+
+
+def _words(text: str) -> list[str]:
+    import unicodedata
+    t = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    return re.findall(r"[a-z0-9]+", t)
+
+
+def _vague(query: str) -> bool:
+    return any(w in (query or "").lower() for w in VAGUE)
+
+
+def _fits(item: dict, query: str) -> bool:
+    """Does what Spotify found have any of their (real) words in it: its name, its artists or its album?"""
+    want = [w for w in _words(query) if w not in FILLER and len(w) > 1]
+    if not want:
+        return True
+    have = set(_words(item.get("name", "")))
+    for a in item.get("artists") or []:
+        have |= set(_words(a.get("name", "")))
+    have |= set(_words((item.get("album") or {}).get("name", "")))
+    have |= set(_words((item.get("owner") or {}).get("display_name", "")))
+    squashed = "".join(_words(item.get("name", ""))) + "".join(_words(" ".join(a.get("name", "") for a in item.get("artists") or [])))
+    return any(w in have or (len(w) >= 4 and w in squashed) for w in want)
 
 
 def _norm(s: str) -> str:

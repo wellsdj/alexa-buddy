@@ -74,6 +74,7 @@ def test_spotify_sound_goes_to_the_board_stops_the_folder_and_pauses_while_buddy
     p._set([Track("/x.mp3", "Folder song")])
     p.paused = False
     assert p.folder_active
+    sp.stopped_at = -1e9  # the folder stopped Spotify a while ago; Spotify was started again since
 
     async def go():
         r = asyncio.StreamReader()
@@ -485,3 +486,60 @@ def test_pause_answering_200_without_json_isnt_an_error(settings):
 def test_a_mix_is_two_of_theirs_then_one_other():
     from buddy.spotify import mix
     assert mix([1, 2, 3, 4], ["a", "b"]) == [1, 2, "a", 3, 4, "b"]
+
+
+def test_off_stays_off_even_with_the_songs_tail_still_arriving(settings):
+    """20 Dec 2026 (twice): "off" paused Spotify, but the last moment of the song was still coming through while
+    Buddy was busy, so Buddy took it for "paused while I speak" and restarted Spotify afterwards."""
+    board = Board()
+    p = player(settings, board)
+    sp = p.spotify
+    sp.control = ctl = Controls()
+
+    async def go():
+        r = asyncio.StreamReader()
+        sp.connected = True
+        task = asyncio.create_task(sp._pump(r))
+        for _ in range(12):
+            r.feed_data(sound())
+        await asyncio.sleep(0.2)
+        assert sp.playing
+        board.state = "listening"  # "hey buddy, off": Buddy is busy hearing it
+        p.pause()  # off
+        for _ in range(6):  # the song's tail, still arriving after the pause
+            r.feed_data(sound())
+        await asyncio.sleep(0.2)
+        board.state = "idle"  # Buddy's done
+        r.feed_data(sound(loud=False))
+        await asyncio.sleep(0.3)
+        assert ctl.calls == ["pause"]  # paused once, and never started again
+        r.feed_eof()
+        await task
+    asyncio.run(go())
+
+
+def test_after_off_a_later_talk_pause_still_carries_on(settings):
+    """The fix above mustn't break the normal case: music they start again later still waits for Buddy and carries on."""
+    board = Board()
+    p = player(settings, board)
+    sp = p.spotify
+    sp.control = ctl = Controls()
+
+    async def go():
+        r = asyncio.StreamReader()
+        sp.connected = True
+        sp.stopped_at = time.monotonic() - spotify_speaker.STOP_HOLD_S - 1  # "off" was a while ago
+        task = asyncio.create_task(sp._pump(r))
+        for _ in range(12):
+            r.feed_data(sound())
+        await asyncio.sleep(0.2)
+        board.state = "speaking"
+        r.feed_data(sound())
+        await asyncio.sleep(0.1)
+        board.state = "idle"
+        r.feed_data(sound(loud=False))
+        await asyncio.sleep(0.1)
+        assert ctl.calls == ["pause", "resume"]
+        r.feed_eof()
+        await task
+    asyncio.run(go())

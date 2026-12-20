@@ -153,6 +153,7 @@ def homework_day_skip(day, calendar) -> str:
     return calendar.why_off(day)
 
 
+
 class Session(Mouth):
     def __init__(self, hub: "Hub", ws: WebSocket, role: str, name: str):
         self.hub = hub
@@ -1195,11 +1196,14 @@ class Hub:
         s = next(iter(self.devices()), None)
         if s is None:
             return False
+        if getattr(self.music, "active", False) or time.time() - self.conv.last_active < 60:
+            return False  # music on, or a chat just now (20 Dec 2026: it cut in as Spotify started): try later
         text = await self.moment("evening")
         state["evening_day"] = today
         if not text:
             self._save_morning(state)
             return False
+        text = moments.unprompted(text)  # said on its own: it says why it's talking
         if await self.announce(s, text, note="(This was my evening rundown, said on my own.)"):
             state["version_said"] = version.UPDATE_NUMBER
             self._save_morning(state)
@@ -2218,6 +2222,7 @@ class Hub:
         hint_kind, hint = self._trouble_hint()
         ctx = {"ringing": s.ringing or next((d.ringing for d in self.devices() if d.ringing), None),
                "say": s.interim, "present": self.present(), "hint": hint,
+               "woken": bool(getattr(s, "woken", False)),  # this listen began with "hey buddy"
                # Who's talking: their name, or "unknown voice" when it heard someone it doesn't know yet.
                "speaker": speaker.get("name") or self._same_speaker() or (
                    "unknown voice" if speaker.get("score", 0) > 0 else "")}

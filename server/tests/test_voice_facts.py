@@ -80,3 +80,17 @@ def test_fact_sheet_and_get_settings_carry_the_voice(settings, tmp_path):
     sheet = selfknow.fact_sheet(b, None)
     assert "YOUR VOICE:" in sheet and "Rupert" in sheet
     assert selfknow.fact_sheet(b, None, "voice").startswith("YOUR VOICE:")
+
+
+def test_a_new_free_voice_doesnt_replay_the_old_ones_recordings(settings, tmp_path):
+    """20 Dec 2026: the free voice went from Alan to Cori; short phrases kept in Alan's voice mustn't play."""
+    voices(settings, tmp_path)
+    r = tts.TTSRouter(settings)
+    alan = r._cache_path("Hello", "piper")
+    (settings.data_dir / "voices" / "en_GB-cori-high.onnx").write_bytes(b"x")
+    settings.update({"piper_voice": str(settings.data_dir / "voices" / "en_GB-cori-high.onnx")})
+    assert r._cache_path("Hello", "piper") != alan
+    assert tts.free_voice_name(settings) == "Cori"
+    eleven = r._cache_path("Hello", "elevenlabs")
+    settings.update({"piper_voice": ""})
+    assert r._cache_path("Hello", "elevenlabs") == eleven  # ElevenLabs recordings are kept

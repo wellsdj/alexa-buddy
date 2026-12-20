@@ -36,6 +36,7 @@ SPOTIFY_APP = Path("/Applications/Spotify.app")
 GAP_S = 1.5  # this long without sound: Spotify's paused (or between songs), so the stream to the board ends
 PREROLL_S = 0.4  # sound gathered before a stream starts, so a Wi-Fi hiccup doesn't make a gap
 TICK_S = 0.25  # with no sound from the tap, Buddy still checks this often (to carry on after speaking, end streams)
+STOP_HOLD_S = 3.0  # after stop/off, sound still arriving is the song's tail: never a reason to pause-then-resume
 SILENT = 1e-4  # quieter than this (RMS, full scale 1.0) counts as nothing playing
 INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -108,6 +109,8 @@ class SpotifySpeaker:
         self.in_rate, self.channels = 48000, 2
         self.last_sound = 0.0  # when Spotify's sound was last heard
         self.paused_for_talk = False  # Buddy paused Spotify to speak: carry on afterwards
+        self.stopped_at = -1e9  # when they last said stop/off: Buddy never starts Spotify again by itself after that
+        self.paused_at = 0.0  # when Buddy last paused it to speak
         self.playing = False
         self.rate = 0
         self.bytes_in = self.bytes_out = 0
@@ -211,6 +214,7 @@ class SpotifySpeaker:
 
     def pause(self) -> None:
         """"Stop" / "off" / "pause" while Spotify plays through Buddy."""
+        self.stopped_at = time.monotonic()  # even if it looks quiet: whatever arrives next mustn't restart it
         if not self.active:
             return
         self.paused_for_talk, self.last_sound, self.playing = False, 0.0, False
@@ -288,13 +292,16 @@ class SpotifySpeaker:
                     await self._end(stream, drop=True)
                     stream, self.playing = None, False
                 units = [s for s in self.hub.sessions.values() if s.role == "device"]
-                if units and loud and not self.paused_for_talk:
-                    self.paused_for_talk = True  # Buddy's speaking: Spotify waits, then carries on
+                # Sound still arriving just after "off" is the tail of the song, not music to wait out
+                # (20 Dec 2026: "off" paused it, then Buddy took that tail as "paused for me" and restarted it).
+                if units and loud and not self.paused_for_talk and now - self.stopped_at > STOP_HOLD_S:
+                    self.paused_for_talk, self.paused_at = True, now  # Buddy's speaking: Spotify waits, then carries on
                     self._spawn(self._control("pause"))
                 continue
             if self.paused_for_talk:
                 self.paused_for_talk = False
-                self._spawn(self._control("resume"))
+                if self.stopped_at < self.paused_at:  # never after they said stop/off
+                    self._spawn(self._control("resume"))
             if stream and {s.id for s in stream["to"]} != {s.id for s in targets}:
                 await self._end(stream)
                 stream = None

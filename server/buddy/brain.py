@@ -429,7 +429,8 @@ MUSIC_DOES = ("play", "resume", "next", "previous", "seek", "loop", "shuffle", "
 
 
 # Dec 2026: "Playing your jazz now." and "Skipping on half a minute." were said with nothing done.
-MUSIC_ASKED = re.compile(r"\b(play|playing|plain|pause|skip|forward|rewind|back|loop|shuffle|music|song|playlist|resume|"
+WAKE_ECHO = {"yeah", "yes", "yep", "yea", "ya", "hey", "hi", "hiya", "oi", "buddy", "body", "hey-buddy"}
+MUSIC_ASKED = re.compile(r"\b(play|playing|plain|pause|skip|forward|rewind|back|loop|shuffle|music|song|playlist|resume|spotify|artist|mix|dj|"
                          r"restart|stop|off)\b", re.I)
 MUSIC_CLAIM = re.compile(r"\b(playing|pausing|resuming|skipping|fast[- ]?forwarding|rewinding|looping|shuffling|restarting)"
                          r"\b|\bi'?ve (just )?(started|paused|stopped|skipped|restarted|put on|fast[- ]?forwarded|rewound)\b|"
@@ -521,7 +522,7 @@ class Brain(Skills):
         if reply is None and homework.plain_ask(text):
             reply = self._homework_saved()
         if reply is None:
-            reply = self._stray(text, conv)
+            reply = self._stray(text, conv, ctx)
         one = bool(self.settings["one_brain"])
         if reply is None and (not one or intents.plain(text)):
             reply = self._timetable_quick(text, conv)
@@ -732,7 +733,7 @@ class Brain(Skills):
         homework.mentioned(self.settings.data_dir, today)
         self.nudge(random.choice(homework.NUDGES), {"intent": "nudge"})
 
-    def _stray(self, text: str, conv: Conversation) -> Reply | None:
+    def _stray(self, text: str, conv: Conversation, ctx: dict | None = None) -> Reply | None:
         """A stray word ("um", "okay", "nice") that wasn't really for Buddy, when it hadn't asked anything:
         the first time, "I'm here if you need me"; again soon after, "Sorry, I'll leave you to it". Either
         way it stops listening."""
@@ -740,6 +741,10 @@ class Brain(Skills):
         asked = (conv.last_reply or "").rstrip().endswith("?") and time.time() - conv.last_active < 30
         if not words or len(words) > 2 or asked or conv.pending:
             return None
+        if (ctx or {}).get("woken") and all(w in WAKE_ECHO for w in words):
+            # 20 Dec 2026: over music, "hey buddy" woke Buddy but was heard as "yeah", and Buddy said "I'm here if
+            # you need me" and stopped listening. Woken by "hey buddy" + only "yeah": that WAS "hey buddy", so ask.
+            return Reply("Yes?", intent="wake_only", follow_up=True)
         if not all(w in STRAY_WORDS for w in words):
             return None
         now = time.time()

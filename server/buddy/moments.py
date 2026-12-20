@@ -40,6 +40,19 @@ def build(kind: str, *, weather: str = "", alarms: list[str] | None = None, home
     return " ".join([lead] + parts)
 
 
+INTRO = "By the way, I've got something to tell you."
+
+
+def unprompted(text: str) -> str:
+    """The evening rundown said on Buddy's own: it starts by saying why it's talking (20 Dec 2026), instead of
+    "Evening." out of nowhere."""
+    if not text:
+        return text
+    if text.startswith(("Evening", "Morning")) and ". " in text:
+        text = text.split(". ", 1)[1]
+    return f"{INTRO} {text}"
+
+
 def _list(items: list[str]) -> str:
     items = [i.strip().rstrip(".") for i in items if i and i.strip()][:5]
     if len(items) <= 1:
