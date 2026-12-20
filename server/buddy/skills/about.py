@@ -15,10 +15,10 @@ class AboutSkill:
         {"type": "function", "function": {
             "name": "about_me", "description": "Facts about yourself, to answer questions about you from what's "
             "true, never guessed: which model answered each of your last answers and why, which models do which jobs "
-            "(Haiku, Sonnet, Groq, the voice, hearing), what you're made of (the Mac, the desk unit), what you've "
+            "(Haiku, Sonnet, Groq, hearing), which voice you are speaking in right now (ElevenLabs or the free one, and why), what you're made of (the Mac, the desk unit), what you've "
             "cost, how you're doing, and everything you can do. Use it for any question about yourself.",
             "parameters": {"type": "object", "properties": {
-                "topic": {"type": "string", "enum": ["all", "models", "last_answer", "costs", "hardware",
+                "topic": {"type": "string", "enum": ["all", "models", "voice", "last_answer", "costs", "hardware",
                                                      "health", "abilities", "settings"]}}}}},
         {"type": "function", "function": {
             "name": "choose_model", "description": "Choose which Claude model answers, when they ask for one "

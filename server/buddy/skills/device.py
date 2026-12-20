@@ -169,7 +169,9 @@ class DeviceSkill:
     async def tool_get_settings(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         from ..tuning import describe
         info = self.insight() if self.insight else ""
-        return f"How you're doing:\n{info}\n\nYour settings:\n{describe(self.settings)}", "", []
+        from ..tts import voice_facts
+        voice = voice_facts(self.settings, getattr(self, "tts", None))
+        return f"How you're doing:\n{info}\n\n{voice}\n\nYour settings:\n{describe(self.settings)}", "", []
 
     async def tool_change_setting(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         from ..tuning import change

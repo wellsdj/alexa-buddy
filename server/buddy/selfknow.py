@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 import time
 
-from . import version
+from . import tts, version
 
 HAIKU = "claude-haiku-5-5"
 SONNET = "claude-sonnet-5-5"
@@ -230,13 +230,17 @@ def fact_sheet(brain, conv, topic: str = "all") -> str:
         "- Hearing: NVIDIA Parakeet TDT 0.6B v2 speech-to-text, on the Mac, free and private.",
         "- \"Hey buddy\": the hey-buddy wake word model (openWakeWord based), on the Mac. Speech detection: Silero VAD.",
         "- Knowing voices: NVIDIA TitaNet small (about 40 MB), on the Mac; voiceprints never leave it.",
-        f"- Your voice: ElevenLabs ({s['elevenlabs_model']}); a free offline Piper voice when ElevenLabs is out "
-        "of credit or down.",
+        f"- Your voice: ElevenLabs ({tts.eleven_voice_name(s)}); the free Piper voice ({tts.free_voice_name(s)}) "
+        "when today's ElevenLabs share is used up or ElevenLabs is down (more under YOUR VOICE).",
         "- Only Haiku 5.5 and Sonnet 5.5 ever answer (Wells's rule): never Opus.",
         "- They can choose: \"use Sonnet for that\" (that one answer, again), \"use Sonnet for the rest of this "
         "chat\", \"always use Sonnet\", \"back to Haiku\" (or \"back to the normal model\"). Use choose_model for these.",
         f"- Right now: {'chosen for this chat: ' + spoken_name(chosen) if chosen else 'the usual (no choice made)'}.",
     ])
+    try:
+        parts["voice"] = tts.voice_facts(s, getattr(brain, "tts", None))
+    except Exception:  # noqa: BLE001 - a fact sheet without the voice is still a fact sheet
+        parts["voice"] = "YOUR VOICE: not available right now."
     turns = (getattr(conv, "turns", None) or [])[-6:]
     if turns:
         lines = ["LAST FEW ANSWERS (newest last; what made each):"]
@@ -279,7 +283,7 @@ def fact_sheet(brain, conv, topic: str = "all") -> str:
     from .skills import TOOLS
     parts["abilities"] = "WHAT YOU CAN DO (your tools; some show only when needed, via more_tools):\n" + "\n".join(
         f"- {t['function']['name']}: {_first_sentence(t['function']['description'])}" for t in TOOLS)
-    order = ("hardware", "models", "last_answer", "costs", "health", "abilities")
+    order = ("hardware", "models", "voice", "last_answer", "costs", "health", "abilities")
     if topic in parts:
         return parts[topic]
     if topic == "settings":

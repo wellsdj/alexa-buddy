@@ -461,6 +461,7 @@ class Brain(Skills):
         self.sounds = None  # AlarmSounds, set by the hub
         self.say_later = None  # async (text, listen): the hub says it when there's a gap
         self._jobs = None  # scifi.Jobs, made when first needed
+        self.tts = None  # the TTSRouter, set by the hub: so Buddy can say which voice it is using
         self.groq = None  # groq.GroqLLM, set by the hub: small talk and weather wording go there when it's ready
         self.inbox_fn = None  # async (who) -> str, set by the hub: a read-only look at the Gmail inbox
         self.health_fn = None  # async () -> str, set by the hub: "check yourself"

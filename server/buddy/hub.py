@@ -824,6 +824,7 @@ class Hub:
         self.brain = Brain(settings, self.llm, self.alarms, self.memory, self.memory_mgr, self.weather)
         self.brain.ainews = self.ainews
         self.brain.groq = self.groq
+        self.brain.tts = self.tts
         self.inbox = Inbox(settings)
         self.brain.inbox_fn = self.inbox.recent
         self.brain.health_fn, self.brain.moment_fn = self.health_check, self.moment

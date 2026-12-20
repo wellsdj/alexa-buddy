@@ -308,3 +308,62 @@ class TTSRouter:
             "credits_today": credits.get(self.settings).status(),
             "last_engine": self.last_engine,
         }
+
+
+DEFAULT_VOICE = ("JBFqnCBsd6RMkjVDRZzb", "George")
+
+
+def eleven_voice_name(settings: Settings) -> str:
+    """The name of the ElevenLabs voice in use: from the user's saved voices, else George (the default)."""
+    vid = settings["elevenlabs_voice_id"]
+    for v in settings["voices"] or []:
+        if v.get("id") == vid and v.get("name"):
+            return str(v["name"]).strip().title()
+    return DEFAULT_VOICE[1] if vid == DEFAULT_VOICE[0] else "an ElevenLabs voice you added"
+
+
+def free_voice_name(settings: Settings) -> str:
+    """The free Piper voice's name, from its file name (en_GB-alan-medium -> Alan)."""
+    p = PiperTTS(settings)._find_voice()
+    if p is None:
+        return "none installed"
+    parts = p.stem.split("-")
+    return parts[1].title() if len(parts) > 1 else p.stem
+
+
+def voice_facts(settings: Settings, router: "TTSRouter | None" = None) -> str:
+    """Which voice Buddy is speaking in right now and why, for "what voice are you using?" (20 Dec 2026)."""
+    eleven, free = eleven_voice_name(settings), free_voice_name(settings)
+    st = credits.get(settings).status()
+    lines = ["YOUR VOICE:",
+             f"- Your ElevenLabs voice: {eleven} (model {settings['elevenlabs_model']}). It costs ElevenLabs credits.",
+             f"- Your free backup voice: {free}, made by Piper. It runs on this Mac itself: no account, no internet, "
+             "no credits, so it really is free and never runs out. It sounds more robotic than ElevenLabs."]
+    month = (f" This month {st['month_left']:,} of {st['month_limit']:,} credits are left, {st['days_left']} days "
+             "until the month resets." if "month_left" in st else "")
+    blocked = router is not None and time.time() < router.eleven.blocked_until
+    if settings["tts_engine"] == "piper":
+        now = f"You're set to always use the free voice ({free})."
+    elif not settings.secret("ELEVENLABS_API_KEY"):
+        now = f"There's no ElevenLabs key, so everything is in the free voice ({free})."
+    elif blocked:
+        now = (f"ElevenLabs turned the last request down (out of credit, or a problem with the key), so you're on "
+               f"the free voice ({free}) for now and try ElevenLabs again within the hour.")
+    elif st["over"]:
+        now = (f"Today's ElevenLabs share is used up ({st['today']:,} of {st['budget']:,} credits), so you're "
+               f"speaking in the free voice ({free}) until midnight. {eleven} is back tomorrow.")
+    elif st["saving"]:
+        now = (f"You're speaking as {eleven} on ElevenLabs, but today's share is nearly used ({st['today']:,} of "
+               f"{st['budget']:,} credits), so long things like stories go in the free voice ({free}).")
+    else:
+        today = f" Today: {st['today']:,} of {st['budget']:,} credits used." if st["budget"] else ""
+        now = f"You're speaking as {eleven} on ElevenLabs.{today}"
+    lines.append(f"- Right now: {now}{month}")
+    last = getattr(router, "last_engine", "") if router is not None else ""
+    if last:
+        said = free if last.startswith("piper") else eleven
+        how = " (a saved recording, no credits)" if "(" in last else ""
+        lines.append(f"- The last thing you said was in {said}{how}.")
+    lines.append("- Saved voices they can switch to: " + (", ".join(str(v.get("name")) for v in settings["voices"])
+                 or "none") + ". The daily share is the month's leftover credits shared over the days left.")
+    return "\n".join(lines)
