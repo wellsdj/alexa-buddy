@@ -1,5 +1,6 @@
 """Saving ElevenLabs credits: a daily budget, long answers stopping after a few sentences, repeats for free."""
 import asyncio
+import time
 
 import pytest
 
@@ -144,3 +145,81 @@ def test_an_old_recording_is_not_replayed(settings):
     router.recent[key] = (router.recent[key][0] - router.RECENT_S - 1, router.recent[key][1])
     said(router, LONG)
     assert voice.calls == 2
+
+
+# ---------- the budget follows the account (Dec 2026: "I've already run out for today, after one nice chat") ----------
+DAY = 86400
+
+
+def test_the_daily_share_is_whats_left_this_month_over_the_days_left(settings):
+    meter = credits.get(settings)
+    meter.set_account(used=3463, limit=30008, resets=time.time() + 26 * DAY - 60)
+    assert meter.budget() == int((30008 - 3463) / 26)  # about 1,020 a day, not the old fixed 2,000
+    st = meter.status()
+    assert st["month_left"] == 30008 - 3463 and st["days_left"] == 26
+
+
+def test_todays_spending_doesnt_shrink_todays_share(settings):
+    meter = credits.get(settings)
+    meter.set_account(used=3463, limit=30008, resets=time.time() + 10 * DAY)
+    share = meter.budget()
+    meter.add(1000)  # 500 credits said today
+    meter.set_account(used=3963, limit=30008, resets=time.time() + 10 * DAY)  # the hourly check sees them
+    assert meter.budget() == share
+
+
+def test_a_quiet_day_leaves_more_for_the_next(settings):
+    meter = credits.get(settings)
+    meter.set_account(used=0, limit=30000, resets=time.time() + 30 * DAY)
+    first = meter.budget()
+    meter.day = "2000-01-01"  # the next day: nothing was spent yesterday
+    meter.set_account(used=0, limit=30000, resets=time.time() + 29 * DAY)
+    assert meter.budget() > first
+
+
+def test_the_share_is_kept_between_sensible_limits(settings):
+    meter = credits.get(settings)
+    meter.set_account(used=29990, limit=30000, resets=time.time() + 20 * DAY)
+    assert meter.budget() == credits.MIN_DAY  # nearly out: still a short chat a day in Buddy's voice
+    meter.day = "2000-01-01"
+    meter.set_account(used=0, limit=100000, resets=time.time() + 2 * DAY)
+    assert meter.budget() == credits.MAX_DAY
+
+
+def test_without_the_account_the_fixed_budget_is_used(settings):
+    settings.update({"daily_credit_budget": 1500})
+    assert credits.get(settings).budget() == 1500
+    settings.update({"credit_spread": False})
+    meter = credits.get(settings)
+    meter.set_account(used=0, limit=30000, resets=time.time() + 30 * DAY)
+    assert meter.budget() == 1500
+
+
+def test_running_low_sends_long_things_to_the_free_voice_but_keeps_the_chat(settings):
+    settings.update({"daily_credit_budget": 1000, "credit_spread": False})
+    meter = credits.get(settings)
+    assert meter.allows(LONG)
+    meter.add(1300)  # 650 of 1,000: past the saving point
+    assert meter.saving()
+    assert not meter.allows(LONG) and meter.allows("Yeah, it's half three.")
+    piper = Voice()
+    router = TTSRouter(settings, eleven=Voice(), piper=piper)
+    said(router, LONG)
+    assert piper.calls == 1 and router.last_engine == "piper"
+    said(router, "Sure, done.")
+    assert piper.calls == 1  # the short one stayed in Buddy's own voice
+
+
+def test_the_account_check_feeds_the_meter(settings, monkeypatch):
+    import httpx
+    tts = ElevenLabsTTS(settings)
+
+    def answer(request):
+        return httpx.Response(200, json={"character_count": 5000, "character_limit": 30000,
+                                         "next_character_count_reset_unix": int(time.time() + 15 * DAY),
+                                         "tier": "starter"})
+    tts.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    asyncio.run(tts.refresh_quota())
+    meter = credits.get(settings)
+    assert meter.status()["month_left"] == 25000 and meter.budget() == int(25000 / 15)
+    assert "of today's" in meter.say() and "left this month" in meter.say()

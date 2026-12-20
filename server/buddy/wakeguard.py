@@ -88,7 +88,7 @@ def decide_wake(score: float, quiet: bool, mood: Mood, *, sure_at: float = SURE,
 
 
 _WAKE_WORD = re.compile(r"\b(?:(?:hey|hay|hi|ok|okay|oi|yo|a|hello)[\s,.!]+)?(?:budd\w*|bod(?:y|ie|i)?|bud|buddha|"
-                        r"birdie|bodhi|buddie)\b", re.I)
+                        r"birdie|bodhi|buddie)\b|\b(?:hey|hi|hay|ok|okay)[\s,.!]+(?:buggy|bubby|puddy)\b", re.I)
 
 
 def wake_position(text: str) -> str:
@@ -162,6 +162,8 @@ class Guard:
         self.strikes: list[float] = []
         self._talk: deque[tuple[float, float]] = deque()   # (time, seconds of speech in that slice)
         self._heard: deque[tuple[float, float]] = deque()  # (time, seconds of audio in that slice)
+        self.mac_video_until = 0.0  # the Mac itself is playing a video (macmedia.py)
+        self.mac_video_what = ""
         self.answer_began = 0.0     # when Buddy started answering something
         self.answer_kind = ""       # how that answer came about: "wake", "follow-up", "context", "unsure"...
 
@@ -211,6 +213,14 @@ class Guard:
         if frac >= COMPANY_FRACTION and self._get("auto_company", True):
             self.company_until = now + COMPANY_HOLD_S
 
+    MAC_VIDEO_HOLD_S = 45.0  # checked every 15 s: a missed check or two doesn't flip it back
+
+    def mac_video(self, what: str) -> None:
+        """What the Mac says is playing a video ("" = nothing)."""
+        if what:
+            self.mac_video_until = self.clock() + self.MAC_VIDEO_HOLD_S
+            self.mac_video_what = what
+
     def talk_fraction(self) -> float:
         heard = sum(s for _, s in self._heard)
         return sum(s for _, s in self._talk) / heard if heard else 0.0
@@ -229,6 +239,9 @@ class Guard:
             return Mood(True, True, self.manual_why or "you asked me to keep quiet", ev)
         if self.strike_active():
             return Mood(True, False, "I answered something that wasn't for me a little while ago", ev)
+        if self.mac_video_until > now:
+            return Mood(True, False, "the Mac is playing a video" + (f" ({self.mac_video_what})"
+                                                                     if self.mac_video_what else ""), ev)
         if self.media_until > now:
             return Mood(True, False, "it sounds like a video or the TV is on", ev)
         if self.company_until > now:
@@ -321,6 +334,8 @@ class WakeLog:
             self._write(entry)
             return entry["id"]
 
+    MISSED_WINDOW_S = 30.0
+
     def update(self, wid: str, **fields) -> None:
         if not wid:
             return
@@ -328,6 +343,30 @@ class WakeLog:
             if wid in self._recent:
                 self._recent[wid].update(fields)
             self._write({"id": wid, "update": fields})
+            if fields.get("answered") and fields.get("known_voice"):
+                self._mark_missed(wid)
+
+    def _mark_missed(self, wid: str) -> None:
+        """A voice Buddy knows got an answer: the "hey buddy"s it let go just before (no words, ignored, rejected)
+        were most likely the same person trying first. Marked, so the /wakes page can count the misses (Dec 2026: it
+        took eight tries one morning, and nothing recorded that anything had gone wrong)."""
+        e = self._recent.get(wid)
+        if not e:
+            return
+        t = float(e.get("t") or 0)
+        for other in list(self._recent.values()):
+            ot = float(other.get("t") or 0)
+            if other is e or not (t - self.MISSED_WINDOW_S <= ot < t) or other.get("answered"):
+                continue
+            if other.get("kind") in ("follow-up", "soft") or other.get("label") or other.get("missed"):
+                continue
+            if other.get("known_voice") is False:
+                continue  # someone else's voice: not a miss
+            other["missed"] = True
+            self._write({"id": other["id"], "update": {"missed": True}})
+
+    def missed(self, since: float = 0.0) -> list[dict]:
+        return [e for e in self._recent.values() if e.get("missed") and float(e.get("t") or 0) >= since]
 
     def get(self, wid: str) -> dict | None:
         return self._recent.get(wid)

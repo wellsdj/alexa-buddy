@@ -23,7 +23,7 @@ import re
 import time
 from typing import AsyncIterator
 
-from . import credits, timing
+from . import closers, credits, timing
 from .brain import speakable
 from .tts import TTSUnavailable
 
@@ -178,6 +178,8 @@ class SpeechStream:
         self._capping = True
         self.live_on = False
         self.audio = bytearray()  # the live voice's sound, kept so "say that again" is free
+        self.claim_gate = None  # honesty.ClaimGate: "Added it" waits here until a tool really has
+        self.dropped_filler = 0  # "What can I do for you?" lines left unsaid
 
     # ---------- text in ----------
     def feed(self, delta: str) -> None:
@@ -205,6 +207,15 @@ class SpeechStream:
             self.feed(text)
         finally:
             self._capping = True
+
+    def round_written(self) -> None:
+        """One round of Claude's writing is over (a tool may run next): its last sentence is checked now."""
+        if self.ended:
+            return
+        for s in self.sentences.feed(self.notes.rest()):
+            self._sentence(s)
+        for s in self.sentences.flush():
+            self._sentence(s)
 
     def all_written(self) -> None:
         """Claude has finished writing: the last sentence goes to the voice now, not when the turn is wrapped up."""
@@ -240,10 +251,22 @@ class SpeechStream:
         self.rest = " ".join(held)
         self._sentence("Want me to carry on?", capped=False)
 
-    def _sentence(self, s: str, capped: bool = True) -> None:
+    def _sentence(self, s: str, capped: bool = True, gated: bool = True) -> None:
         s = speakable(s)
         if not s:
             return
+        if capped and self._capping:
+            # Claude's own streamed words (never a set line): no filler question on the end, and no "added it"
+            # until it really has been.
+            if closers.is_filler(s) and self.n_sentences:
+                self.dropped_filler += 1
+                return
+            gate = self.claim_gate
+            if gated and gate is not None:
+                if gate.say is None:
+                    gate.say = lambda held: self._sentence(held, gated=False)
+                if gate.hold(s):
+                    return
         if capped and self._capping and self.cap and self.n_sentences >= self.cap:
             self.held.append(s)
             return

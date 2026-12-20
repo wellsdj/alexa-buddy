@@ -588,7 +588,9 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
             items = [e for e in items if e.get("decision") != "ignore"][:max(1, min(n, 200))]
         ignored = sum(1 for e in hub.wakes.recent(400) if e.get("decision") == "ignore")
         from . import wakeguard
+        day_start = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
         return {"items": items, "ignored_recently": ignored, "mode": hub.guard.status_text(),
+                "missed_today": len(hub.wakes.missed(day_start)),
                 "strict": hub.guard.mood().strict, "talk": round(hub.guard.talk_fraction(), 2),
                 "report": wakeguard.report(hub.wakes.labelled(), float(hub.settings["wake_sure_threshold"]))}
 

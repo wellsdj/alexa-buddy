@@ -53,7 +53,12 @@ CAN = [
 
 
 def _clip(text: str, n: int) -> str:
-    return " ".join(str(text or "").split())[:n]
+    """At most n characters, cut at a word (Dec 2026: an item's "effect" ended "...and check the p")."""
+    t = " ".join(str(text or "").split())
+    if len(t) <= n:
+        return t
+    cut = t.rfind(" ", 0, n)
+    return t[:cut if cut > n // 2 else n].rstrip(" ,;:-")
 
 
 def split_title(phrase: str) -> tuple[str, str]:
@@ -66,6 +71,34 @@ def split_title(phrase: str) -> tuple[str, str]:
         cut = phrase.rfind(" ", 0, 80)
         return _clip(phrase[:cut if cut > 20 else 80], 90).capitalize(), _clip(phrase, 400)
     return phrase[:1].upper() + phrase[1:], ""
+
+
+_WORD = re.compile(r"[a-z0-9']+")
+_SMALL = {"a", "an", "the", "to", "of", "and", "it", "is", "that", "when", "buddy", "wells", "sometimes", "i", "you",
+          "doesn't", "don't", "what", "says", "for", "with", "on", "in", "be", "so"}
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in _WORD.findall((text or "").lower()) if w not in _SMALL}
+
+
+def same_idea(a: dict, title: str, text: str = "") -> bool:
+    """Is this already on the list? Dec 2026: the same item went on twice in a minute (asked again after a pause)."""
+    t1, t2 = _words(a.get("title", "")), _words(title)
+    if not t1 or not t2:
+        return False
+    if t1 == t2:
+        return True
+    shared = t1 & t2
+    return len(shared) >= 2 and len(shared) / min(len(t1), len(t2)) >= 0.8
+
+
+class AlreadyThere(ValueError):
+    """It's on the list already: not added twice."""
+
+    def __init__(self, n: int, item: dict):
+        super().__init__(f"it's already there, number {n}: {item.get('title', '')}")
+        self.n, self.item = n, item
 
 
 class ProgressBoard:
@@ -104,15 +137,26 @@ class ProgressBoard:
         if not title:
             raise ValueError("say what to add")
         d = self.load()
+        for n, old in enumerate(d[which], 1):
+            if same_idea(old, title, text):
+                raise AlreadyThere(n, old)
         if len(d[which]) >= MAX_ITEMS:
             raise ValueError("that list is full")
-        item = {"title": title, "text": _clip(text, 400)}
-        item.update({k: _clip(v, 80) for k, v in extra.items() if v})
+        item = {"title": title, "text": _clip(text, 600)}
+        item.update({k: _clip(v, 160) for k, v in extra.items() if v})
         if which == "next":
             item.setdefault("no", "+")
         d[which].append(item)
         self.save(d)
+        item["n"] = len(d[which])  # (where it is on the page, for saying; not saved)
         return item
+
+    def find(self, which: str, title: str) -> "tuple[int, dict] | None":
+        """The item with this title (or nearly), and its number on the page."""
+        for n, i in enumerate(self.load().get(which, []), 1):
+            if i.get("title", "").lower() == title.lower() or same_idea(i, title):
+                return n, i
+        return None
 
     def remove(self, which: str, n: int) -> dict:
         d = self.load()
@@ -141,9 +185,18 @@ class ProgressBoard:
         self.save(d)
 
     def read_next(self, limit: int = 3) -> str:
+        """What's next, out loud. The ones they added themselves come first and are all read (Dec 2026: reading the
+        list gave the first two and "five more", and never got to the four they'd just added)."""
         nxt = self.load()["next"]
         if not nxt:
             return "There's nothing on the next list."
-        names = [i["title"] for i in nxt[:limit]]
-        more = f", and {len(nxt) - limit} more" if len(nxt) > limit else ""
-        return "Next up: " + "; ".join(names) + more + "."
+        theirs = [i["title"] for i in nxt if i.get("no") == "+"]
+        others = [i["title"] for i in nxt if i.get("no") != "+"]
+        parts = [f"There are {len(nxt)} things on what's next." if len(nxt) != 1 else "There's one thing on what's next."]
+        if theirs:
+            parts.append(("The one you added: " if len(theirs) == 1 else "The ones you added: ") + "; ".join(theirs) + ".")
+        if others:
+            shown = others[:limit] if theirs else others[:max(limit, 3)]
+            more = f", and {len(others) - len(shown)} more" if len(others) > len(shown) else ""
+            parts.append(("Also: " if theirs else "") + "; ".join(shown) + more + ".")
+        return " ".join(parts)

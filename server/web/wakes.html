@@ -60,6 +60,7 @@ async function load(){
   $("#mode").textContent = d.mode;
   const rep = d.report || {};
   $("#stats").innerHTML = [
+    `probably missed you today: ${d.missed_today||0}`,
     `ignored lately: ${d.ignored_recently}`, `room talk: ${Math.round((d.talk||0)*100)}%`,
     `labelled: ${rep.labelled||0}`, `false answers under today's rules: ${rep.false_answers||0}`,
     `missed calls: ${rep.missed_calls||0}`].map(s => `<span class="stat">${esc(s)}</span>`).join("");
@@ -69,7 +70,7 @@ async function load(){
     return `<div class="card row ${lab?"done":""}" data-id="${esc(e.id)}">
       <div class="when">${when(e.t)}<br>${e.score ? "score "+Number(e.score).toFixed(2) : esc(e.kind||"")}</div>
       <div><div class="words">${e.words ? "“"+esc(e.words)+"”" : "<i>no words</i>"}</div>
-        <div class="why"><span class="tag ${e.answered?"ans":""}">${e.answered?"answered":"stayed quiet"}</span>${esc(e.why||e.reason||"")}</div></div>
+        <div class="why"><span class="tag ${e.answered?"ans":""}">${e.answered?"answered":"stayed quiet"}</span>${e.missed?'<span class="tag">probably missed you</span>':""}${esc(e.why||e.reason||"")}</div></div>
       <div class="btns">${lab ? `<span class="tag">${lab}</span>` :
         `<button data-v="1">Was for Buddy</button><button data-v="0">Wasn't</button>`}</div></div>`}).join("");
 }

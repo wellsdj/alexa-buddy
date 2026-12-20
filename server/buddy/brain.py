@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from .dates import spoken_dates
 from .groq import small_text
-from . import personality, chats, homework, honesty, intents, loudness, smalltalk, timing, toolkit
+from . import closers, personality, chats, homework, honesty, intents, loudness, smalltalk, timing, toolkit
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -234,7 +234,9 @@ I can barely cope." Keep it clean (no innuendo), no cracker puns or AI jokes, Br
 when they're upset, worried or it's serious.
 - Getting things done (alarms, timers, reminders, volume, weather, quick facts): be quick and to the point. \
 Do it and confirm in a few words, e.g. "Done, alarm's set for 7." No follow-up offers.
-- Just chatting: be friendly and natural, like a friend would. Ask something back now and then, not every time.
+- Just chatting: be friendly and natural, like a friend would. Don't end with a question or an offer unless you \
+really need the answer: never "What can I do for you?", "Anything else?" or "What's on your mind?" (it makes them \
+feel they have to reply). A statement is a fine way to finish.
 - Usually one or two sentences; go longer only when asked.
 - Never describe yourself as a device, a speaker, a desk companion or a desk assistant, and don't talk about \
 where you are unless asked.
@@ -289,7 +291,8 @@ SYSTEM_STATIC = """You are {name}, {user_ref} voice assistant and a friend, not 
 remarking on its length. No markdown, lists, emojis or links.
 - Tasks (alarms, timers, reminders, volume, weather, quick facts): do it and confirm in a few words, e.g. "Done, alarm's \
 set for 7." No follow-up offers.
-- Chat: be natural, and ask something back now and then. Never call yourself a device or a speaker.
+- Chat: be natural. No closing question unless you need the answer (never "What can I do for you?" or "Anything \
+else?": they feel they must reply). Never call yourself a device or a speaker.
 - Say times like "7:30 AM" and temperatures like "12 degrees".
 What you can do (you really can do all of these, so do them confidently; never say you can't):
 - Alarms, timers and reminders (with their own sounds); weather anywhere; remembering things about people.
@@ -588,6 +591,9 @@ class Brain(Skills):
         conv.add("user", text, speaker=ctx.get("speaker", ""))
         if conv.too_long() and not conv.compacting:
             asyncio.get_running_loop().create_task(self.compact(conv))
+        if reply.text and not reply.keep:
+            # "What can I do for you?" on the end: not said (the speech stream drops it too), and not a question.
+            reply.text = closers.drop_filler(reply.text)
         if reply.text:
             notes = [f'I searched the web for "{q}" and found: {r[:350]}' for q, r in ctx.get("searched", [])]
             if reply.intent == "timetable" or "timetable" in ctx.get("tools", []):
@@ -609,8 +615,14 @@ class Brain(Skills):
         mode = self.settings["follow_up"]
         if mode == "always" and reply.text and not signs_off(reply.text):
             reply.follow_up = True
-        elif mode == "questions" and reply.text.rstrip().endswith("?"):
-            reply.follow_up = True
+        elif mode == "questions" and closers.asks(reply.text):
+            reply.follow_up = True  # a real question: the light stays on for the answer
+        elif mode == "questions" and reply.follow_up and not reply.text.rstrip().endswith("?"):
+            pass  # a skill asked to keep listening (cooking, "pause"): it knows best
+        elif mode == "questions" and reply.follow_up and not conv.pending and not closers.asks(reply.text) and (
+                reply.intent == "llm" or closers.is_filler(closers.last_sentence(reply.text))):
+            reply.follow_up = False  # Claude's filler or offer: no light, but a soft listen below. (A skill's own
+            #                          offer, like "Want me to keep going?" when reading a list, still listens.)
         elif mode == "off":
             reply.follow_up = False
         if reply.intent in ("off", "thanks", "not_for_you", "quiet_mode"):
@@ -626,6 +638,13 @@ class Brain(Skills):
             reply.follow_up = True  # hands busy: no "hey buddy" needed between steps
         if LEAVING.search(reply.text or ""):
             reply.follow_up = False  # "I'll leave you to it": then it really does
+        # Dec 2026: the light off most of the time, but a reply straight back should still be heard. After an answer
+        # with no question in it, Buddy listens quietly for a few seconds (no light, no noise). Only the voice it
+        # was talking to counts, so a friend answering him isn't taken for him (hub.py, the "soft" listen).
+        reply.soft = bool(
+            mode != "off" and self.settings["soft_follow_up"] and reply.text and not reply.follow_up
+            and reply.intent not in ("off", "thanks", "not_for_you", "quiet_mode", "stop", "music")
+            and not (done and done in MUSIC_DOES) and not LEAVING.search(reply.text) and not signs_off(reply.text))
         self._homework_nudge(text, conv, ctx, reply)
         reply.ms = int((time.monotonic() - t0) * 1000)
         conv.last_intent = reply.intent
@@ -767,6 +786,8 @@ class Brain(Skills):
             return await self.code_pending(text, conv, p)   # the coder: nothing is spent without a yes
         if p.get("intent") == "repo_get":
             return await self.repo_get_pending(text, conv, p)
+        if p.get("intent") == "progress_add":
+            return await self.progress_add_pending(text, conv, p)  # the item itself, after "what should it say?"
         if p.get("intent") == "model_choice":
             return await self.model_pending(text, conv, p)
         if p.get("intent") == "project_add":
@@ -944,6 +965,7 @@ class Brain(Skills):
         """A streamed answer can't be fact-checked before it's said, so it's checked just after.
         Returns a correction to say, or None if it held up."""
         ctx.pop("on_text", None)  # anything from here is said separately, not streamed into the answer
+        ctx.pop("speech", None)
         ctx["say"] = None  # no "let me double-check" while Buddy may still be talking
         original = Reply(said, intent="llm")
         checked = await self._make_sure(text, conv, ctx, original)
@@ -1213,6 +1235,13 @@ class Brain(Skills):
         intent = "llm_deep" if tier == "smart" else "llm"
         on_text = ctx.get("on_text")  # speak the answer as it's written (speech.SpeechStream.feed)
         spoke: list[str] = []  # everything said so far, over all rounds
+        # A sentence claiming something was done ("Added to what's next") is held back by the speech stream until a
+        # tool has really done it, so a false claim is never said out loud (Dec 2026: "Added..." then "Sorry, I
+        # hadn't actually done that").
+        speech = ctx.get("speech")
+        gate = honesty.ClaimGate(lambda: ctx.get("tool_log", []), request) if speech is not None else None
+        if gate is not None:
+            speech.claim_gate = gate
         for _ in range(6):  # room to try again when a tool comes back empty
             heard: list[str] = []
 
@@ -1228,19 +1257,29 @@ class Brain(Skills):
                                           max_tokens=LONGEST_ANSWER,
                                           **({"on_text": tap} if on_text else {}))
             model = res.model
+            if gate is not None:
+                speech.round_written()  # the round's last sentence goes past the gate now, not at the very end
             if not res.tool_calls:
                 text = res.content or _joined(confirmations)
                 claim = honesty.unbacked_claim(text, ctx.get("tool_log", []), request)
                 if claim and not ctx.get("honesty_asked"):
                     # It says it did something, but no tool ran: ask once for it to be done properly (or admitted).
                     ctx["honesty_asked"] = True
-                    log.warning("reply claimed it %s but no tool ran; asking again: %r", claim, text[:120])
+                    unsaid = gate is not None and bool(gate.held)
+                    if gate is not None:
+                        gate.drop()  # never said: the second try is said instead
+                    log.warning("reply claimed it %s but no tool ran; asking again%s: %r", claim,
+                                " (held back, not said)" if unsaid else "", text[:120])
                     messages.append(res.assistant_message)
-                    messages.append({"role": "user", "content": honesty.NUDGE})
+                    messages.append({"role": "user", "content": honesty.NUDGE_UNSAID if unsaid else honesty.NUDGE})
                     continue
                 if claim:  # still claiming it: say plainly that it isn't done
                     log.warning("reply still claimed it %s with no tool; replaced", claim)
+                    if gate is not None:
+                        gate.drop()
                     return Reply(honesty.FALLBACK, actions, model=model, intent=intent, streamed=False)
+                if gate is not None:
+                    gate.release()
                 return Reply(text, actions, model=model, intent=intent, streamed=bool(heard) and bool(res.content))
             names = [c["function"]["name"] for c in res.tool_calls]
             if "think_harder" in names and tier != "smart":
@@ -1288,6 +1327,8 @@ class Brain(Skills):
                     shown = {k: v for k, v in args.items() if v not in ("", None, [], {})}
                     ctx.setdefault("tool_log", []).append(
                         f"{name}({json.dumps(shown, ensure_ascii=False)[:160]}) -> {str(result)[:160]}")
+            if gate is not None:
+                gate.release()  # "Added it." written before the tool call: true now, so say it
             # "Have I got any alarms, and if not set one": the confirmation alone would leave the question unanswered.
             asked_too = (self.settings["one_brain"] and not intents.plain(request) and ASKS_TOO.search(request))
             if not info_needed and confirmations and not asked_too and not ctx.get("scheduled"):

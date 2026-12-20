@@ -98,6 +98,7 @@ class ElevenLabsTTS:
                     "resets": j.get("next_character_count_reset_unix"),
                     "tier": j.get("tier"),
                 }
+                credits.get(self.settings).set_account(self.quota["used"], self.quota["limit"], self.quota["resets"])
                 if self.quota["used"] is not None and self.quota["limit"]:
                     if self.quota["used"] >= self.quota["limit"]:
                         self.blocked_until = time.time() + 3600
@@ -250,6 +251,8 @@ class TTSRouter:
             name = "elevenlabs" if engine is self.eleven else "piper"
             if not engine.available:
                 continue
+            if engine is self.eleven and not credits.get(self.settings).allows(text):
+                continue  # running low today: a long one goes in the free voice, the chat keeps Buddy's
             keep = text in self.keep and name == "elevenlabs"
             cacheable = keep or len(text) <= self.CACHE_MAX_CHARS
             remember = name == "elevenlabs"  # a repeat of this within a few minutes is free

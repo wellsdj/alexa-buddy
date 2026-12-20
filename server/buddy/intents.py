@@ -10,7 +10,9 @@ from datetime import datetime
 from .timeparse import find_clock, find_date, find_duration, find_repeat, resolve_clock, words_to_digits
 
 WAKE_PREFIX = re.compile(
-    r"^\s*((hey|hi|hay|a|okay|ok|yo|hello|oi)[\s,]+)?(buddy|budd?ie|body|bodie|bud|buddha|bodhi|birdie)\b[\s,.!?:-]*", re.I)
+    r"^\s*(?:((hey|hi|hay|a|okay|ok|yo|hello|oi)[\s,]+)?(buddy|budd?ie|body|bodie|bud|buddha|bodhi|birdie)|"
+    # Dec 2026: "Hey Buggy" (how the ears heard "Hey Buddy") wasn't counted as the wake word. Only with the "hey".
+    r"(?:hey|hi|hay|okay|ok)[\s,]+(?:buggy|bubby|puddy))\b[\s,.!?:-]*", re.I)
 NUMBER_WORDS = {"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
                 "seven": 7, "eight": 8, "nine": 9, "ten": 10, "max": 10, "maximum": 10, "full": 10}
 
@@ -432,8 +434,56 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
     _page = r"(?:what'?s next|the next list|next list|the roadmap|roadmap|the website|the progress page|the progress website|buddy'?s plan|the buddy plan|my buddy website)"
     m = re.fullmatch(r"(?:please )?(?:add|put) (.{3,300}?) (?:to|on|onto) " + _page, t) or \
         re.fullmatch(r"(?:please )?(?:add|put) (?:to|on) " + _page + r"[:,]? ?(.{3,300})", t)
+    if m and re.fullmatch(r"(?:something|anything|a thing|one more thing|another thing|one more|another one|a new "
+                          r"(?:thing|item|one)|an item|something new|some(?:thing)? else|that|this|it)(?: (?:new|else))?",
+                          m.group(1).strip()):
+        return Intent("progress", {"what": "ask", "generic": False})  # no item said yet: ask what (Dec 2026)
     if m:
         return Intent("progress", {"what": "add", "idea": m.group(1)})
+    # Journeys (Dec 2026): "how long to get to Kew Gardens", "how long does it take to walk to the station".
+    m = re.fullmatch(r"(?:how long (?:does it take|will it take|would it take|is it) |how long )(?:me )?(?:to )?"
+                     r"(?P<how>get|go|walk|cycle|bike|drive|train|tube|bus)(?: it)? (?:to|into) (?P<to>[a-z0-9' .&-]{2,60}?)"
+                     r"(?: from (?:here|home|my house))?(?: by (?P<by>car|train|tube|bus|bike|foot))?", t) or \
+        re.fullmatch(r"how (?:do|can|would) i get to (?P<to>[a-z0-9' .&-]{2,60}?)(?P<how>)(?: by (?P<by>car|train|tube|bus|"
+                     r"bike|foot))?", t)
+    if m:
+        return Intent("journey", {"to": m.group("to").strip(), "how": (m.group("how") or "") + " " + (m.group("by") or "")})
+    m = re.fullmatch(r"(?:open|show me|show|bring up|put up|get) (?:google )?maps? (?:to|for|directions to) "
+                     r"(?P<to>[a-z0-9' .&-]{2,60})|(?:open|show me|show) (?:the )?directions to (?P<to2>[a-z0-9' .&-]{2,60})"
+                     r"(?: on (?:google )?maps)?", t)
+    if m:
+        return Intent("journey", {"to": (m.group("to") or m.group("to2")).strip(), "map": True, "how": ""})
+    # Stocks: "how are my stocks", "add apple to my stocks", "what's the ftse at".
+    if re.fullmatch(r"(?:how are|how'?s|what are|check|read) (?:my|the) (?:stocks|shares|stock list|watch ?list)(?: doing)?"
+                    r"(?: today)?", t):
+        return Intent("stocks", {"action": "list"})
+    m = re.fullmatch(r"(?:add|put) (?P<name>[a-z0-9' .&^-]{2,40}?) (?:to|on) (?:my )?(?:stocks|shares|stock list|watch ?list)", t)
+    if m:
+        return Intent("stocks", {"action": "add", "name": m.group("name")})
+    m = re.fullmatch(r"(?:take|remove) (?P<name>[a-z0-9' .&^-]{2,40}?) (?:off|from) (?:my )?(?:stocks|shares|stock list|"
+                     r"watch ?list)", t)
+    if m:
+        return Intent("stocks", {"action": "remove", "name": m.group("name")})
+    m = re.fullmatch(r"(?:what'?s|what is|how'?s|how is) (?:the )?(?P<name>[a-z0-9' .&^-]{2,40}?) (?:share price|stock price|"
+                     r"stock|shares)(?: at| doing)?(?: today)?|(?:what'?s|what is|how'?s|how is) the (?P<idx>ftse(?: 100| 250)?|"
+                     r"nasdaq|dow(?: jones)?|s ?(?:&|and) ?p(?: 500)?)(?: at| doing)?(?: today)?", t)
+    if m:
+        return Intent("stocks", {"action": "price", "name": m.group("name") or m.group("idx")})
+    # "Add something to the progress page", "add one more thing to the list": ask what (the code saves the answer).
+    _ask_target = (r"(?:(?:to|on|onto) (?:the |my |your )?(?P<target>list|page|website|progress page|progress website|"
+                   r"what'?s next|build next(?: list| item)?|next list|roadmap|next build list)"
+                   r"(?: (?:for|of) (?:what'?s next|what (?:claude|you) (?:would|will|should) build next|claude))?)")
+    m = re.fullmatch(r"(?:(?:can|could|will) you |please |i'?d like (?:you )?to |i want (?:you )?to |let'?s |)"
+                     r"(?:add|put) (?:something|one more thing|another thing|a thing|an item|a new item|one more|"
+                     r"another one|another item|two more things|a couple (?:of )?(?:more )?things|some more things|"
+                     r"more things) " + _ask_target + r"?(?: please)?", t)
+    if m:
+        return Intent("progress", {"what": "ask", "generic": (m.group("target") or "list") in ("list", "page")})
+    m = re.fullmatch(r"(?:can you |could you |please )?(?:read|say|tell me)(?: out| me| back)*(?: what'?s on| what is on)?"
+                     r" (?:the |my |your )?(?P<target>list|progress page|website|next list|build next list|"
+                     r"what'?s next list)(?: please)?", t)
+    if m:
+        return Intent("progress", {"what": "read", "generic": m.group("target") == "list"})
     if re.fullmatch(r"what'?s next (?:on|for) (?:the )?(?:plan|list|website|roadmap|buddy)|what'?s next on the (?:progress page|website)|read (?:me )?(?:what'?s next|the next list)", t):
         return Intent("progress", {"what": "read"})
     if re.fullmatch(r"(what|which) skills (do you (have|know)|have you got)\??|(list|tell me) (my|your|the) skills|what can you do\?? ?skills?|my skills", t):

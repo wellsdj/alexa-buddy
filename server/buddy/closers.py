@@ -1,0 +1,67 @@
+"""The filler on the end of an answer: "What can I do for you?", "Anything else?".
+
+Dec 2026: Buddy kept finishing with a question it didn't need answered, so the light stayed on and it waited for a
+reply nobody had to give. Every one of those was
+also paid for in voice credits. These lines are dropped before they're said, and they never count as Buddy asking
+something. A real question ("What time should I set it for?") is left alone.
+
+An offer ("Want a longer one next?", "Shall I read the rest?") is said, but it isn't a question that needs an answer:
+Buddy listens quietly for a moment (soft listening, in hub.py), with no light, in case the answer is yes.
+"""
+from __future__ import annotations
+
+import re
+
+_FILLER = re.compile(
+    r"^\W*(?:so,?\s+|anyway,?\s+|right,?\s+|well,?\s+)?(?:"
+    r"what can i (?:do|help) (?:you )?(?:with|for you)(?: (?:today|now|next))?|"
+    r"what can i do for you(?: (?:today|now|next))?|"
+    r"how can i help(?: you)?(?: (?:today|now|next))?|"
+    r"what(?:'s| is) on your mind(?: (?:today|now))?|"
+    r"what(?:'s| is) up(?: (?:next|then))?|"
+    r"what(?:'s| is) the plan(?: (?:today|now|then))?|"
+    r"what are you up to(?: (?:today|now|then))?|"
+    r"what do you (?:fancy|need|reckon)(?: (?:today|now|next|doing))?|"
+    r"anything else(?: (?:i can (?:do|help with)|you (?:need|want|fancy)|on your mind|for me))?(?: (?:today|now))?|"
+    r"(?:is there )?anything (?:i can (?:do|help with)|you need)(?: (?:today|now))?|"
+    r"need anything else|"
+    r"how(?:'s| is) (?:your|the) day (?:going|been)(?: so far)?|"
+    r"how are you (?:doing|getting on)(?: (?:today|now))?"
+    r")(?:,?\s+(?:wells|mate|then|pal))?\W*$", re.I)
+
+_OFFER = re.compile(r"^\W*(?:or\s+|and\s+|so\s+)?(?:want(?: me)? to|do you want(?: me)? to|want (?:a|another|the|some)|"
+                    r"fancy|shall i|should i|would you like|like me to|how about|maybe|i can .* if you (?:want|like)|"
+                    r"happy to|let me know)\b", re.I)
+
+_SENTENCES = re.compile(r"[^.!?]+[.!?]+[\"')\]]*|[^.!?]+$")
+
+
+def is_filler(sentence: str) -> bool:
+    """A closing line that asks nothing that needs answering."""
+    return bool(_FILLER.match((sentence or "").strip()))
+
+
+def drop_filler(text: str) -> str:
+    """The answer without its filler lines. Never returns nothing: a reply that was only filler is kept."""
+    parts = [p for p in _SENTENCES.findall(text or "") if p.strip()]
+    kept = [p for p in parts if not is_filler(p)]
+    if not kept or len(kept) == len(parts):
+        return text
+    return " ".join(p.strip() for p in kept)
+
+
+def last_sentence(text: str) -> str:
+    parts = [p.strip() for p in _SENTENCES.findall(text or "") if p.strip()]
+    return parts[-1] if parts else ""
+
+
+def asks(text: str) -> bool:
+    """Does the answer end with a question that needs an answer (not filler, not just an offer)?"""
+    last = last_sentence(drop_filler(text))
+    return last.endswith("?") and not is_filler(last) and not _OFFER.match(last)
+
+
+def offers(text: str) -> bool:
+    """Does it end with an offer ("Want a longer one next?")? Then Buddy listens softly, in case it's a yes."""
+    last = last_sentence(drop_filler(text))
+    return last.endswith("?") and bool(_OFFER.match(last))

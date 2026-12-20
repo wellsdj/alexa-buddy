@@ -71,6 +71,9 @@ async def file_pcm(path: str):
         dec.close()
 
 
+WAKE_SOUND_GAP_S = 2.0  # the start sound never plays twice within this (Dec 2026: it did, very quickly)
+
+
 class Mouth:
     """The speaking half of a Session."""
 
@@ -98,10 +101,16 @@ class Mouth:
         music = getattr(self.hub, "music", None)
         return bool(music and music.active)
 
+
     async def wake_sound(self) -> None:
         """Buddy is sure it heard "hey buddy". Not in the evening (the light is enough then), and not over
-        music: the music dipping says it."""
+        music: the music dipping says it. Never twice in a row: Dec 2026, a quiet "hey buddy" on its own was checked
+        (sound), then listened for properly (the same sound again), so it played twice, very quickly."""
+        now = time.time()
+        if now - getattr(self, "wake_sound_played_at", 0.0) < WAKE_SOUND_GAP_S:
+            return
         if not self.evening_quiet() and not self.music_on():
+            self.wake_sound_played_at = now
             await self.play_sound(WAKE_SOUND)
 
     async def wake_sound_once(self) -> None:
@@ -416,7 +425,10 @@ class Mouth:
             pass
         self.quiet_until = time.time() + 1.0  # the last of Buddy's voice is still in the room
         self.hub.last_spoke_at = time.time()
-        if then_listen_of() and self.hands_free:
+        listen = then_listen_of()
+        if listen == "soft" and self.hands_free:
+            await self.listen_softly()
+        elif listen and self.hands_free:
             # No look-back here: the moment before is Buddy's own voice, which made it think you'd
             # already spoken and answer itself. Give them a bit longer to start instead.
             self.asked_text, self.asked_at = text_of(), time.time()
@@ -425,6 +437,17 @@ class Mouth:
             self.follow_up = "question" if text_of().rstrip().endswith("?") else "after"
         else:
             await self.set_state(after)  # "thinking" after a "one sec" line: the answer is on its way
+
+    SOFT_LISTEN_S = 5.0
+
+    async def listen_softly(self) -> None:
+        """After an answer that asked nothing: a few seconds of listening with no light and no noise. Only the voice
+        Buddy was talking to, saying something to Buddy, gets an answer (hub._soft_heard); anything else is let go."""
+        if self.state != "idle" and self.state != "speaking":
+            return
+        await self.start_listening(silent="soft", earcon=False, no_speech_s=self.SOFT_LISTEN_S, ignore_s=0.35)
+        self.follow_up = "soft"
+        await self.send_json({"type": "state", "state": "idle"})  # the light stays off
 
     def _saying_own_name(self) -> bool:
         """Is Buddy saying its own name (or "buddy") right about now? Then that "hey buddy" was itself."""

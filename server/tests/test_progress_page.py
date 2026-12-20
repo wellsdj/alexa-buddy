@@ -82,7 +82,7 @@ def test_ordinary_lists_and_alarms_are_not_the_website(text):
 def test_saying_it_adds_it_without_claude_and_it_is_on_the_page(settings, apis, claude):
     brain = make_brain(settings, apis, claude)
     r = run(brain.handle("add a dishwasher timer to what's next", Conversation()))
-    assert r.text.startswith("Added to what's next: A dishwasher timer") and not claude.requests
+    assert r.text.startswith("Added, number 1 on what's next: A dishwasher timer") and not claude.requests
     assert brain.progress.public()["next"][0]["title"] == "A dishwasher timer"
     assert "dishwasher timer" in run(brain.handle("what's next on the plan", Conversation())).text
 

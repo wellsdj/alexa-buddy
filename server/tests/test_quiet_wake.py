@@ -272,11 +272,13 @@ def test_after_six_there_is_no_wake_noise_and_no_didnt_hear_you_noise(settings):
     for hour, quiet in ((17, False), (18, True), (23, True), (2, True), (6, False), (12, False)):
         hub.brain.now = lambda hour=hour: datetime(2026, 12, 7, hour, 30)
         played.clear()
+        s.wake_sound_played_at = 0.0  # (the start sound never plays twice within 2 s: these are hours apart)
         asyncio.run(s.wake_sound())
         asyncio.run(s.earcon("nospeech"))
         assert (played == []) is quiet, hour
     settings.update({"evening_quiet_from": 0, "evening_quiet_until": 0})  # switched off: sounds all day
     hub.brain.now = lambda: datetime(2026, 12, 7, 21, 0)
     played.clear()
+    s.wake_sound_played_at = 0.0
     asyncio.run(s.wake_sound())
     assert len(played) == 1

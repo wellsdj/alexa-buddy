@@ -50,6 +50,7 @@ DEFAULTS: dict[str, Any] = {
     "reword_replies": True,  # quick replies (timers, weather...) said in Claude's own words, not word-for-word
     "voices": [],  # up to 8 of {"name": ..., "id": ...}; "change your voice" cycles through them
     "elevenlabs_model": "eleven_flash_v2_5",
+    "credit_spread": True,  # the daily voice budget follows the ElevenLabs account: what's left this month over the days left
     "daily_credit_budget": 2000,  # ElevenLabs credits Buddy may spend a day (credits.py); past it the free offline voice speaks till midnight. 0 = no limit
     "voice_speed": 0.9,
     "piper_voice": "",  # path to a Piper .onnx voice; empty = first one found in data/voices
@@ -58,6 +59,8 @@ DEFAULTS: dict[str, Any] = {
     # Above this, Buddy is sure it heard "hey buddy": the wake noise and the light. Between wake_threshold and this,
     # it listens quietly and only answers if the words show it was for Buddy (no noise either way).
     "wake_sure_threshold": 0.8,
+    "mac_video_check": True,  # a video playing on the Mac makes Buddy careful, like the TV (macmedia.py)
+    "soft_follow_up": True,  # after an answer with no question: a few seconds of quiet listening (no light), same voice only
     "follow_up": "questions",  # off | questions | always: "questions" keeps listening after an answer only if it asked
     "auto_company": True,  # lots of talk without "hey buddy" (family chatting, a video): Buddy gets careful for a while
     "strict_evenings": True,  # after 18:00 the faintest "hey buddy" hits are ignored

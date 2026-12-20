@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from fastapi import WebSocket
 
-from . import board_limits, health, intents, launch, moments, spend, timing, version, wakeguard
+from . import closers, board_limits, health, intents, launch, moments, spend, timing, version, wakeguard
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
@@ -435,7 +435,7 @@ class Session(Mouth):
                 mood = hub.guard.mood()
                 action, reason = wakeguard.decide_wake(wake.score, quiet, mood, sure_at=sure_at,
                                                        music=hub.music.active)
-                if action != "wake" and action != "ignore" and not self._verify_allowed(now):
+                if action != "wake" and action != "ignore" and not self._verify_allowed(now, quiet):
                     action, reason = "ignore", "too many checks in a short time"
                 wid = hub.wakes.add(score=round(wake.score, 3), quiet=quiet, strict=mood.strict,
                                     manual=mood.manual, mood=mood.why, evening=mood.evening,
@@ -602,9 +602,12 @@ class Session(Mouth):
             return True
         return sum(p > 0.5 for p in window) / len(window) < 0.3
 
-    def _verify_allowed(self, now: float) -> bool:
+    def _verify_allowed(self, now: float, quiet: bool = False) -> bool:
+        """A limit on silent checks, so a TV saying "buddy-ish" things can't keep Buddy busy. Dec 2026: in a quiet room
+        it threw away a second try a few seconds after the first ("too many checks in a short time", score 0.59),
+        and that was someone trying again. A quiet room has no TV going, so there the gap doesn't apply."""
         recent = [t for t in self.verify_times if now - t < 3600]
-        if recent and now - recent[-1] < 4:
+        if recent and now - recent[-1] < 4 and not quiet:
             return False
         return len(recent) < 300
 
@@ -627,7 +630,10 @@ class Session(Mouth):
         self.capture = [pre] if len(pre) else []
         # Listening for real (the light is on): a quieter voice still counts. Silent captures (checking
         # room talk) keep the stricter default so the TV or the radio doesn't keep them going.
-        on = 0.5 if silent else min(0.5, max(0.1, float(s["listen_sensitivity"])))
+        # Dec 2026: a quiet "hey buddy" in a quiet room, then a pause for the noise, timed out as "nobody said anything"
+        # (the stricter 0.5 never heard it start). A quiet room's check ("wake") listens as keenly as a real listen.
+        keen = min(0.5, max(0.1, float(s["listen_sensitivity"])))
+        on = 0.5 if (silent and silent != "wake") else keen
         self.endpointer = Endpointer(silence_ms=int(s["end_of_speech_ms"]), no_speech_s=no_speech_s,
                                      max_s=float(s["max_listen_s"]) + preroll_s, on=on, off=0.35, keep=0.5,
                                      ignore_s=max(ignore_s, self.sound_until - time.monotonic()),
@@ -899,6 +905,7 @@ class Hub:
         self.tasks.append(asyncio.create_task(self._housekeeping()))
         self.tasks.append(asyncio.create_task(self._inbox_loop()))
         self.tasks.append(asyncio.create_task(self._mail_loop()))
+        self.tasks.append(asyncio.create_task(self._mac_video_loop()))
         self.tasks.append(asyncio.create_task(self.calls.warm_up()))
         if hasattr(self.stt, "warm"):
             asyncio.create_task(asyncio.to_thread(self.stt.warm))
@@ -1411,6 +1418,9 @@ class Hub:
         if silent and self.music.active and not intents.wake_heard(text):
             await s.set_state("idle")  # over music, only words with "hey buddy" in them count: the rest is lyrics
             return
+        if silent == "soft":
+            await self._soft_heard(s, text, known, stt_ms)
+            return
         if silent == "unsure":
             # Plan A: an unsure "hey buddy" (a noisy room, or Buddy being careful). Only words that START with
             # "hey buddy" count; anything else, a video's sentence about trains included, is ignored.
@@ -1434,6 +1444,14 @@ class Hub:
             words = text.lower().split()
             starts_buddy = not intents.about_buddy(text) and (
                 intents.has_wake(text) or any(w.startswith(("budd", "bod", "bud")) for w in words[:3]))
+            if not words and known:
+                # Dec 2026: a voice Buddy knows, right after a "hey buddy" in a quiet room, and the words didn't come
+                # through. That's them calling it quietly: make the noise and listen properly (no more trying twice).
+                self.wakes.update(wid, words="", answered=True, known_voice=known,
+                                  why="I couldn't make out the words, but it was your voice just after \"hey buddy\"")
+                self.record("wake_verified", session=s.id, heard="(your voice, no words)")
+                await self._accept(s, "", stt_ms)
+                return
             if not starts_buddy:
                 # Not clearly "hey buddy": stay quiet unless the words were plainly said to Buddy.
                 self.judge.hear(text)
@@ -1563,6 +1581,71 @@ class Hub:
         self.guard.answering("follow-up" if follow_up else "wake")
         await self.respond(s, text, stt_ms=stt_ms, judge=self._start_judge(text, follow_up))
 
+    SOFT_SHORT = 3  # "Yes please", "Go on then": too short to know a voice by, so an answer to an offer counts
+
+    async def _soft_heard(self, s: Session, text: str, known: "bool | None", stt_ms: int) -> None:
+        """Words heard in the quiet moment after an answer that asked nothing (no light was on). Dec 2026: the light
+        should stay off, but a reply straight back should still be heard, and a friend answering mustn't set Buddy
+        off. So: only the voice Buddy was just talking to, only something said to Buddy, else silence."""
+        rest = intents.strip_wake(text).strip() if intents.has_wake(text) else text.strip()
+        who = (s.speaker or {}).get("name") or ""
+        talking_to = self._same_speaker()
+        offered = closers.offers(self.conv.last_reply)
+        short_yes = len(rest.split()) <= self.SOFT_SHORT and looks_like_answer(rest) and offered
+
+        def skip(why: str) -> None:
+            self.wakes.add(kind="soft", decision="soft", words=text, answered=False, why=why, known_voice=known)
+            self.record("heard", session=s.id, heard=text, for_buddy=False, how=why, stt_ms=stt_ms)
+
+        if not rest:
+            await s.set_state("idle")
+            return
+        if not short_yes and (known is False or (who and talking_to and who != talking_to)):
+            skip("a different voice answered, not the person I was talking to")
+            await self.note(s, f'Heard "{text}", but it was a different voice, so it was for someone else.')
+            await s.set_state("idle")
+            return
+        if not short_yes and self._chatter(text, "after"):
+            skip("it sounded like talk in the room")
+            self.brain.overhear(text)
+            await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
+            await s.set_state("idle")
+            return
+        for_buddy = short_yes or intents.has_wake(text)
+        if not for_buddy:
+            self.judge.hear(text)
+            verdict = await self.judge.addressed(text, self.conv.last_reply, 0)
+            # Not sure: answer a plain request or an answer to its offer, stay quiet about the rest.
+            for_buddy = verdict is True or (verdict is None and (plainly_a_request(rest) or
+                                                                  (offered and looks_like_answer(rest))))
+        if not for_buddy:
+            skip("it didn't sound like it was for me")
+            await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
+            await s.set_state("idle")
+            return
+        self.wakes.add(kind="soft", decision="soft", words=text, answered=True, known_voice=known,
+                       why="you carried on talking to me just after my answer")
+        self.set_awake(True)
+        await s.set_state("thinking")
+        self.guard.answering("follow-up")
+        await self.respond(s, text, stt_ms=stt_ms)
+
+    async def _mac_video_loop(self) -> None:
+        """Every 15 s: is the Mac playing a video? Then Buddy is careful, as when the room sounds like the TV."""
+        from . import macmedia
+        while True:
+            try:
+                await asyncio.sleep(15)
+                if self.settings["mac_video_check"]:
+                    what = await macmedia.playing()
+                    if what and self.guard.mac_video_until <= time.time():
+                        log.info("the Mac is playing a video (%s): being careful", what)
+                    self.guard.mac_video(what)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - a failed check just means no change
+                log.debug("mac video check failed", exc_info=True)
+
     def _always_heard(self, text: str) -> bool:
         """"Stop", "off", "snooze": these always work, whatever mood Buddy is in."""
         rest = intents.strip_wake(text or "").strip()
@@ -1573,12 +1656,15 @@ class Hub:
         it = intents.match(rest, self.brain.now())
         return bool(it and it.name in ("off", "stop", "snooze"))
 
-    def _listen_after(self, reply: Reply) -> bool:
-        """Keep the mic open after this answer? Plan A: when Buddy is being careful (company, a video, "we're
-        talking" mode, a strike) only after it actually asked something."""
+    def _listen_after(self, reply: Reply) -> "bool | str":
+        """Keep the mic open after this answer? True: the light stays on (it asked something). "soft": no light,
+        a few seconds of quiet listening for the same voice (it didn't ask, but you might carry on). False: no.
+        Plan A: when Buddy is being careful (company, a video, "we're talking" mode, a strike) only after it actually
+        asked something, and never softly."""
+        strict = self.guard.mood().strict
         if not reply.follow_up:
-            return False
-        if self.guard.mood().strict and not (reply.text or "").rstrip().endswith("?") and not self.conv.cooking:
+            return "soft" if (reply.soft and not strict) else False
+        if strict and not (reply.text or "").rstrip().endswith("?") and not self.conv.cooking:
             return False
         return True
 
@@ -2087,6 +2173,7 @@ class Hub:
                 self.greeted[name] = time.time()
                 speech.add_text(random.choice([f"Hey {name}!", f"Hi {name}!", f"Alright {name}?"]))
             ctx["on_text"] = speech.feed
+            ctx["speech"] = speech  # (so a sentence claiming it did something waits until it really has)
             speaking = asyncio.create_task(s.speak_stream(speech))
         work = asyncio.create_task(self.brain.handle(text, self.conv, ctx))
         s.reply_task = work
@@ -2341,7 +2428,7 @@ class Hub:
             check = asyncio.create_task(self.brain.check_after(text, self.conv, ctx, reply.text))
         # Keep listening afterwards only if it asked something and nothing needs correcting.
         follow = self._listen_after(reply)
-        speech.then_listen = follow and check is None
+        speech.then_listen = follow if check is None else False
         speech.end()
         said = speech.text or reply.text
         secret = reply.intent == "wifi_pass"  # Wi-Fi password spelling: not shown or logged
@@ -2372,6 +2459,8 @@ class Hub:
                 await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id,
                                          "role": "assistant", "text": fix.text, "intent": "correction"})
                 await s.speak(fix.text, then_listen=False)
+            elif follow == "soft" and s.hands_free and s.state == "idle":
+                await s.listen_softly()
             elif follow and s.hands_free and s.state == "idle":
                 await s.start_listening(earcon=False, no_speech_s=5.0)
                 s.follow_up = "after"

@@ -60,6 +60,13 @@ GROUPS: dict[str, tuple[str, tuple[str, ...], re.Pattern]] = {
         re.compile(r"\b(code|coding|coder|program\w*|fix|bugs?|features?|functions?|scripts?|change (the code|how you)|"
                    r"add (a|an|the)|github|repos?|repository|pull requests?|branch|clone|keep it|put it live|undo that|"
                    r"send it to github|your own code)\b", re.I)),
+    "travel": (
+        "journey times, routes and when to leave (TfL, driving), Google Maps on the Mac, share prices and their stock list",
+        ("journey", "stocks"),
+        re.compile(r"\b(journey|journeys|route|directions?|maps?|google maps|navigat\w*|how long (does it|will it|to)|"
+                   r"get (to|there)|travel|commute|train|tube|bus|drive|driving|walk|cycle|leave (by|at)|arrive|"
+                   r"stocks?|shares?|share price|ftse|nasdaq|s ?& ?p|dow jones|bitcoin|market|ticker|invest\w*)\b",
+                   re.I)),
     "files": (
         "find, list and read their own files (Documents, Desktop, Downloads), read-only",
         ("files",),
