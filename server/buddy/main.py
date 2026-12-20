@@ -226,6 +226,34 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         except StudyError as e:
             raise HTTPException(400, str(e))
 
+    # ---------- Spotify: sign in once so Buddy can choose what plays on its speaker ----------
+    def spotify_redirect() -> str:
+        return f"http://127.0.0.1:{PORT}/spotify/callback"  # exactly this goes in the Spotify app's Redirect URIs
+
+    def spotify_page(title: str, text: str, status: int = 200) -> HTMLResponse:
+        return HTMLResponse(_page(title, text), status_code=status)
+
+    @app.get("/spotify/login")
+    async def spotify_login():
+        from .spotify import SpotifyError
+        try:
+            return RedirectResponse(hub.music.spotify.control.login_url(spotify_redirect()))
+        except SpotifyError as e:
+            return spotify_page("Spotify", str(e), 400)
+
+    @app.get("/spotify/callback")
+    async def spotify_callback(code: str = "", state: str = "", error: str = ""):
+        from .spotify import SpotifyError
+        if error or not code:
+            return spotify_page("Spotify", f"Spotify didn't connect ({error or 'no code'}). Close this tab and try again.")
+        try:
+            await hub.music.spotify.control.finish_login(code, state, spotify_redirect())
+        except SpotifyError as e:
+            return spotify_page("Spotify", str(e), 400)
+        who = hub.music.spotify.control.state.get("account")
+        return spotify_page("Spotify connected", f"Connected{' as ' + who if who else ''}. You can close this tab "
+                                                 "and ask Buddy to play one of your playlists on Spotify.")
+
     @app.get("/study")
     async def study_page(request: Request):
         cloud = hub.study_cloud()

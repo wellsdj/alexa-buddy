@@ -263,7 +263,7 @@ def test_one_bad_line_does_not_silence_the_rest(settings):
 
 def test_nothing_goes_round_the_queue():
     """The rule that keeps this fixed. Speaking directly is only for answering what was just said; the sound itself is
-    only sent from mouth.py, music.py and the alarm's tune. Something new to say? Use hub.announce."""
+    only sent from mouth.py, music.py (and Spotify's music, spotify_speaker.py) and the alarm's tune. Something new to say? Use hub.announce."""
     src = {p.name: p.read_text() for p in (Path(__file__).parents[1] / "buddy").glob("*.py")}
     answers = {"_finish_capture", "process_audio", "_respond", "_finish_streamed", "_answer_to_who", "_save_who",
                "_voice_correction"}
@@ -276,6 +276,6 @@ def test_nothing_goes_round_the_queue():
     for name, text in src.items():
         if name not in ("hub.py", "floor.py"):
             assert ".speak(" not in text, name
-        if name not in ("mouth.py", "music.py", "hub.py"):
+        if name not in ("mouth.py", "music.py", "spotify_speaker.py", "hub.py"):
             assert '"audio_start"' not in text, name
     assert src["hub.py"].count('"audio_start"') == 1

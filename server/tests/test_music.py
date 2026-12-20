@@ -1,4 +1,4 @@
-"""Dec 2026: Spotify is gone. Buddy plays a folder of tracks on the Mac instead, and can fill it with free, legal ones."""
+"""Dec 2026: Buddy plays a folder of tracks on the Mac, and can fill it with free, legal ones (Spotify: test_spotify_speaker)."""
 import asyncio
 from datetime import datetime
 import json
@@ -163,14 +163,24 @@ def test_pause_volume_a_bad_file_and_an_empty_folder(settings, monkeypatch):
     asyncio.run(go())
 
 
-# ---------- Buddy knows it has no Spotify ----------
-def test_no_spotify_anywhere_and_buddy_says_so(settings, apis, claude):
+# ---------- Spotify is back (Dec 2026), through Buddy's own speaker ----------
+def test_spotify_only_when_asked_and_buddy_says_how(settings, apis, claude):
     brain = make_brain(settings, apis, claude)
-    assert not {"spotify_client_id", "spotify_device", "music_on_buddy"} & settings.all().keys()
     played = []
 
+    class Ctl:
+        connected = True
+
+        async def play(self, query="", kind=""):
+            played.append(("spotify", query))
+            return f"Playing {query or 'it'} on Spotify."
+
+        async def playlist_names(self):
+            return "Your Spotify playlists are Jazz and Gym."
+
     class FakePlayer:
-        active = True
+        active, folder_active, paused = True, False, False
+        spotify = SimpleNamespace(binary="/x/librespot", signed_in=True, active=False, name="Buddy", control=Ctl())
 
         async def play(self, query="", kind="", shuffle=False):
             played.append(query)
@@ -180,19 +190,21 @@ def test_no_spotify_anywhere_and_buddy_says_so(settings, apis, claude):
             played.append("paused")
             return ""
     brain.music = FakePlayer()
-    r = run(brain.handle("play parklife on spotify", Conversation()))
-    assert r.text == "I can't use Spotify any more. Playing parklife." and played == ["parklife"]
-    assert run(brain.handle("play parklife", Conversation())).text == "Playing parklife."
-    assert run(brain.handle("play spotify", Conversation())).text.startswith("I can't use Spotify any more.")
+    assert run(brain.handle("play parklife on spotify", Conversation())).text == "Playing parklife on Spotify."
+    assert played == [("spotify", "parklife")]
+    assert run(brain.handle("play parklife", Conversation())).text == "Playing parklife."  # the folder
     run(brain.handle("stop", Conversation()))
-    assert played[-1] == "paused"  # "stop" over music stops the music, rather than it coming back
+    assert played[-1] == "paused"
+    brain.music.spotify.control = SimpleNamespace(connected=False)  # speaker only: say how to use it
+    said = run(brain.handle("play my jazz playlist on spotify", Conversation())).text
+    assert "pick Buddy" in said and "Spotify" in said
     from tests.fakes import claude_message, claude_text
-    claude.script = [claude_message(claude_text("I can't use Spotify any more."))]
+    claude.script = [claude_message(claude_text("Sure."))]
     run(brain.handle("can you connect to my spotify account please mate", Conversation()))
     req = claude.requests[-1]
-    assert "can't use Spotify any more" in " ".join(b["text"] for b in req["system"])
+    assert "Spotify (music, spotify = true)" in " ".join(b["text"] for b in req["system"])
     tool = next(t for t in req["tools"] if t["name"] == "music")
-    assert "There's no Spotify" in tool["description"]
+    assert "spotify = true" in tool["description"] and "spotify" in tool["input_schema"]["properties"]
 
 
 def test_music_words():

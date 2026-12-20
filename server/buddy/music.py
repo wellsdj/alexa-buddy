@@ -355,10 +355,16 @@ class MusicPlayer:
         self._idle_since: float | None = None
         from .free_music import FreeMusic
         self.free = FreeMusic(self.library)
+        from .spotify_speaker import SpotifySpeaker
+        self.spotify = SpotifySpeaker(settings, hub, self)  # Spotify through the radio, as a speaker called "Buddy"
+        from .spotify import Spotify
+        self.spotify.control = Spotify(settings)  # and Spotify's controls, once signed in ("play my jazz playlist")
+        self.spotify.control.speaker = self.spotify
 
     # ---------- starting up ----------
     async def start(self) -> None:
         self.task = asyncio.create_task(self._pump())
+        await self.spotify.start()
         try:
             n = await self.scan()
             log.info("music: %d tracks in %s", n, self.library.folder)
@@ -367,6 +373,7 @@ class MusicPlayer:
 
     async def stop(self) -> None:
         self.free.stop()
+        await self.spotify.stop()
         if self.task:
             self.task.cancel()
             self.task = None
@@ -382,16 +389,22 @@ class MusicPlayer:
         return self.queue[self.at] if self.at < len(self.queue) else None
 
     @property
-    def active(self) -> bool:
-        """Music is on (even if it's waiting while Buddy talks)."""
+    def folder_active(self) -> bool:
+        """The music folder is on (even if it's waiting while Buddy talks)."""
         return not self.paused and self.now is not None
+
+    @property
+    def active(self) -> bool:
+        """Music is on: the folder, or Spotify through the "Buddy" speaker."""
+        return self.folder_active or self.spotify.active
 
     def status(self) -> dict:
         lib = self.library
         return {"folder": str(lib.folder), "tracks": len(lib.tracks), "playlists": lib.playlists(),
                 "cant_open": [Path(p).name for p in list(lib.bad)[:10]], "cant_open_count": len(lib.bad),
-                "playing": self.playing, "now": self.now.spoken() if self.active else "", "error": self.error,
-                "rate": self.rate, "kb_out": self.bytes_out // 1024, "free": self.free.status()}
+                "playing": self.playing, "now": self.now.spoken() if self.folder_active else "", "error": self.error,
+                "rate": self.rate, "kb_out": self.bytes_out // 1024, "free": self.free.status(),
+                "spotify": self.spotify.status()}
 
     # ---------- what Buddy can do (each returns what to say; "" = the music says it) ----------
     async def play(self, query: str = "", kind: str = "", shuffle: bool = False) -> str:
@@ -462,6 +475,7 @@ class MusicPlayer:
         return "Back in order."
 
     def _set(self, tracks: list[Track], ordered: list[Track] | None = None) -> None:
+        self.spotify.pause()  # the folder starting: Spotify stops, not both at once
         self.queue, self.at, self.pos, self.loop = list(tracks), 0, 0.0, ""
         self.ends_at = 0.0
         self.ordered = list(ordered or tracks)
@@ -469,6 +483,7 @@ class MusicPlayer:
 
     def pause(self) -> str:
         self.paused = True
+        self.spotify.pause()
         return ""
 
     def heard(self) -> float:
@@ -547,7 +562,9 @@ class MusicPlayer:
         return max(0.0, min(1.0, (self.ends_at - time.monotonic()) / FADE_S))
 
     def now_playing(self) -> str:
-        return f"This is {self.now.spoken()}." if self.active else "Nothing's playing right now."
+        if self.spotify.active:
+            return self.spotify.now_playing()
+        return f"This is {self.now.spoken()}." if self.folder_active else "Nothing's playing right now."
 
     # ---------- sending it to the board ----------
     def _targets(self) -> list:
@@ -574,7 +591,7 @@ class MusicPlayer:
                 jumped, self._jump = self._jump, False
                 if self.ends_at and time.monotonic() >= self.ends_at:  # faded right out: off
                     self.paused, self.ends_at = True, 0.0
-                targets = self._targets() if self.active else []
+                targets = self._targets() if self.folder_active else []
                 if stream and (jumped or not targets or {s.id for s in stream["to"]} != {s.id for s in targets}):
                     # The board drops what it hadn't played yet: carry on from what was really heard.
                     if not jumped:
@@ -603,7 +620,7 @@ class MusicPlayer:
                     dec = await asyncio.to_thread(Decoder, self.now.path, stream["rate"], self.pos)
                     log.info("music: playing %s", self.now.spoken())
                 pcm = await asyncio.to_thread(dec.read)
-                if self._jump or not self.active:
+                if self._jump or not self.folder_active:
                     continue
                 if not pcm:  # the end: straight on to the next one
                     dec.close()

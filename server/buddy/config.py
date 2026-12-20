@@ -60,6 +60,8 @@ DEFAULTS: dict[str, Any] = {
     # it listens quietly and only answers if the words show it was for Buddy (no noise either way).
     "wake_sure_threshold": 0.8,
     "mac_video_check": True,  # a video playing on the Mac makes Buddy careful, like the TV (macmedia.py)
+    "spotify_speaker": True,  # Buddy shows up in Spotify as a speaker (librespot), once it's signed in
+    "spotify_client_id": "",  # your free Spotify app (developer.spotify.com), so Buddy can choose what plays
     "music_remote": True,  # while music plays, your own voice can say "stop", "next", "turn it down" without "hey buddy"
     "soft_follow_up": True,  # after an answer with no question: a few seconds of quiet listening (no light), same voice only
     "follow_up": "questions",  # off | questions | always: "questions" keeps listening after an answer only if it asked

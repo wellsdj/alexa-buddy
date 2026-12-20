@@ -1,4 +1,4 @@
-"""The music folder (the player itself is buddy/music.py)."""
+"""Music: the music folder (buddy/music.py), or Spotify through Buddy's own speaker (spotify_speaker.py, spotify.py)."""
 from __future__ import annotations
 
 import logging
@@ -25,12 +25,15 @@ class MusicSkill:
                                             "(what's in the folder: use it for moods like 'something chill', then play the "
                                             "closest thing there), download (gets free, legal tracks of one style: query = "
                                             "the style, count = how many, up to 200; only when they ask). favourite or unfavourite "
-                                            "acts on the song that's on (play query favourites plays them). There's no Spotify.",
+                                            "acts on the song that's on (play query favourites plays them). spotify = true plays from "
+                                            "Spotify instead (on Buddy's own speaker), only when they say Spotify: query = "
+                                            "one of their Spotify playlists, a song, artist or 'liked songs'; playlists "
+                                            "lists their Spotify playlists.",
             "parameters": {"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["play", "shuffle", "unshuffle", "pause", "resume", "next", "previous", "now_playing",
                                                         "seek", "loop", "playlists", "favourite", "unfavourite", "list",
                                                         "download"]},
-                "query": {"type": "string"}, "seconds": {"type": "integer"}, "shuffle": {"type": "boolean"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]}}, "required": ["action"]}}},
+                "query": {"type": "string"}, "spotify": {"type": "boolean"}, "seconds": {"type": "integer"}, "shuffle": {"type": "boolean"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]}}, "required": ["action"]}}},
     ]
 
     def _music_off(self) -> None:
@@ -46,14 +49,18 @@ class MusicSkill:
             return "My music isn't set up yet."
         try:
             act = a.get("action", "play")
+            sp = getattr(mu, "spotify", None)
+            raw = a.get("query") or ""
+            query = re.sub(r"\s*\b(on|from|off|using|with) spotify\b", "", raw, flags=re.I).strip()
+            asked = bool(a.get("spotify")) or query != raw.strip() or bool(re.search(r"\bspotify\b", raw, re.I))
+            if asked and sp is not None and act in ("play", "resume", "playlists"):
+                return await self._spotify(act, re.sub(r"\bspotify\b", "", query, flags=re.I).strip(), a.get("kind", ""))
+            if sp is not None and sp.active and act in ("next", "previous", "resume"):
+                return await self._spotify(act, "", "")  # Spotify's on: skip on Spotify, not in the folder
             if act == "play":
-                query = re.sub(r"\s*\b(on|from|off|using|with) spotify\b", "", a.get("query") or "", flags=re.I).strip()
-                asked = bool(a.get("spotify")) or query != (a.get("query") or "").strip()
-                said = await mu.play(query, a.get("kind", ""), shuffle=bool(a.get("shuffle")))
-                return f"I can't use Spotify any more. {said}".strip() if asked else said
+                return await mu.play(query, a.get("kind", ""), shuffle=bool(a.get("shuffle")))
             if act == "resume":
-                said = await mu.play()
-                return f"I can't use Spotify any more. {said}".strip() if a.get("spotify") else said
+                return await mu.play()
             if act in ("shuffle", "unshuffle"):
                 return await mu.shuffle(act == "shuffle")
             if act == "pause":
@@ -77,6 +84,13 @@ class MusicSkill:
                 listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
                 return f"Your playlists are {listed}."
             if act == "now_playing":
+                sp = getattr(mu, "spotify", None)
+                ctl = sp and sp.control
+                if sp is not None and sp.active and ctl is not None and ctl.connected:
+                    try:
+                        return await ctl.now_playing()
+                    except Exception:  # noqa: BLE001 - fall back to what the speaker heard
+                        pass
                 return mu.now_playing()
             if act == "list":
                 await mu.scan(if_older_s=5)
@@ -90,6 +104,29 @@ class MusicSkill:
             log.exception("music request failed")
             mu.error = f"{type(e).__name__}: {e}"[:200]
             return "Sorry, the music tripped up there. Give it another go?"
+
+    async def _spotify(self, act: str, query: str, kind: str) -> str:
+        """Spotify on Buddy's own speaker. Without the controls signed in, say how to use it from the app."""
+        from ..spotify import SpotifyError
+        sp = self.music.spotify
+        ctl = sp.control
+        if not sp.binary or not sp.signed_in:
+            return "My Spotify speaker isn't set up on the Mac yet, so I'll stick to your music folder for now."
+        if ctl is None or not ctl.connected:
+            if act in ("next", "previous"):
+                return "Skip it in the Spotify app for now: I'm not signed in to Spotify's controls yet."
+            return (f"Open Spotify on your phone or Mac, tap the speakers icon and pick {sp.name}, and it'll play "
+                    "through me. I can't choose what plays until I'm signed in to Spotify's controls.")
+        try:
+            if act == "playlists":
+                return await ctl.playlist_names()
+            if act in ("next", "previous"):
+                return await ctl.skip(back=act == "previous")
+            if self.music.folder_active:
+                self.music.paused = True  # the folder stops: Spotify takes over
+            return await ctl.play(query if act == "play" else "", kind)
+        except SpotifyError as e:
+            return str(e)
 
     async def tool_music(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         ctx["music_act"] = a.get("action", "play")
