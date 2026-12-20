@@ -67,13 +67,18 @@ def test_a_sound_file_becomes_the_boards_own_sound(tmp_path):
 
 @pytest.mark.parametrize("said", ["introduce v2", "Introduce V2.", "introduce version two", "introduce version 2", "introduce buddy 2",
                                   "introduce buddy two", "please introduce v two", "can you introduce version two please",
-                                  "play the version two opening", "play the buddy 2 intro", "launch buddy 2", "introduce v to"])
+                                  "play the version two opening", "play the buddy 2 intro", "launch buddy 2", "introduce v to",
+                                  # the ways the speech-to-text wrote it that were missed before (Dec 2026)
+                                  "Introduce V2, please.", "Introduce V-2.", "Introduce v.2", "Introduce B2.", "Introduced V2.",
+                                  "Introduce V2 now.", "Introduce V2 again.", "Do the V2 intro.", "Introduce Buddy 2.0",
+                                  "Introduce version 2.0", "Introduce the new version.", "Do your intro."])
 def test_introduce_v2_is_understood(said):
     assert (intents.match(said, NOW) or intents.Intent("none")).name == "introduce_v2"
 
 
 @pytest.mark.parametrize("said", ["introduce yourself", "introduce me to your friend", "what version are you on", "play some music",
-                                  "introduce v2 to my dad's laptop and then email it"])
+                                  "introduce v2 to my dad's laptop and then email it",
+                                  "introduce my friend to you", "do my homework", "what's new in version two"])
 def test_other_things_are_not_the_opening(said):
     assert (intents.match(said, NOW) or intents.Intent("none")).name != "introduce_v2"
 

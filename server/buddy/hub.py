@@ -2221,6 +2221,10 @@ class Hub:
                     return
                 self.record("heard", session=s.id, heard=text, for_buddy=False, how="checked alongside the answer",
                             stt_ms=stt_ms)
+                last = self.wakes.last_answered()
+                if last and (last.get("words") or "") == text:
+                    # Dropped, so not answered after all: the /wakes counts (misses, false answers) must say so.
+                    self.wakes.update(last["id"], answered=False, why="checked alongside the answer: not for me")
                 await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
                 await s.set_state("idle")
                 return

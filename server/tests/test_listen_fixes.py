@@ -165,3 +165,34 @@ def test_soft_listening_keeps_the_light_off(settings):
     run(s.listen_softly())
     states = [m.get("state") for m in ws.sent if isinstance(m, dict) and m.get("type") == "state"]
     assert s.follow_up == "soft" and s.silent == "soft" and states and states[-1] == "idle"
+
+
+# ---------- found in the 20 Dec afternoon log ----------
+@pytest.mark.parametrize("said", ["Bodies bodies.", "Body.", "It's Buddy.", "Sam Sam"])
+def test_mishearings_of_buddy_are_never_saved_as_a_person(said):
+    # Room talk heard as "Body, bodies, bodies" became a new voice called "Bodies Bodies", which then matched
+    # better than the owner's own voice.
+    assert intents.name_answer(said) is None
+
+
+@pytest.mark.parametrize("said, name", [("It's Sam.", "Sam"), ("I'm Sam Jones", "Sam Jones"), ("Bodhan", "Bodhan")])
+def test_real_names_still_count(said, name):
+    assert intents.name_answer(said) == name
+
+
+def test_an_answer_dropped_by_the_check_is_not_counted_as_answered(settings):
+    # The check that runs alongside the answer said "not for me" and nothing was said, but /wakes still showed the
+    # wake as answered: the false-answer and miss counts were wrong.
+    hub, s, ws, spoken = setup(settings, "")
+    text = "Hey buddy, she said the trip to the coast was lovely and the hotel had a pool"
+    wid = hub.wakes.add(kind="context", decision="listen_context", score=0.85)
+    hub.wakes.update(wid, words=text, answered=True, known_voice=True)
+
+    async def go():
+        async def no():
+            return False
+        await hub.respond(s, text, judge=asyncio.create_task(no()))
+    run(go())
+    assert not spoken
+    e = hub.wakes.get(wid)
+    assert e["answered"] is False and "not for me" in e["why"]

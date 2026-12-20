@@ -165,6 +165,10 @@ def name_answer(text: str) -> str | None:
     words = m.group(1).split()
     if any(w in NOT_NAMES for w in words) or any(len(w) < 2 for w in words):
         return None
+    # Mishearings of Buddy's own name, or one word said twice, aren't a person (Dec 2026: room talk heard as
+    # "Body, bodies, bodies" got a new voice saved as "Bodies Bodies", which then took the place of the owner's).
+    if any(re.fullmatch(r"budd\w*|buds?|bod|body|bodies|boddy|buddha", w) for w in words) or (len(words) == 2 and words[0] == words[1]):
+        return None
     return " ".join(w[:1].upper() + w[1:] for w in words)
 
 
@@ -335,6 +339,22 @@ _QUIET_STATUS = re.compile(
     r"are you being (?:careful|strict|quiet)|how are you listening(?: at the moment| now| right now)?")
 
 
+# The Buddy 2 opening ("introduce v2"). The speech-to-text writes the version many ways: "V2", "v two", "V-2", "v.2",
+# "B2", "version 2.0", "Buddy two". Only short, whole requests count, so "introduce v2 to my dad's laptop" doesn't.
+_OPEN_VER = (r"(?:(?:buddy|version|v|vee|b)[ .-]?(?:2|two|to)(?:\.0| point (?:0|zero|oh))?|second version|"
+             r"(?:the )?new version(?: of you)?)")
+_OPEN_NOUN = r"(?:intro|introduction|opening|launch|launch video)"
+_OPEN_TAIL = r"(?:,? (?:please|now|again|then|for me|one more time))*"
+
+
+def is_opening_request(t: str) -> bool:
+    t = re.sub(r"^(?:please |(?:can|could|will|would) you )+", "", t.strip(" ,.!?"))
+    return bool(re.fullmatch(
+        rf"(?:introduce|introduced|launch)(?: the| your)? {_OPEN_VER}(?: {_OPEN_NOUN})?{_OPEN_TAIL}|"
+        rf"(?:play|do|start|show)(?: the| your)? {_OPEN_VER} {_OPEN_NOUN}{_OPEN_TAIL}|"
+        rf"(?:play|do|start)(?: me)? your {_OPEN_NOUN}{_OPEN_TAIL}", t))
+
+
 def quiet_mode(t: str) -> Intent | None:
     t = re.sub(r"[,.!?]", " ", t)
     t = re.sub(r"\s+", " ", t).strip()
@@ -411,10 +431,7 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
                     r"(?:are|is) (?:you|everything|all) (?:ok(?:ay)?|working|working (?:properly|fine)|alright|all right)|"
                     r"how are your (?:keys|connections|systems)|is everything (?:connected|working))\??", t):
         return Intent("health")
-    if re.fullmatch(r"(?:please )?(?:(?:can|could|will) you )?(?:introduce|launch|play)(?: the| your)? "
-                    r"(?:buddy ?(?:2|two|to)|v ?(?:2|two|to)|vee ?(?:2|two)|version (?:2|two|to)|second version)"
-                    r"(?: (?:intro|introduction|opening|launch))?(?: please)?|"
-                    r"(?:please )?play (?:the |your )?(?:buddy|version|v) ?(?:2|two) (?:intro|introduction|opening|launch)(?: please)?", t):
+    if is_opening_request(t):
         return Intent("introduce_v2")
     if re.fullmatch(r"(?:please )?(?:give me |tell me )?(?:my |the )?(?:morning )?(?:rundown|run down|briefing|brief)(?: please)?|"
                     r"what'?s on today|what have i got (?:on )?today|what'?s happening today", t):
