@@ -35,6 +35,7 @@ SOURCE = Path(__file__).resolve().parents[1] / "tools" / "audiotap.swift"
 SPOTIFY_APP = Path("/Applications/Spotify.app")
 GAP_S = 1.5  # this long without sound: Spotify's paused (or between songs), so the stream to the board ends
 PREROLL_S = 0.4  # sound gathered before a stream starts, so a Wi-Fi hiccup doesn't make a gap
+TICK_S = 0.25  # with no sound from the tap, Buddy still checks this often (to carry on after speaking, end streams)
 SILENT = 1e-4  # quieter than this (RMS, full scale 1.0) counts as nothing playing
 INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -261,8 +262,10 @@ class SpotifySpeaker:
         piece = int(self.in_rate / 20) * self.channels * 4  # 50 ms
         stream = None
         while True:
-            try:
-                raw = await reader.readexactly(piece)
+            try:  # the tap only sends while Spotify makes sound: no data for a moment means it's quiet
+                raw = await asyncio.wait_for(reader.readexactly(piece), TICK_S)
+            except asyncio.TimeoutError:
+                raw = b""
             except (asyncio.IncompleteReadError, ConnectionError):
                 if stream:
                     await self._end(stream)
@@ -271,6 +274,8 @@ class SpotifySpeaker:
             mono = Resampler.mono(stream["rs"] if stream else Resampler(self.in_rate, 32000, self.channels), raw)
             now = time.monotonic()
             loud = bool(mono.size) and float(np.sqrt(np.mean(mono * mono))) > SILENT
+            if not raw and stream is not None and now - self.last_sound <= GAP_S:
+                continue  # a short gap (between songs, a hiccup): the stream stays open
             if loud:
                 if now - self.last_sound > GAP_S + 0.5:
                     self.music.last_source = "spotify"

@@ -278,9 +278,10 @@ class FakeHelper:
         self.task = asyncio.create_task(self._send())
 
     async def _send(self):
-        while True:  # the tap runs all the time: sound while Spotify plays, silence otherwise
-            self.w.write(sound(loud=self.playing))
-            await self.w.drain()
+        while True:  # like the real tap (checked on the Mac): sound while Spotify plays, nothing at all otherwise
+            if self.playing:
+                self.w.write(sound())
+                await self.w.drain()
             await asyncio.sleep(0.05)
 
     async def close(self):
