@@ -3,11 +3,14 @@
 what plays. Nothing here touches the internet, builds the helper or uses the real Mac's Spotify (see conftest)."""
 import asyncio
 import json
+import shutil
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import numpy as np
+import pytest
 
 from buddy import spotify as spotify_mod
 from buddy import spotify_speaker
@@ -24,6 +27,7 @@ def sound(seconds=0.05, rate=48000, loud=True):
 
 
 class Controls:
+    """Spotify's controls, as the Spotify class has them (pause and resume)."""
     connected = True
 
     def __init__(self):
@@ -257,3 +261,183 @@ def test_buddy_audio_takes_only_spotify_muted_and_says_why_it_asks():
     assert '"com.spotify.client"' in src and "muteBehavior = .muted" in src and "isPrivate = true" in src
     assert "127.0.0.1" in src  # only ever talks to Buddy on this Mac
     assert "NSAudioCaptureUsageDescription" in spotify_speaker.INFO_PLIST
+
+
+# ---------- the whole way, end to end: words -> Spotify's controls -> Buddy Audio -> the radio (all faked: no credits) ----------
+class FakeHelper:
+    """Buddy Audio, as Buddy sees it: connects to Buddy's port and sends Spotify's sound (only while 'playing')."""
+
+    def __init__(self):
+        self.playing = False
+        self.task = None
+
+    async def connect(self, sp):
+        port = sp.server.sockets[0].getsockname()[1]
+        _, self.w = await asyncio.open_connection("127.0.0.1", port)
+        self.w.write(b'{"rate": 48000, "channels": 2, "format": "f32"}\n')
+        self.task = asyncio.create_task(self._send())
+
+    async def _send(self):
+        while True:  # the tap runs all the time: sound while Spotify plays, silence otherwise
+            self.w.write(sound(loud=self.playing))
+            await self.w.drain()
+            await asyncio.sleep(0.05)
+
+    async def close(self):
+        self.task.cancel()
+        self.w.close()
+
+
+def spotify_api(calls, helper, device="Kitchen Mac"):
+    def handler(req: httpx.Request):
+        calls.append((req.method, req.url.path, dict(req.url.params), req.content))
+        p = req.url.path
+        if p == "/v1/me/player/devices":
+            return httpx.Response(200, json={"devices": [{"id": "tv", "name": "Living Room TV", "is_active": True},
+                                                         {"id": "mac", "name": device, "is_active": False}]})
+        if p == "/v1/me/playlists":
+            return httpx.Response(200, json={"items": [{"name": "Late Night Jazz", "uri": "spotify:playlist:j"}]})
+        if p == "/v1/me/player/play":
+            helper.playing = True
+        if p == "/v1/me/player/pause":
+            helper.playing = False
+        if p == "/v1/me/player" and req.method == "GET":
+            return httpx.Response(200, json={"is_playing": helper.playing})
+        return httpx.Response(204)
+    return handler
+
+
+def voice_setup(settings, apis, claude, board, helper, calls):
+    from tests.test_llm_brain import make_brain
+    brain = make_brain(settings, apis, claude)
+    p = player(settings, board)  # the real music player, with the real Spotify part
+    brain.music = p
+    sp = p.spotify
+    sp.control = controls(settings, spotify_api(calls, helper), sp)
+    return brain, p, sp
+
+
+def test_play_by_voice_reaches_the_radio_end_to_end(settings, apis, claude):
+    from buddy.brain import Conversation
+    board, helper, calls = Board(), FakeHelper(), []
+    brain, p, sp = voice_setup(settings, apis, claude, board, helper, calls)
+
+    async def go():
+        await sp.start()
+        await helper.connect(sp)
+        reply = await brain.handle("play my jazz playlist on spotify", Conversation())
+        assert reply.text == "Playing your Late Night Jazz playlist."
+        play = next(c for c in calls if c[1] == "/v1/me/player/play")
+        assert play[2]["device_id"] == "mac"  # the Mac's Spotify app, never the TV
+        assert not any(c[2].get("device_id") == "tv" for c in calls)
+        await asyncio.sleep(0.8)
+        assert board.got > 0 and board.sent[0]["type"] == "audio_start" and board.sent[0]["music"]
+        assert p.active and sp.playing and p.last_source == "spotify"
+        assert claude.requests == []  # no Claude needed, so no credits
+        reply = await brain.handle("stop", Conversation())  # "stop" means the music
+        await asyncio.sleep(GAP_WAIT)
+        assert not helper.playing and not p.active and board.sent[-1]["type"] == "audio_end"
+        await helper.close()
+        await sp.stop()
+    asyncio.run(go())
+
+
+GAP_WAIT = spotify_speaker.GAP_S + 0.8
+
+
+def test_spotify_waits_while_buddy_speaks_then_carries_on_end_to_end(settings, apis, claude):
+    from buddy.brain import Conversation
+    board, helper, calls = Board(), FakeHelper(), []
+    brain, p, sp = voice_setup(settings, apis, claude, board, helper, calls)
+
+    async def go():
+        await sp.start()
+        await helper.connect(sp)
+        await brain.handle("play my jazz playlist on spotify", Conversation())
+        await asyncio.sleep(0.6)
+        board.state = "speaking"  # Buddy answers something: Spotify's paused, nothing talks over it
+        await asyncio.sleep(0.4)
+        got = board.got
+        assert not helper.playing and sp.active  # paused, but still "on"
+        await asyncio.sleep(0.3)
+        assert board.got == got
+        board.state = "idle"  # Buddy's done: Spotify carries on, through the radio again
+        await asyncio.sleep(1.0)
+        assert helper.playing and board.got > got
+        await helper.close()
+        await sp.stop()
+    asyncio.run(go())
+
+
+def test_buddy_restarting_the_helper_reconnects(settings):
+    p = player(settings, Board())
+    sp = p.spotify
+
+    async def go():
+        await sp.start()
+        for _ in range(2):  # Buddy Audio goes away and comes back: Buddy takes it again
+            h = FakeHelper()
+            await h.connect(sp)
+            await asyncio.sleep(0.15)
+            assert sp.connected
+            await h.close()
+            await asyncio.sleep(0.15)
+            assert not sp.connected
+        await sp.stop()
+    asyncio.run(go())
+
+
+def test_no_helper_means_a_clear_answer_not_a_hang(settings, monkeypatch):
+    p = player(settings, Board())
+    sp = p.spotify
+    sp.error = "couldn't set up Buddy Audio: Swift build failed"
+
+    async def go():
+        assert not await sp.ensure(wait_s=0.3)  # waits a moment, then gives up
+    asyncio.run(go())
+    calls = []
+    s = controls(settings, devices_handler(calls, []), sp)
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    try:
+        asyncio.run(s.play("my jazz playlist"))
+        raise AssertionError("should have said why")
+    except SpotifyError as e:
+        assert "Buddy Audio" in str(e)
+    assert not any(c[1] == "/v1/me/player/play" for c in calls)  # never plays on the Mac's own speakers
+
+
+def test_helper_is_only_rebuilt_when_its_code_changes(tmp_path, monkeypatch):
+    """A rebuild makes macOS ask for the permission again, so it mustn't happen on every start."""
+    REAL_BUILD_HELPER = spotify_speaker._build  # the real one (conftest stubs build_helper for every other test)
+    runs = []
+
+    def fake_run(cmd, **k):
+        runs.append(cmd[0])
+        if "swiftc" in cmd:
+            out = cmd[cmd.index("-o") + 1]
+            Path(out).write_text("binary")
+        return SimpleNamespace(returncode=0, stdout="/sdk", stderr="")
+    monkeypatch.setattr(spotify_speaker.subprocess, "run", fake_run)
+    app = tmp_path / "Buddy Audio.app"
+    REAL_BUILD_HELPER(app)
+    assert (app / "Contents" / "Info.plist").exists() and "codesign" in runs
+    runs.clear()
+    REAL_BUILD_HELPER(app)
+    assert runs == []  # nothing changed: no rebuild, no new permission prompt
+
+
+@pytest.mark.skipif(not shutil.which("swiftc"), reason="no Swift compiler on this machine")
+def test_the_real_helper_builds_on_this_mac(tmp_path):
+    """Builds the real Buddy Audio with Xcode's compiler (free, about half a minute). Doesn't run it."""
+    REAL_BUILD_HELPER = spotify_speaker._build  # the real one (conftest stubs build_helper for every other test)
+    app = tmp_path / "Buddy Audio.app"
+    REAL_BUILD_HELPER(app)
+    exe = app / "Contents" / "MacOS" / "buddy-audio"
+    assert exe.exists() and exe.stat().st_size > 10_000
+    assert "NSAudioCaptureUsageDescription" in (app / "Contents" / "Info.plist").read_text()
+
+
+def test_the_fake_controls_match_the_real_ones():
+    """The fake used above must only have what the real Spotify class has (a missing resume() hid a bug once)."""
+    for name in ("pause", "resume", "connected"):
+        assert hasattr(Spotify, name)

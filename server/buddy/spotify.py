@@ -479,6 +479,11 @@ class Spotify:
         await self._with_device("PUT", "/me/player/pause")
         return ""
 
+    async def resume(self) -> str:
+        """Carry on after Buddy has spoken (no checks: it was playing a moment ago)."""
+        await self._with_device("PUT", "/me/player/play")
+        return ""
+
     async def skip(self, back: bool = False) -> str:
         await self._with_device("POST", "/me/player/previous" if back else "/me/player/next")
         return ""

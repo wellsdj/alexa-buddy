@@ -338,6 +338,10 @@ class SpotifySpeaker:
 
 # ---------- building and starting the helper (on the Mac, once) ----------
 def build_helper(app: Path) -> None:
+    _build(app)
+
+
+def _build(app: Path) -> None:
     """Compile tools/audiotap.swift into "Buddy Audio.app" (only when the source changed: a rebuild means macOS asks
     for the permission again)."""
     exe = app / "Contents" / "MacOS" / "buddy-audio"
