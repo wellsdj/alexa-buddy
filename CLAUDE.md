@@ -21,6 +21,25 @@ Then, for every change:
 `~/Buddy check-up.md` holds the user's own list of what to fix and Buddy's daily check. When asked to work on Buddy
 or "the check-up", read it first, tick off (`- [x]`) what you finish, and never copy it into the repo.
 
+## The current plan
+`~/Buddy plan S.md` (private, in the home folder, never copied into the repo) is the working plan: who Buddy is, the
+rules, what's going wrong in the real chats, and Plan S ("Smooth Buddy") phase by phase. Read it first when asked to
+carry on with Buddy. Older plans are in `~/Buddy plans.md`.
+
+## Map of the server (`server/buddy/`)
+- `hub.py`: the main loop: listening, wake, turns, streaming, follow-ups, barge-in, `announce`.
+- `brain.py`: routes a line: built-in rules (`intents.py`) → skills (`skills/*.py`) → Claude (`claude.py`, `llm.py`).
+- Ears: `stt.py` (Parakeet), `wakeword.py`, `wakeguard.py` (wake decisions), `voiceid.py`, `vad.py`.
+- Mouth: `tts.py` (ElevenLabs with a daily credit share, the free Piper voice as backup), `floor.py` (who talks when).
+- Music: `spotify.py` (Web API search/control), `spotify_speaker.py` (taps the Mac Spotify app's sound and pumps it to
+  the desk unit), `music.py` (music folder), `free_music.py`.
+- Knowing itself: `selfknow.py`, `version.py`. Memory: `memory.py`. Replay of real lines: `replay.py`.
+- The running copy is `~/Buddy` (made by `install.sh`); its live data (chats, timings, wake log, settings, secrets) is
+  in `~/Buddy/server/data/`. Never print secrets or commit anything from there.
+- Release: commit on a branch → in the main checkout `git merge --ff-only <branch> && git push origin main` → install
+  with `curl -fsSL https://raw.githubusercontent.com/wellsdj/alexa-buddy/main/install.sh | bash`, only while Buddy is
+  idle (check `/api/status`, the last chat time, and that no music is playing).
+
 ## House rules
 - When a bug is fixed, add a test for it (server: `server/tests/`; board: `server/tests/test_firmware_rules.py`).
 - Run the tests: `cd server && python3 -m pytest -q` (all must pass).
