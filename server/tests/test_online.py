@@ -290,7 +290,7 @@ def test_the_rule_book_is_cached_for_every_step(tmp_path):
         asyncio.run(agent._loop(Job(task="check my homework", kind="school_homework"), "Monday", "Richmond"))
     assert llm.messages[0]["role"] == "system" and llm.messages[0].get("cache") is True
     system, _ = convert_messages(llm.messages)
-    assert system[0]["cache_control"] == {"type": "ephemeral"} and "hands on the web" in system[0]["text"]
+    assert system[0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"} and "hands on the web" in system[0]["text"]
 
 
 SPOTS = """<html><title>Spots</title><body style="margin:0">

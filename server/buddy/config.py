@@ -129,6 +129,10 @@ DEFAULTS: dict[str, Any] = {
     "patience_cap_ms": 2000,  # ...up to this, and stays there. patience_start_s 0 = off
     "snooze_minutes": 9,
     "morning_briefing": True,
+    "night_volume": 3,  # Plan S 7b: Buddy's own volume (0-10) from night_from until night_until; -1 = no night volume
+    "night_from": 22,
+    "night_until": 7,
+    "night_saved_volume": -1,  # (internal) the daytime volume kept while it is night
     "volume": 6,  # 0-10, for everything Buddy plays
     "radio_keep_awake_minutes": 10,  # quiet this long: the desk unit plays a tone too high to hear; 0 = never
     "device_mic_shift": 14,  # desk unit mic loudness: lower = louder (each step doubles it)

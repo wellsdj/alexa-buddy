@@ -45,6 +45,12 @@ class ClaudeResult(ChatResult):
         return msg
 
 
+# The tools and the fixed part of the prompt never change between turns, so they are kept for an hour rather than five
+# minutes (Plan S 7c): the first question after a quiet spell no longer pays to re-read all of it, which is the slow one.
+# (Costs 2x instead of 1.25x on the rare write; every read is still a tenth. A longer lifetime must come before a shorter.)
+FIXED_CACHE = {"type": "ephemeral", "ttl": "1h"}
+
+
 def convert_tools(tools: list[dict]) -> list[dict]:
     """OpenAI function tools -> Claude tools."""
     out = []
@@ -53,7 +59,7 @@ def convert_tools(tools: list[dict]) -> list[dict]:
         d = {"name": f["name"], "description": f.get("description", ""),
              "input_schema": f.get("parameters") or {"type": "object", "properties": {}}}
         if t.get("cache"):  # everything up to and including this tool can be reused from Anthropic's cache
-            d["cache_control"] = {"type": "ephemeral"}
+            d["cache_control"] = dict(FIXED_CACHE)
         out.append(d)
     return out
 
@@ -103,7 +109,7 @@ def convert_messages(messages: list[dict]) -> tuple[str | list[dict], list[dict]
     while out and out[0]["role"] == "assistant":
         out.pop(0)  # the conversation has to start with the user
     if cached:
-        return [{"type": "text", "text": t, **({"cache_control": {"type": "ephemeral"}} if i in cached else {})}
+        return [{"type": "text", "text": t, **({"cache_control": dict(FIXED_CACHE)} if i in cached else {})}
                 for i, t in enumerate(system) if t], out
     return "\n\n".join(s for s in system if s), out
 

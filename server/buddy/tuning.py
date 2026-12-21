@@ -25,6 +25,9 @@ SETTABLE: dict[str, tuple[str, Any, str]] = {
     "patience_ramp_s": ("int", (5, 120), "how many seconds it takes the wait to grow to its longest"),
     "patience_cap_ms": ("int", (600, 4000), "the longest pause Buddy waits for after a long sentence, in ms"),
     "wake_sound": ("int", (1, 2), "the turn-on sound after 'hey buddy': 1 is their own recording, 2 the original"),
+    "night_volume": ("int", (-1, 10), "Buddy's volume at night (0-10; -1 means it doesn't change at night)"),
+    "night_from": ("int", (0, 23), "the hour night starts (24-hour clock)"),
+    "night_until": ("int", (0, 23), "the hour night ends (24-hour clock)"),
     "sound_set": ("choice", ("off", "glass", "ship", "calm"), "Buddy's little sounds (a tick when it heard you, a hum "
                                                              "while it thinks, rising for done, falling for a problem): "
                                                              "off, or one of three styles (listen on the /sounds page)"),

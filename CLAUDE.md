@@ -42,6 +42,8 @@ carry on with Buddy. Older plans are in `~/Buddy plans.md`.
   /api/rollback` or `server/rollback.sh` (the installer keeps the code it replaces: `buddy/releases.py`).
 - Seeing why: `/turns` (the black box: heard, route, reason, timings, said, and a 👎 that files into the check-up),
   `/api/scorecard` (this week vs last), `/api/selfcheck` (the 3am look-over: `selfcheck.py`), `/sounds` and `/misheard`.
+- Plan S 7: `night.py` (quieter at night, put back in the morning), `listening_days.py` ("what did we listen to yesterday"), Spotify
+  extras in `spotify.py` / `skills/music.py` (play next, likes, history, a song by its words: likes and history need a Spotify re-link).
 - Also: `echo.py` (takes Buddy's own sound out of the mic), `forbuddy.py` (is it for Buddy?), `vocab.py` / `misheard.py`
   (his own words and fixes), `soundset.py` (the cue sounds), `reword.py` (Groq varies simple replies, facts checked).
 

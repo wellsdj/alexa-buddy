@@ -17,6 +17,9 @@ FOLDER_WORDS = re.compile(r"\s*\b(?:(?:from|in|on|off|out of) (?:my|the) (?:musi
                           r"(?:my |the )?(?:music folder|downloaded (?:music|songs|tracks)))\b", re.I)
 
 
+SPOTIFY_EXTRAS = ("play_next", "history", "by_lyrics", "favourite", "unfavourite")
+
+
 class MusicSkill:
     TOOLS = [
         {"type": "function", "function": {
@@ -30,11 +33,15 @@ class MusicSkill:
                                             "their music folder on the Mac instead, only when they say folder, files or "
                                             "downloaded: there list shows what's in it, download gets free, legal tracks of "
                                             "one style (query, count up to 200), favourite and unfavourite mark the song "
-                                            "that's on. If Spotify isn't connected the folder is used anyway.",
+                                            "that's on. play_next (query = song, or none for the one on) queues it next; "
+                                            "history (query = yesterday, today or this week) says what they listened to; "
+                                            "by_lyrics (query = the words they remember) finds and plays the song; "
+                                            "favourite and unfavourite also like and unlike on Spotify. If Spotify isn't "
+                                            "connected the folder is used anyway.",
             "parameters": {"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["play", "shuffle", "unshuffle", "pause", "resume", "next", "previous", "now_playing",
                                                         "seek", "loop", "playlists", "favourite", "unfavourite", "similar", "list",
-                                                        "download"]},
+                                                        "download", "play_next", "history", "by_lyrics"]},
                 "query": {"type": "string"}, "folder": {"type": "boolean"}, "spotify": {"type": "boolean"}, "seconds": {"type": "integer"}, "shuffle": {"type": "boolean"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]}}, "required": ["action"]}}},
     ]
 
@@ -72,6 +79,8 @@ class MusicSkill:
                 return await self._spotify_control(ctl, act, a)  # Spotify's on: these act on Spotify
             if sp is not None and sp.active and act in ("next", "previous"):
                 return await self._spotify(act, "", "")
+            if act in SPOTIFY_EXTRAS and ready and (sp.active or act not in ("favourite", "unfavourite")):
+                return await self._spotify_extra(ctl, act, query)
             if sp is not None and sp.active and act in ("favourite", "unfavourite"):
                 return "Like it in the Spotify app for now: I can't change your Spotify likes."
             mu.last_source = "folder" if act in ("play", "resume") else getattr(mu, "last_source", "")
@@ -148,6 +157,44 @@ class MusicSkill:
             return "I couldn't think of anything like it just now."
         got = await self._spotify("play", names[0], "artist")
         return f"Something like it, {names[0]}. {got}" if got else f"Something like it, {names[0]}."
+
+    async def _spotify_extra(self, ctl, act: str, query: str) -> str:
+        """The Spotify extras (Plan S 7a): queue a song, like it, say what was played, find a song by its words."""
+        from ..spotify import SpotifyError
+        try:
+            if act == "play_next":
+                return await ctl.play_next(query)
+            if act in ("favourite", "unfavourite"):
+                return await ctl.like_current(remove=act == "unfavourite")
+            if act == "history":
+                return await self._history(ctl, query)
+            return await self._by_lyrics(query)
+        except SpotifyError as e:
+            return str(e)
+
+    async def _history(self, ctl, when: str) -> str:
+        """"What did we listen to yesterday": from Spotify's own record (it keeps the last 50 songs, so only recent days)."""
+        from .. import listening_days
+        start, end, name = listening_days.span(when, self.now())
+        songs = await ctl.listened(start, end)
+        return listening_days.sentence(songs, name)
+
+    async def _by_lyrics(self, words: str) -> str:
+        """Spotify can't search lyrics, so a small model names the song from the words (only the words are sent), and the
+        song is played only if Spotify has something with that name."""
+        from ..groq import small_text
+        if not words.strip():
+            return "What are the words you remember?"
+        system = ("Name the song from the lyrics given. Reply with just: Title - Artist. If you don't know, reply: unknown.")
+        try:
+            said, _who = await small_text(self.groq, self.llm, system, f"Lyrics: {words[:200]}", max_tokens=30, kind="lyrics")
+        except Exception:  # noqa: BLE001
+            return "I couldn't work out which song that is just now."
+        title, _, artist = said.strip(" .\"'").partition(" - ")
+        if not title or title.lower().startswith("unknown"):
+            return "I don't recognise those words, sorry."
+        got = await self._spotify("play", f"{title} {artist}".strip(), "track")
+        return f"That sounds like {title}" + (f" by {artist}" if artist else "") + f". {got}"
 
     async def _spotify_control(self, ctl, act: str, a: dict) -> str:
         from ..spotify import SpotifyError

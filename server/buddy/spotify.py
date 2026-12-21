@@ -16,6 +16,7 @@ import logging
 import re
 import secrets
 import time
+from datetime import datetime
 import urllib.parse
 
 import httpx
@@ -28,7 +29,8 @@ AUTH = "https://accounts.spotify.com/authorize"
 TOKEN = "https://accounts.spotify.com/api/token"
 API = "https://api.spotify.com/v1"
 SCOPES = ("user-read-playback-state user-modify-playback-state user-read-currently-playing user-read-private "
-          "user-top-read playlist-read-private playlist-read-collaborative user-library-read")
+          "user-top-read playlist-read-private playlist-read-collaborative user-library-read "
+          "user-library-modify user-read-recently-played")  # (Plan S 7a: likes and "what did we listen to"; needs a re-link)
 
 
 DEVICE_KEEP_S = 120  # the Mac's Spotify device is remembered this long (saves a lookup on every command)
@@ -602,6 +604,58 @@ class Spotify:
 
     def _not_started(self) -> str:
         return "I asked Spotify to play it, but it hasn't started. Give it another go in a moment?"
+
+    # ---------- Plan S 7a: the queue, likes and listening history ----------
+    async def _needs_relink(self, call):
+        """Run a call that needs the newer permissions; if Spotify says the link is too old, say how to renew it."""
+        try:
+            return await call()
+        except SpotifyError as e:
+            if "wouldn't do that" in str(e) or "slow down" in str(e):
+                if "403" in self.last_error or "401" in self.last_error:
+                    raise SpotifyError("I need a fresh Spotify link for that. Open Buddy's page on the Mac, disconnect "
+                                       "Spotify and connect it again, and I'll be able to.") from e
+            raise
+
+    async def find_track(self, query: str) -> dict | None:
+        found = await self._api("GET", "/search", params={"q": query, "type": "track", "limit": 5}) or {}
+        items = [i for i in (found.get("tracks") or {}).get("items") or [] if i and i.get("uri")]
+        known = [i for i in items if self._is_known(i)]
+        return (known or items or [None])[0]
+
+    async def play_next(self, query: str = "") -> str:
+        """Put a song next in the queue ("play X next"); with no name, the one that's playing now again."""
+        item = await self.find_track(query) if query else self.playing_item
+        if not item or not item.get("uri"):
+            return f"I couldn't find {query} on Spotify." if query else "I'm not sure what's playing."
+        await self._with_device("POST", f"/me/player/queue?uri={item['uri']}")
+        by = _artists(item)
+        return f"{item['name']}{' by ' + by if by else ''} is next."
+
+    async def like_current(self, remove: bool = False) -> str:
+        item = self.playing_item
+        if not (item and item.get("id")):
+            await self.refresh_now()
+            item = self.playing_item
+        if not (item and item.get("id")):
+            return "I'm not sure what's playing, so I can't like it."
+        await self._needs_relink(lambda: self._api("DELETE" if remove else "PUT", f"/me/tracks?ids={item['id']}"))
+        what = self._said(item["name"], _artists(item))
+        return f"Taken {what} out of your liked songs." if remove else f"Added {what} to your liked songs."
+
+    async def listened(self, since: float = 0.0, until: float = 0.0, limit: int = 50) -> list[dict]:
+        """What was played, newest first, as {name, artist, at}; Spotify keeps only the last 50 songs."""
+        got = await self._needs_relink(lambda: self._api("GET", "/me/player/recently-played", params={"limit": limit})) or {}
+        out = []
+        for h in got.get("items") or []:
+            tr = h.get("track") or {}
+            try:
+                at = datetime.fromisoformat(str(h.get("played_at", "")).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                continue
+            if tr.get("name") and at >= since and (not until or at < until):
+                out.append({"name": tr["name"], "artist": _artists(tr), "at": at})
+        return out
 
     async def pause(self) -> str:
         await self._with_device("PUT", "/me/player/pause")

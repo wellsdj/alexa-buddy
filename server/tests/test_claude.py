@@ -53,7 +53,7 @@ def test_the_fixed_instructions_are_cached(settings, claude):
         {"role": "system", "content": "Fixed rules.", "cache": True}, {"role": "system", "content": "Now: 10:30."},
         {"role": "user", "content": "hi"}]))
     assert claude.requests[0]["system"] == [
-        {"type": "text", "text": "Fixed rules.", "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": "Fixed rules.", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
         {"type": "text", "text": "Now: 10:30."}]
 
 

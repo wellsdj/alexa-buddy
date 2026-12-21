@@ -9,6 +9,19 @@ import time
 from pathlib import Path
 
 DAY = 86400
+STAGES = ("wait", "ears", "think", "haiku", "check", "reword", "search", "voice", "hold")  # (timing.py's steps of a turn)
+STAGE_WORDS = {"wait": "waiting for you to finish", "ears": "understanding your words", "think": "working out what to do",
+               "haiku": "Claude", "check": "the fact-check", "reword": "rewording", "search": "searching the web",
+               "voice": "starting the voice", "hold": "getting the sound out"}
+
+
+def slow_problem(data_dir: Path, now: float | None = None) -> str:
+    """"" when answers are fine; else one sentence saying they've been slow and where the time goes (for the 3am check)."""
+    w = window(Path(data_dir), (time.time() if now is None else now) - DAY, (time.time() if now is None else now) + 1)
+    if w["speed_turns"] >= 8 and w["median_ms"] and w["median_ms"] > 3000:
+        where = STAGE_WORDS.get(w["slowest_stage"], "somewhere")
+        return f"my answers were slow yesterday (about {w['median_ms'] / 1000:.1f} seconds in the middle), mostly {where}"
+    return ""
 AGAIN = re.compile(r"\b(say that again|say it again|repeat that|pardon|what did you say|was that for me|come again|"
                    r"i didn'?t (hear|catch) that|sorry,? what)\b", re.I)
 CORRECTION = re.compile(r"^\W*(no|nope|actually|i (said|meant|wanted)|that'?s (wrong|not)|not that|wrong)\b", re.I)
@@ -37,7 +50,9 @@ def window(data_dir: Path, start: float, end: float) -> dict:
     n = len(chats)
     corrections = sum(1 for r in chats if CORRECTION.search(r.get("content", "")))
     again = sum(1 for r in chats if AGAIN.search(r.get("content", "")))
-    return {"lines": n, "again": again, "corrections": corrections,
+    stage_medians = {k: int(statistics.median(v)) for k in STAGES if (v := [r[k] for r in times if r.get(k) is not None])}
+    slowest = max(stage_medians, key=stage_medians.get) if stage_medians else None
+    return {"stage_medians_ms": stage_medians, "slowest_stage": slowest, "lines": n, "again": again, "corrections": corrections,
             "one_correction_in": round(n / corrections) if corrections else None,
             "speed_turns": len(totals),
             "median_ms": int(statistics.median(totals)) if totals else None,

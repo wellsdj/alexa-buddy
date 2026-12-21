@@ -164,6 +164,7 @@ class Guard:
         self._heard: deque[tuple[float, float]] = deque()  # (time, seconds of audio in that slice)
         self.mac_video_until = 0.0  # the Mac itself is playing a video (macmedia.py)
         self.mac_video_what = ""
+        self.mac_is_call = False
         self.answer_began = 0.0     # when Buddy started answering something
         self.answer_kind = ""       # how that answer came about: "wake", "follow-up", "context", "unsure"...
 
@@ -215,11 +216,11 @@ class Guard:
 
     MAC_VIDEO_HOLD_S = 45.0  # checked every 15 s: a missed check or two doesn't flip it back
 
-    def mac_video(self, what: str) -> None:
-        """What the Mac says is playing a video ("" = nothing)."""
+    def mac_video(self, what: str, call: bool = False) -> None:
+        """What the Mac says is playing a video, or holding a call if call is true ("" = nothing)."""
         if what:
             self.mac_video_until = self.clock() + self.MAC_VIDEO_HOLD_S
-            self.mac_video_what = what
+            self.mac_video_what, self.mac_is_call = what, call
 
     def talk_fraction(self) -> float:
         heard = sum(s for _, s in self._heard)
@@ -240,8 +241,8 @@ class Guard:
         if self.strike_active():
             return Mood(True, False, "I answered something that wasn't for me a little while ago", ev)
         if self.mac_video_until > now:
-            return Mood(True, False, "the Mac is playing a video" + (f" ({self.mac_video_what})"
-                                                                     if self.mac_video_what else ""), ev)
+            return Mood(True, False, ("you're on a call" if self.mac_is_call else "the Mac is playing a video")
+                        + (f" ({self.mac_video_what})" if self.mac_video_what else ""), ev)
         if self.media_until > now:
             return Mood(True, False, "it sounds like a video or the TV is on", ev)
         if self.company_until > now:

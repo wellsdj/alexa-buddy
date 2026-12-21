@@ -37,6 +37,45 @@ def video_in(assertions: str) -> str:
     return ""
 
 
+# A call or meeting (Plan S 7b): the app holds the screen awake and says so by name. Only when it says call or meeting:
+# a chat app that is simply open keeps the screen awake for other reasons.
+_CALL_APP = re.compile(r"zoom|teams|facetime|webex|slack|meet|skype|discord", re.I)
+_CALL_NAME = re.compile(r"\b(call|meeting|huddle|conference|video chat)\b", re.I)
+
+
+def call_in(assertions: str) -> str:
+    """The app holding a call or meeting on this Mac, from `pmset -g assertions`, or ""."""
+    for line in (assertions or "").splitlines():
+        m = _DISPLAY.search(line)
+        who = line.split(":", 1)[0]
+        if m and _CALL_APP.search(who) and _CALL_NAME.search(m.group(2)):
+            app = re.search(r"\(([^)]+)\)", who)
+            return app.group(1) if app else m.group(2)
+    return ""
+
+
+async def _assertions(runner=None) -> str:
+    if runner is None and sys.platform != "darwin":
+        return ""
+    if runner is not None:
+        code, out = await runner(["/usr/bin/pmset", "-g", "assertions"])
+        return out if code == 0 else ""
+    proc = await asyncio.create_subprocess_exec("/usr/bin/pmset", "-g", "assertions",
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return ""
+    return out.decode(errors="replace") if proc.returncode == 0 else ""
+
+
+async def busy_with(runner=None) -> tuple[str, str]:
+    """(the app playing a video, the app holding a call): one look at the Mac, either may be ""."""
+    text = await _assertions(runner)
+    return video_in(text), call_in(text)
+
+
 async def playing(runner=None) -> str:
     """What's playing a video on this Mac right now ("" if nothing, or not a Mac)."""
     if runner is None and sys.platform != "darwin":

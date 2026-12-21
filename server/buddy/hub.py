@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from fastapi import WebSocket
 
-from . import closers, board_limits, forbuddy, health, intents, launch, misheard, moments, spend, timing, selfcheck, tts, turns, version, vocab, wakeguard
+from . import closers, board_limits, night, scorecard, forbuddy, health, intents, launch, misheard, moments, spend, timing, selfcheck, tts, turns, version, vocab, wakeguard
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
@@ -92,6 +92,7 @@ ALARM_TRIES, ALARM_AGAIN_MIN = 3, 5
 KEPT_EVENTS = {"alarm_fired", "alarm_stopped", "alarm_missed", "alarm_again", "reminder_missed", "paused_for_alarm",
                "resumed_after_alarm", "error", "stuck", "check_ran", "interrupted",
                "false_cut_in"}
+INSTANT_AFTER_MS = 250  # a plain built-in command ("louder", "what time is it"), heard whole: answer after this much quiet (Plan S 7c)
 FINISHED_AFTER_MS = 450  # a plainly finished question or command: answer after this much quiet, not the full pause
 A_DAY_S = 24 * 3600  # how long a job's question or result waits for a good moment
 ASK_IF_FOR_ME_WITHIN_S = 90  # two "not for me" lines this close together: ask rather than ignore again
@@ -574,14 +575,30 @@ class Session(Mouth):
         return True
 
     def _said_it_all(self) -> bool:
-        """The words so far are a whole question or command and they've gone quiet: no need to wait any longer."""
+        """The words so far are a whole question or command and they've gone quiet: no need to wait any longer. A plain
+        built-in command (one the rules answer by themselves) needs less quiet than a question for Claude."""
         ep, early = self.endpointer, self.early
         if (self.silent or self.hub.conv.pending or not early or not early["task"].done()
                 or early["task"].cancelled() or early["task"].exception()
-                or early["speech_chunks"] != ep.speech_chunks
-                or ep.silent_run * ep.chunk_s * 1000 < FINISHED_AFTER_MS):
+                or early["speech_chunks"] != ep.speech_chunks):
             return False
-        return finished(early["task"].result(), asked=self.follow_up == "question")
+        text = early["task"].result()
+        quiet_ms = ep.silent_run * ep.chunk_s * 1000
+        if quiet_ms < INSTANT_AFTER_MS:
+            return False
+        plain = self._plain_command(text) and str(text).strip()[-1:] in (".", "?", "!")  # the ears heard it end
+        if quiet_ms < FINISHED_AFTER_MS and not plain:
+            return False
+        return plain or finished(text, asked=self.follow_up == "question")
+
+    def _plain_command(self, text: str) -> bool:
+        """Would a built-in rule answer these exact words, with no model? ("louder", "stop", "what time is it")"""
+        try:
+            said = intents.fix_heard(intents.strip_wake(str(text)))
+            it = intents.match(said, self.hub.brain.now(), {})
+            return bool(it and it.name != "help" and intents.instant(it.name, said))
+        except Exception:  # noqa: BLE001 - when in doubt, wait the normal time
+            return False
 
     def _take_early(self) -> "asyncio.Task | None":
         """The early transcription, if nothing new was said after it started."""
@@ -1281,6 +1298,16 @@ class Hub:
         for f in selfcheck.mic_finding([x for x in self.sessions.values() if x.role == "device"]):
             await self.warn("mic", f.detail[:1].upper() + f.detail[1:] + ".")
 
+    def night_check(self) -> None:
+        """Quieter at night (night.py): lowers the volume when night starts and puts it back in the morning."""
+        s = self.settings
+        hour = self.brain.now().hour
+        volume, saved = night.plan(hour, int(s["volume"]), int(s["night_saved_volume"]), int(s["night_volume"]),
+                                   int(s["night_from"]), int(s["night_until"]))
+        if (volume, saved) != (int(s["volume"]), int(s["night_saved_volume"])):
+            s.update({"volume": volume, "night_saved_volume": saved})  # (the board is told by the settings change)
+            self.record("night_volume", volume=volume, kept=saved)
+
     WARN_EVERY_S = 6 * 3600  # the same early warning is not repeated for this long
 
     async def warn(self, kind: str, text: str, speak: bool = True) -> bool:
@@ -1336,6 +1363,9 @@ class Hub:
         found += selfcheck.spotify_finding(bool(ctl is not None and linked_before
                                                 and self.settings.get("music_source", "spotify") == "spotify"),
                                            bool(ctl is not None and ctl.connected))
+        slow = scorecard.slow_problem(self.settings.data_dir)
+        if slow:
+            found.append(health.Finding("speed", False, slow))
         found += await selfcheck.replay(self.settings.data_dir)
         report = selfcheck.build(found)
         self.selfcheck.save(report)
@@ -1942,10 +1972,11 @@ class Hub:
             try:
                 await asyncio.sleep(15)
                 if self.settings["mac_video_check"]:
-                    what = await macmedia.playing()
+                    video, call = await macmedia.busy_with()
+                    what = video or call
                     if what and self.guard.mac_video_until <= time.time():
-                        log.info("the Mac is playing a video (%s): being careful", what)
-                    self.guard.mac_video(what)
+                        log.info("the Mac is %s (%s): being careful", "playing a video" if video else "in a call", what)
+                    self.guard.mac_video(what, call=not video)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - a failed check just means no change
@@ -2245,6 +2276,7 @@ class Hub:
                 if now.hour >= 5 and self.ainews.state.get("day") != today:
                     await self.ainews.refresh()  # free public lists, once a day
                 await self.check_mic_alive()
+                self.night_check()
                 if now.hour >= 7:
                     await self.deliver_selfcheck()
                 if now.hour >= 19:

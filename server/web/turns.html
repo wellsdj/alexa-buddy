@@ -78,6 +78,7 @@ async function score(){
     chip("median answer", t.median_ms==null?"-":(t.median_ms/1000).toFixed(1)+" s", l.median_ms==null?null:(l.median_ms/1000).toFixed(1)+" s", t.median_ms==null||t.median_ms<2000),
     chip("under 1.5 s", pct(t.under_1500), pct(l.under_1500), (t.under_1500||0)>=c.targets.under_1500),
     chip("under 2.5 s", pct(t.under_2500), pct(l.under_2500), (t.under_2500||0)>=c.targets.under_2500),
+    chip("slowest step", t.slowest_stage ? `${t.slowest_stage} ${(t.stage_medians_ms[t.slowest_stage]/1000).toFixed(1)} s` : "-", null, true),
     chip("👎", t.thumbs_down, l.thumbs_down, t.thumbs_down===0)].join("");
 }
 load(); score(); setInterval(load, 15000);
