@@ -26,14 +26,13 @@ stop() { printf '\nSTOPPED: %s\n' "$*"; exit 1; }
 idle() {
   local st last
   st="$(curl -fs "http://127.0.0.1:$PORT/api/status")" || { echo "Buddy isn't answering"; return 0; }
-  echo "$st" | "$PY" - <<'PYEOF' || return 1
+  echo "$st" | "$PY" -c '
 import json, sys
 d = json.load(sys.stdin)
 busy = [s for s in d.get("sessions", []) if s.get("state") not in ("idle", None)]
 music = d.get("music", {}) or {}
-if busy or music.get("playing") or (music.get("spotify") or {}).get("active"):
-    sys.exit(1)
-PYEOF
+sys.exit(1 if busy or music.get("playing") or (music.get("spotify") or {}).get("active") else 0)
+' || return 1
   last="$(tail -n 1 "$BUDDY_HOME/server/data/chats.jsonl" 2>/dev/null | "$PY" -c "import json,sys,time; print(int(time.time()-json.loads(sys.stdin.read())['t']))" 2>/dev/null || echo 999999)"
   [ "$last" -gt 600 ]
 }
