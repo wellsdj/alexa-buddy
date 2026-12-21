@@ -54,10 +54,6 @@ class ChatSkill:
         # A quick "you're welcome", then quiet: brain.py gives this one no follow-up listen.
         return Reply(random.choice(["You're welcome.", "Any time.", "No problem.", "My pleasure."]), intent=n)
 
-    async def intent_repeat(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
-        n = it.name
-        return Reply(conv.last_reply or "I haven't said anything yet.", intent=n)
-
     async def intent_update_number(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
         return Reply(f"My version number is {version.spoken()}.", intent=it.name)
 

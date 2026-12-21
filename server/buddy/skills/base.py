@@ -61,5 +61,6 @@ class Reply:
     intent: str = ""
     ms: int = 0
     streamed: bool = False  # this text was already spoken as Claude wrote it
+    slower: bool = False  # say it at a slower speed this one time ("say that slower")
     keep: bool = False  # said again and again: record it once and replay that (no voice credits)
     soft: bool = False  # no question asked: listen quietly for a moment (no light), only to the same voice

@@ -66,7 +66,7 @@ def test_buddy_audio_connects_and_its_sound_is_heard(settings):
     asyncio.run(go())
 
 
-def test_spotify_sound_goes_to_the_board_stops_the_folder_and_pauses_while_buddy_talks(settings):
+def test_spotify_sound_goes_to_the_board_stops_the_folder_and_carries_on_while_buddy_talks(settings):
     board = Board()
     p = player(settings, board)
     sp = p.spotify
@@ -86,15 +86,15 @@ def test_spotify_sound_goes_to_the_board_stops_the_folder_and_pauses_while_buddy
         assert board.got > 0 and sp.playing and sp.active and p.active
         assert not p.folder_active and p.last_source == "spotify"  # Spotify took over from the folder
         assert board.sent[0]["music"] and board.sent[0]["rate"] == 32000  # newer boards: 32 kHz
-        board.state = "speaking"  # Buddy talks: nothing goes to the board, and Spotify's paused
+        board.state = "speaking"  # Buddy talks: nothing goes to the board; Spotify plays on underneath (never paused)
         got = board.got
         r.feed_data(sound())
         await asyncio.sleep(0.1)
-        assert board.got == got and ctl.calls == ["pause"] and sp.active
-        board.state = "idle"  # and carries on after
+        assert board.got == got and ctl.calls == [] and sp.active
+        board.state = "idle"  # and it's heard again after
         r.feed_data(sound(loud=False))
         await asyncio.sleep(0.1)
-        assert ctl.calls == ["pause", "resume"]
+        assert ctl.calls == []
         for _ in range(12):
             r.feed_data(sound())
         await asyncio.sleep(0.2)
@@ -132,6 +132,9 @@ class FakeSpeaker:
 
     def heard_within(self, _s):
         return self.heard
+
+    def note_start(self):
+        pass
 
 
 def controls(settings, handler, speaker=None):
@@ -347,7 +350,7 @@ def test_play_by_voice_reaches_the_radio_end_to_end(settings, apis, claude):
 GAP_WAIT = spotify_speaker.GAP_S + 0.8
 
 
-def test_spotify_waits_while_buddy_speaks_then_carries_on_end_to_end(settings, apis, claude):
+def test_spotify_plays_on_while_buddy_speaks_and_is_heard_again_after_end_to_end(settings, apis, claude):
     from buddy.brain import Conversation
     board, helper, calls = Board(), FakeHelper(), []
     brain, p, sp = voice_setup(settings, apis, claude, board, helper, calls)
@@ -357,15 +360,16 @@ def test_spotify_waits_while_buddy_speaks_then_carries_on_end_to_end(settings, a
         await helper.connect(sp)
         await brain.handle("play my jazz playlist on spotify", Conversation())
         await asyncio.sleep(0.6)
-        board.state = "speaking"  # Buddy answers something: Spotify's paused, nothing talks over it
+        board.state = "speaking"  # Buddy answers something: nothing talks over it, Spotify isn't paused
         await asyncio.sleep(0.4)
         got = board.got
-        assert not helper.playing and sp.active  # paused, but still "on"
+        assert helper.playing and sp.active  # still playing in the app, and still "on"
         await asyncio.sleep(0.3)
         assert board.got == got
-        board.state = "idle"  # Buddy's done: Spotify carries on, through the radio again
+        board.state = "idle"  # Buddy's done: the music is on the radio again
         await asyncio.sleep(1.0)
         assert helper.playing and board.got > got
+        assert not [c for c in calls if c[1] in ("/v1/me/player/pause",)]
         await helper.close()
         await sp.stop()
     asyncio.run(go())
@@ -518,8 +522,8 @@ def test_off_stays_off_even_with_the_songs_tail_still_arriving(settings):
     asyncio.run(go())
 
 
-def test_after_off_a_later_talk_pause_still_carries_on(settings):
-    """The fix above mustn't break the normal case: music they start again later still waits for Buddy and carries on."""
+def test_after_off_a_later_talk_turn_still_leaves_spotify_alone(settings):
+    """Music they start again after "off" plays on while Buddy talks (and is never paused or restarted by Buddy)."""
     board = Board()
     p = player(settings, board)
     sp = p.spotify
@@ -539,7 +543,7 @@ def test_after_off_a_later_talk_pause_still_carries_on(settings):
         board.state = "idle"
         r.feed_data(sound(loud=False))
         await asyncio.sleep(0.1)
-        assert ctl.calls == ["pause", "resume"]
+        assert ctl.calls == [] and sp.active
         r.feed_eof()
         await task
     asyncio.run(go())

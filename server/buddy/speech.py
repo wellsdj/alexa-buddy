@@ -25,7 +25,7 @@ from typing import AsyncIterator
 
 from . import closers, credits, timing
 from .brain import speakable
-from .tts import TTSUnavailable
+from .tts import TTSUnavailable, voice_speed
 
 from .dates import NoNotes
 
@@ -85,7 +85,7 @@ class LiveVoice:
         await self.ws.send(json.dumps({
             "text": " ",
             "voice_settings": {"stability": 0.45, "similarity_boost": 0.8, "style": 0.0, "use_speaker_boost": True,
-                               "speed": float(s["voice_speed"])},
+                               "speed": voice_speed(s)},
             # Start making sound after 50 characters instead of the default 120: sooner first sound.
             "generation_config": {"chunk_length_schedule": [80, 120, 200, 260]},
         }))

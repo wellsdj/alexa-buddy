@@ -32,7 +32,7 @@ AUDIO = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".aif", ".aiff", ".ogg", ".oga
 LISTS = {".m3u", ".m3u8"}
 MAX_TRACKS = 20000
 AHEAD_S = 1.2  # how far ahead of the board to keep (it holds 1.5 s of music; more rides out weak Wi-Fi)
-DUCK = 0.2  # while you're talking to Buddy the music sits at a fifth
+DUCK = 0.15  # while you're talking to Buddy the music sits at 15% (the same level as spotify_speaker.DUCK_TO)
 FADE_STEP = 0.5  # of full level per piece sent: down (or up) in two pieces, a fifth of a second
 SETTLE_S = 0.7  # Buddy must have been quiet this long before music starts again (it dips to idle between steps)
 CHUNK = 3200
@@ -333,6 +333,8 @@ class MusicPlayer:
     """Plays a queue of tracks on the desk unit(s)."""
 
     def __init__(self, settings: Settings, hub):
+        from .nowplaying import NowPlaying
+        self.state = NowPlaying()  # the one record of what's playing (nowplaying.py): everything asks it
         self._ran_out = False  # the queue finished by itself
         self.settings = settings
         self.hub = hub
@@ -341,7 +343,7 @@ class MusicPlayer:
         self.ordered: list[Track] = []  # the same tracks before shuffling, for "turn shuffle off"
         self.at = 0  # where in the queue
         self.pos = 0.0  # seconds into the track
-        self.paused = True
+        self._paused = True
         self.playing = False  # sound is coming out right now
         self.error = ""
         self.rate = 0
@@ -360,7 +362,6 @@ class MusicPlayer:
         from .spotify import Spotify
         self.spotify.control = Spotify(settings)  # and Spotify's controls, once signed in ("play my jazz playlist")
         self.spotify.control.speaker = self.spotify
-        self.last_source = ""  # "spotify" or "folder": what "carry on" means
 
     # ---------- starting up ----------
     async def start(self) -> None:
@@ -391,14 +392,36 @@ class MusicPlayer:
         return self.queue[self.at] if self.at < len(self.queue) else None
 
     @property
+    def paused(self) -> bool:
+        return self._paused
+
+    @paused.setter
+    def paused(self, value: bool) -> None:
+        self._paused = bool(value)
+        self._sync()
+
+    def _sync(self) -> None:
+        """Tell the record what the folder player is doing (call after the queue or its place in it changes)."""
+        self.state.folder(self.now, self.folder_active)
+
+    @property
+    def last_source(self) -> str:
+        """"spotify" or "folder": what "carry on" means."""
+        return "folder" if self.state.source == "radio" else self.state.source
+
+    @last_source.setter
+    def last_source(self, value: str) -> None:
+        self.state.source = value
+
+    @property
     def folder_active(self) -> bool:
         """The music folder is on (even if it's waiting while Buddy talks)."""
-        return not self.paused and self.now is not None
+        return not self._paused and self.now is not None
 
     @property
     def active(self) -> bool:
-        """Music is on: the folder, or Spotify (the Mac's app, through the radio)."""
-        return self.folder_active or self.spotify.active
+        """Music is on: the folder, or Spotify (the Mac's app, through the radio). Asked of the one record."""
+        return self.state.on
 
     def status(self) -> dict:
         lib = self.library
@@ -477,15 +500,16 @@ class MusicPlayer:
         return "Back in order."
 
     def _set(self, tracks: list[Track], ordered: list[Track] | None = None) -> None:
-        self.spotify.pause()  # the folder starting: Spotify stops, not both at once
+        self.spotify.pause(by_user=False)  # the folder starting: Spotify stops, not both at once
         self.queue, self.at, self.pos, self.loop = list(tracks), 0, 0.0, ""
         self.ends_at = 0.0
         self.ordered = list(ordered or tracks)
         self.paused, self._jump, self.error = False, True, ""
 
     def pause(self) -> str:
+        """"Off", "stop", "pause": the user's. It stays stopped until they ask for music again."""
+        self.spotify.pause()  # (records the user's "off" in the record, and pauses the Spotify app if it was playing)
         self.paused = True
-        self.spotify.pause()
         return ""
 
     def heard(self) -> float:
@@ -519,6 +543,8 @@ class MusicPlayer:
             self.at = 0
         if self.now is None:
             self.paused, self._ran_out = True, True  # let the end of the last song play out
+        else:
+            self._sync()  # the next song
 
     def skip(self, back: bool = False, count: int = 1) -> str:
         if self.now is None:
@@ -564,9 +590,7 @@ class MusicPlayer:
         return max(0.0, min(1.0, (self.ends_at - time.monotonic()) / FADE_S))
 
     def now_playing(self) -> str:
-        if self.spotify.active:
-            return self.spotify.now_playing()
-        return f"This is {self.now.spoken()}." if self.folder_active else "Nothing's playing right now."
+        return self.state.describe()
 
     # ---------- sending it to the board ----------
     def _targets(self) -> list:

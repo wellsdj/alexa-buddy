@@ -289,6 +289,28 @@ _UPDATE_NUMBER = re.compile(
     rf"(update|version) number)")
 
 
+# "Say that again", "the last bit", "slower", "just the number": all about what Buddy last said (skills/repeat.py).
+# ("talk slower" / "slow down" is the speaking-speed setting, which Claude changes: only THIS reply is meant here)
+_REPEAT_SLOWER = (r"(?:(?:say|read|tell me)\s+)?(?:(?:that|it)\s+)?(?:again\s+)?"
+                  r"(?:(?:a (?:bit|little|touch)|much|more|bit|little)\s+)?(?:slower|slowly)")
+_REPEAT_LAST_BIT = (r"(?:(?:say|tell me|read|give me|repeat|what (?:was|is)|what's|just|only)\s+)*"
+                    r"(?:the |that )?(?:last|final|end) (?:bit|part|sentence|line)(?: again| you said)?")
+_REPEAT_NUMBER = (r"(?:(?:just|only) (?:the )?number|what(?:'s| was| is) the number(?: again)?|"
+                  r"(?:say|tell me|give me) (?:just |only )?the number(?: again)?|(?:the )?number again)")
+_REPEAT_ALL = (r"say (?:that|it) again|say again|again|repeat(?: that| it)?|what did you (?:just )?say|pardon|sorry|"
+               r"come again|what was that")
+
+
+def repeat_request(t: str) -> str:
+    """Which kind of "again" this is ("all", "last_bit", "slower", "number"), or "" if it isn't one. `t` is normalised."""
+    t = re.sub(r"\s+", " ", t.strip(" ,.?!"))
+    for what, pat in (("slower", _REPEAT_SLOWER), ("last_bit", _REPEAT_LAST_BIT), ("number", _REPEAT_NUMBER),
+                      ("all", _REPEAT_ALL)):
+        if re.fullmatch(pat, t):
+            return what
+    return ""
+
+
 def _asks_update_number(t: str) -> bool:
     return bool(_UPDATE_NUMBER.fullmatch(_FILLER.sub("", t.rstrip("?. ")).strip()))
 
@@ -612,9 +634,9 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
         return model
     if _asks_spend(t):
         return Intent("spend")
-    if re.fullmatch(r"(say that again|repeat( that)?|what did you (just )?say|pardon|sorry|come again|"
-                    r"can you repeat that|what was that)", t):
-        return Intent("repeat")
+    again = repeat_request(t)
+    if again:
+        return Intent("repeat", {"what": again})
     vol = _volume(t)
     if vol:
         return vol

@@ -334,6 +334,8 @@ def fact_sheet(brain, conv, topic: str = "all") -> str:
         "something matters, plan days and do a few things on the Mac.",
         "- Quiet mode: \"be quiet for an hour\" (or a time): you stay silent until it ends, or \"quiet mode off\".",
     ])
+    record = getattr(getattr(brain, "music", None), "state", None)
+    parts["music"] = record.facts() if record is not None else "NOW PLAYING: nothing."
     insight = ""
     if getattr(brain, "insight", None):
         try:
@@ -344,7 +346,7 @@ def fact_sheet(brain, conv, topic: str = "all") -> str:
     from .skills import TOOLS
     parts["abilities"] = "WHAT YOU CAN DO (your tools; some show only when needed, via more_tools):\n" + "\n".join(
         f"- {t['function']['name']}: {_first_sentence(t['function']['description'])}" for t in TOOLS)
-    order = ("hardware", "modes", "models", "voice", "last_answer", "costs", "health", "abilities")
+    order = ("hardware", "modes", "music", "models", "voice", "last_answer", "costs", "health", "abilities")
     if topic in parts:
         return parts[topic]
     if topic == "settings":

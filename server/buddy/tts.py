@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextvars
 import hashlib
 import re
 import logging
@@ -23,6 +24,19 @@ from .config import Settings
 
 log = logging.getLogger("buddy.tts")
 ELEVEN_BASE = "https://api.elevenlabs.io/v1"
+
+# "Say that slower" (Plan S): one reply is said at this fraction of the usual speed. A context variable, so only the
+# words spoken inside that reply are affected (asyncio.to_thread and tasks started inside it carry it along).
+SPEED_FACTOR: contextvars.ContextVar[float] = contextvars.ContextVar("buddy_voice_speed_factor", default=1.0)
+SLOWER = 0.8
+SLOWEST = 0.7  # the slowest ElevenLabs allows
+
+
+def voice_speed(settings) -> float:
+    """How fast to speak: the voice speed setting, times a one-off "slower" if this reply asked for it."""
+    base = float(settings["voice_speed"]) or 1.0
+    factor = SPEED_FACTOR.get()
+    return base if factor == 1.0 else max(SLOWEST, round(base * factor, 3))
 
 
 class TTSUnavailable(Exception):
@@ -55,7 +69,7 @@ class ElevenLabsTTS:
                 "similarity_boost": 0.8,
                 "style": 0.0,
                 "use_speaker_boost": True,
-                "speed": float(self.settings["voice_speed"]),
+                "speed": voice_speed(self.settings),
             },
         }
         url = f"{ELEVEN_BASE}/text-to-speech/{voice}/stream"
@@ -145,7 +159,7 @@ class PiperTTS:
     def synth_blocking(self, text: str) -> bytes:
         from piper.config import SynthesisConfig
         voice = self._load()
-        speed = float(self.settings["voice_speed"]) or 1.0
+        speed = voice_speed(self.settings)
         cfg = SynthesisConfig(length_scale=1.0 / speed)
         parts = [chunk.audio_int16_array for chunk in voice.synthesize(text, syn_config=cfg)]
         if not parts:
@@ -227,7 +241,7 @@ class TTSRouter:
             find = getattr(self.piper, "_find_voice", None)
             found = find() if find else None
             voice = found.name if found else ""
-        key = f"{engine}|{voice}|{self.settings['voice_speed']}|{text}"
+        key = f"{engine}|{voice}|{voice_speed(self.settings)}|{text}"
         return self.cache_dir / (hashlib.sha1(key.encode()).hexdigest() + ".pcm")
 
     async def stream(self, text: str) -> AsyncIterator[bytes]:
@@ -244,7 +258,8 @@ class TTSRouter:
             for i in range(0, len(data), 6400):
                 yield data[i:i + 6400]
             return
-        replay = self._recent(text) if self.settings["tts_engine"] in ("auto", "elevenlabs") else None
+        slower = SPEED_FACTOR.get() != 1.0  # "say that slower" needs new sound: never the recording of the fast one
+        replay = self._recent(text) if self.settings["tts_engine"] in ("auto", "elevenlabs") and not slower else None
         if replay:
             self.last_engine, self.first_byte_ms = "elevenlabs (just said)", 0
             for i in range(0, len(replay), 6400):
@@ -260,7 +275,7 @@ class TTSRouter:
                 continue  # running low today: a long one goes in the free voice, the chat keeps Buddy's
             keep = text in self.keep and name == "elevenlabs"
             cacheable = keep or len(text) <= self.CACHE_MAX_CHARS
-            remember = name == "elevenlabs"  # a repeat of this within a few minutes is free
+            remember = name == "elevenlabs" and not slower  # a repeat of this within a few minutes is free
             path = kept if keep else self._cache_path(text, name)
             if cacheable and path.exists():
                 self.last_engine = name + " (cached)"

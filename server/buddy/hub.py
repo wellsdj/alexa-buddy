@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from fastapi import WebSocket
 
-from . import closers, board_limits, health, intents, launch, moments, spend, timing, version, wakeguard
+from . import closers, board_limits, health, intents, launch, moments, spend, timing, tts, version, wakeguard
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
@@ -2356,7 +2356,12 @@ class Hub:
         if reply.intent == "introduce_v2":
             self._soon(self.play_launch(s))  # plays as soon as this turn is over (floor.py)
         if reply.text:
-            await s.speak(reply.text, then_listen=self._listen_after(reply))
+            slower = tts.SPEED_FACTOR.set(tts.SLOWER) if reply.slower else None  # "say that slower": this reply only
+            try:
+                await s.speak(reply.text, then_listen=self._listen_after(reply))
+            finally:
+                if slower is not None:
+                    tts.SPEED_FACTOR.reset(slower)
         else:
             if reply.intent in ("off", "stop"):
                 await self.note(s, f'Went quiet: I took "{text}" as {"off" if reply.intent == "off" else "stop"}.')

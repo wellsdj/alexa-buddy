@@ -51,11 +51,10 @@ def test_the_version_is_said_without_asking_claude(settings, apis, claude):
 
 
 # ---------- memory drops notes that contradict what Buddy knows ----------
-STALE_VERSION = ("When asked its version number, Buddy answers in the style 'My version number is zero point one'. "
-                 "Every update gets a new version number.")
-STALE_ISSUES = ("Known Buddy issues: blue light comes on too much; missed updates mean Sci-Fi mode can't be turned on "
-                "and no version number; sometimes waits for a reply when none is needed; start sound sometimes "
-                "plays twice.")
+STALE_VERSION = ("Buddy answers its version as 'My version number is zero point one'. "
+                 "Each update brings a new version number.")
+STALE_ISSUES = ("Known Buddy niggles: the light stays on too long; an old build meant Sci-Fi mode can't be turned on "
+                "and no version number; sometimes the chime plays twice.")
 
 
 @pytest.mark.parametrize("text", [
@@ -80,7 +79,7 @@ def test_true_notes_are_kept_exactly(text):
 def test_only_the_wrong_part_of_a_longer_note_goes():
     cleaned = selfknow.clean_note(STALE_ISSUES)
     assert "Sci-Fi" not in cleaned and "no version number" not in cleaned
-    assert "blue light comes on too much" in cleaned and "start sound sometimes plays twice" in cleaned
+    assert "the light stays on too long" in cleaned and "sometimes the chime plays twice" in cleaned
 
 
 def memory_file(tmp_path, *texts, pinned=()):
@@ -95,8 +94,8 @@ def test_old_wrong_notes_are_dropped_when_memory_loads_and_a_backup_is_kept(tmp_
     p = memory_file(tmp_path, STALE_VERSION, STALE_ISSUES, "Wells' sister is called Emma.")
     store = MemoryStore(p)
     texts = [m.text for m in store.list()]
-    assert not any("zero point one" in t or "Every update gets" in t for t in texts)
-    assert any("blue light comes on too much" in t and "Sci-Fi" not in t for t in texts)
+    assert not any("zero point one" in t or "Each update brings" in t for t in texts)
+    assert any("the light stays on too long" in t and "Sci-Fi" not in t for t in texts)
     assert "Wells' sister is called Emma." in texts
     assert list((tmp_path / "memory_backups").glob("memory-*-facts.json"))  # the old file is kept
     assert [m.text for m in MemoryStore(p).list()] == texts  # and it stays fixed on the next load

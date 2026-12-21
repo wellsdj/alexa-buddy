@@ -59,6 +59,7 @@ class Spotify:
             self.taste = {}
         self._tasting = False
         self.last_device = ""
+        self.playing_item: dict | None = None  # what Spotify itself said is playing, when it last confirmed a start
         self._device, self._device_at = None, 0.0  # the Mac's Spotify, remembered for DEVICE_KEEP_S
         self.last_error = ""
 
@@ -241,6 +242,8 @@ class Spotify:
     async def _with_device(self, method: str, path: str, **kw):
         """Run a player command on the chosen device (picking and waking one if needed)."""
         d = await self._ready_device()
+        if method == "PUT" and path.startswith("/me/player/play") and self.speaker is not None:
+            self.speaker.note_start()  # they asked for music: the hold after "off" ends now
         sep = "&" if "?" in path else "?"
         try:
             return await self._api(method, f"{path}{sep}device_id={d['id']}", **kw)
@@ -253,7 +256,11 @@ class Spotify:
             raise SpotifyError(f"Spotify on {d.get('name', 'that device')} isn't answering. Give the app a tap "
                                "to wake it up, then ask me again.") from e
 
-    async def _is_playing(self, tries: int = 12) -> bool:
+    async def _is_playing(self, tries: int = 12, want: str = "", context: str = "") -> bool:
+        """Spotify says it's playing (and, when told what was asked for, that it's THAT: `want` is a track's uri,
+        `context` a playlist's, album's or artist's). What Spotify itself reports is kept in self.playing_item
+        and written to the one record of what's playing, so "Playing X" is never said before Spotify has X."""
+        self.playing_item = None
         for _ in range(tries):
             await asyncio.sleep(0.25)
             try:
@@ -261,9 +268,40 @@ class Spotify:
             except SpotifyError:
                 continue
             if st and st.get("is_playing"):
+                item = st.get("item") or None
+                if item and want and not _is_item(item, want):
+                    continue  # still the last song: Spotify hasn't moved to the new one yet
+                ctx_uri = (st.get("context") or {}).get("uri", "")
+                if context and ctx_uri and ctx_uri != context:
+                    continue
+                if st.get("currently_playing_type") == "ad":
+                    item = None
                 await self._check_heard()
+                self._note_item(item, confirmed=bool(item and (want or context)) or bool(item))
                 return True
         return False
+
+    def _note_item(self, item: dict | None, confirmed: bool = True) -> None:
+        """Spotify's own name for what's playing goes into the one record (nowplaying.py)."""
+        self.playing_item = item
+        record = getattr(self.speaker, "state", None)
+        if item and item.get("name") and record is not None:
+            record.spotify_item(item["name"], _artists(item), confirmed=confirmed)
+
+    def _said(self, name: str, artists: str) -> str:
+        """"Name by Artists" as Spotify itself spells them, once it has said what's playing; else as asked for."""
+        item = self.playing_item or {}
+        if item.get("name"):
+            return f"{item['name']} by {_artists(item)}" if _artists(item) else item["name"]
+        return f"{name} by {artists}" if artists else name
+
+    async def refresh_now(self) -> None:
+        """Ask Spotify what's playing and write it in the record (when sound starts, and when asked "what's this?")."""
+        try:
+            cur = await self._api("GET", "/me/player/currently-playing")
+        except SpotifyError:
+            return
+        self._note_item((cur or {}).get("item"))
 
     async def _check_heard(self) -> None:
         """Spotify says it's playing: check its sound is reaching Buddy. If not, the Mac hasn't allowed Buddy Audio to
@@ -305,13 +343,14 @@ class Spotify:
         own = await self._own_playlist(query) if kind in ("", "playlist") else None
         if own:  # one of their own playlists comes first ("play my jazz playlist")
             await self._with_device("PUT", "/me/player/play", json={"context_uri": own["uri"]})
-            return f"Playing your {own['name']} playlist." if await self._is_playing() else self._not_started()
+            return f"Playing your {own['name']} playlist." if await self._is_playing(context=own["uri"]) \
+                else self._not_started()
         self.refresh_taste_soon()
         known = self.known_track(query) if kind in ("", "track") else None
         if known:  # a song they love, by its name ("play Gravity"): theirs, not a stranger's cover
             await self._with_device("PUT", "/me/player/play", json={"uris": [known["uri"]]})
-            if await self._is_playing():
-                return f"Playing {known['name']} by {known['artist']} on Spotify."
+            if await self._is_playing(want=known["uri"]):
+                return f"Playing {self._said(known['name'], known['artist'])} on Spotify."
             return self._not_started()
         kinds = [kind] if kind in ("track", "artist", "album", "playlist") else ["track", "artist", "playlist"]
         search = re.sub(r"^(some|a bit of|a little|a few|me)\s+", "", query.lower()) or query
@@ -333,7 +372,8 @@ class Spotify:
         body = {"uris": [item["uri"]]} if item_kind == "track" else {"context_uri": item["uri"]}
         try:
             await self._with_device("PUT", "/me/player/play", json=body)
-            started = await self._is_playing()
+            started = await self._is_playing(want=item["uri"] if item_kind == "track" else "",
+                                             context=item["uri"] if item_kind != "track" else "")
         except SpotifyError as e:
             if item_kind == "track" or "anywhere" in str(e) or "answering" in str(e):
                 raise
@@ -354,8 +394,7 @@ class Spotify:
             return self._not_started()
         where = " on Spotify"
         if item_kind == "track":
-            artists = ", ".join(a["name"] for a in item.get("artists", [])[:2])
-            return f"Playing {item['name']} by {artists}{where}." if artists else f"Playing {item['name']}{where}."
+            return f"Playing {self._said(item['name'], _artists(item))}{where}."
         if item_kind == "mix":
             return f"Here's some {item['name']}{where}."
         return f"Playing {item['name']}{where}."
@@ -606,7 +645,8 @@ class Spotify:
         item = (cur or {}).get("item")
         if not item:
             return "Nothing's playing on Spotify right now."
-        artists = ", ".join(a["name"] for a in item.get("artists", [])[:2])
+        self._note_item(item)
+        artists = _artists(item)
         return f"This is {item['name']} by {artists}." if artists else f"This is {item['name']}."
 
 
@@ -617,6 +657,15 @@ def _friendly(status: int) -> str:
     if status >= 500:
         return "Spotify's having a wobble at their end. Try again in a moment?"
     return "Spotify wouldn't do that just now. Try again in a moment?"
+
+
+def _artists(item: dict) -> str:
+    return ", ".join(a["name"] for a in (item.get("artists") or [])[:2] if a and a.get("name"))
+
+
+def _is_item(item: dict, uri: str) -> bool:
+    """Spotify's playing item is the track asked for (it may be a relinked copy for this country)."""
+    return uri in (item.get("uri"), (item.get("linked_from") or {}).get("uri"))
 
 
 LIKED = {"likedsongs", "likes", "likedmusic", "favouritesongs", "savedsongs", "likedones"}

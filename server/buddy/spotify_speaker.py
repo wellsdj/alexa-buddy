@@ -7,8 +7,11 @@ macOS's own process tap, muted on the Mac, and hands it to Buddy on 127.0.0.1:87
 the same way as the folder music. spotify.py tells the Spotify app what to play (Spotify's Web API, on this Mac's
 Spotify device).
 
-While Buddy speaks (or an alarm rings, or a call), Spotify is paused through the Web API and carries on after; while
-you're talking to Buddy it just dips. "Stop", "off" and "pause" pause Spotify.
+Duck, don't pause (Plan S, Dec 2026): Spotify keeps playing in its app the whole time. While you talk to Buddy the music
+slides down to 15% (150 ms) and back up (400 ms). While Buddy speaks (or an alarm rings, or a call) the board is playing
+that sound, and it can only play one thing at a time, so the music just isn't sent for those moments; it fades back in
+after. Pausing and resuming through the Web API for every reply was behind the "off came back on" bugs. Only "stop",
+"off" and "pause" really pause Spotify, and then it stays paused.
 
 macOS asks once whether "Buddy Audio" may capture audio from other apps (Privacy & Security, Screen & System Audio
 Recording). Until it's allowed the helper only hears silence, and Buddy says so. Costs: nothing on the board (it gets
@@ -36,7 +39,10 @@ SPOTIFY_APP = Path("/Applications/Spotify.app")
 GAP_S = 1.5  # this long without sound: Spotify's paused (or between songs), so the stream to the board ends
 PREROLL_S = 0.4  # sound gathered before a stream starts, so a Wi-Fi hiccup doesn't make a gap
 TICK_S = 0.25  # with no sound from the tap, Buddy still checks this often (to carry on after speaking, end streams)
-STOP_HOLD_S = 3.0  # after stop/off, sound still arriving is the song's tail: never a reason to pause-then-resume
+STOP_HOLD_S = 3.0  # after stop/off, sound still arriving is the song's tail: not music (it never makes Spotify "on")
+DUCK_TO = 0.15  # while they talk to Buddy the music sits at this much of its level...
+DOWN_S = 0.15  # ...reached over this long
+UP_S = 0.4  # and comes back up over this long (also from silence, after Buddy's own voice)
 SILENT = 1e-4  # quieter than this (RMS, full scale 1.0) counts as nothing playing
 INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -68,6 +74,23 @@ def same_name(a: str, b: str) -> bool:
     return bool(n(a)) and n(a) == n(b)
 
 
+class Ducker:
+    """Where the music's duck has got to (1 = its own level). Slides to what's wanted in a straight line: down fast,
+    up gently, so the music never clicks."""
+
+    def __init__(self, level: float = 1.0):
+        self.level = level
+
+    def advance(self, want: float, seconds: float) -> tuple[float, float]:
+        """Move towards `want` for `seconds` of sound. Returns (level at the start, level at the end)."""
+        start = self.level
+        if want < start:
+            self.level = max(want, start - (1.0 - DUCK_TO) / DOWN_S * seconds)
+        else:
+            self.level = min(want, start + (1.0 - DUCK_TO) / UP_S * seconds)
+        return start, self.level
+
+
 class Resampler:
     """Float stereo at the Mac's rate -> mono 16-bit at the board's rate (soxr; a plain one if it's missing)."""
 
@@ -84,7 +107,8 @@ class Resampler:
         x = np.frombuffer(raw[: len(raw) - len(raw) % (4 * self.channels)], dtype="<f4")
         return x.reshape(-1, self.channels).mean(axis=1).astype(np.float32) if self.channels > 1 else x
 
-    def process(self, mono: np.ndarray, gain: float = 1.0) -> bytes:
+    def process(self, mono: np.ndarray, gain: float | tuple[float, float] = 1.0) -> bytes:
+        """Resample a piece of mono sound. `gain` is one level, or (from, to): a slide across the piece."""
         if self.stream is not None:
             y = self.stream.resample_chunk(mono)
         else:
@@ -94,6 +118,10 @@ class Resampler:
             y = np.interp(idx, np.arange(len(src)), src) if len(idx) else np.zeros(0, np.float32)
             self.pos = (idx[-1] + step - (len(src) - 1)) if len(idx) else self.pos - (len(src) - 1)
             self.last = src[-1]
+        if isinstance(gain, tuple) and gain[0] != gain[1] and len(y):
+            gain = np.linspace(gain[0], gain[1], len(y), dtype=np.float32)
+        elif isinstance(gain, tuple):
+            gain = gain[1]
         return (np.clip(y * gain, -1.0, 1.0) * 32000).astype("<i2").tobytes()
 
 
@@ -103,22 +131,45 @@ class SpotifySpeaker:
         self.hub = hub
         self.music = music  # the folder player: one stops when the other starts
         self.control = None  # spotify.Spotify: Spotify's controls (what plays, pause, resume)
+        self.state = music.state  # the one record of what's playing (nowplaying.py)
         self.server = None
         self.error = ""
-        self.connected = False  # the helper is tapping Spotify and talking to us
         self.in_rate, self.channels = 48000, 2
-        self.last_sound = 0.0  # when Spotify's sound was last heard
-        self.paused_for_talk = False  # Buddy paused Spotify to speak: carry on afterwards
-        self.stopped_at = -1e9  # when they last said stop/off: Buddy never starts Spotify again by itself after that
-        self.paused_at = 0.0  # when Buddy last paused it to speak
+        self._cut = False  # "off": the sound already waiting on the board goes too
         self.playing = False
         self.rate = 0
         self.bytes_in = self.bytes_out = 0
-        self.track = ""
         self._name = ""
         self._building: asyncio.Task | None = None
 
-    # ---------- state ----------
+    # ---------- state (kept in the one record: nowplaying.py) ----------
+    @property
+    def connected(self) -> bool:
+        """The helper is tapping Spotify and talking to us."""
+        return self.state.spotify_connected
+
+    @connected.setter
+    def connected(self, value: bool) -> None:
+        self.state.spotify_connected = bool(value)
+
+    @property
+    def last_sound(self) -> float:
+        """When Spotify's sound was last heard."""
+        return self.state.spotify_sound_at
+
+    @last_sound.setter
+    def last_sound(self, value: float) -> None:
+        self.state.spotify_sound_at = value
+
+    @property
+    def stopped_at(self) -> float:
+        """When Spotify was last cut ("off", or the folder taking over): sound just after is the song's tail."""
+        return self.state.spotify_cut_at
+
+    @stopped_at.setter
+    def stopped_at(self, value: float) -> None:
+        self.state.spotify_cut_at = value
+
     @property
     def name(self) -> str:
         """This Mac's Spotify device, as Spotify lists it."""
@@ -153,8 +204,8 @@ class SpotifySpeaker:
 
     @property
     def active(self) -> bool:
-        """Spotify is playing through Buddy (or paused just while Buddy talks)."""
-        return self.connected and (self.paused_for_talk or time.monotonic() - self.last_sound < GAP_S + 0.5)
+        """Spotify is playing through Buddy (even while Buddy's voice has the speaker: it carries on underneath)."""
+        return self.state.spotify_on
 
     def heard_within(self, seconds: float) -> bool:
         """Spotify's sound reached Buddy in the last few seconds."""
@@ -163,12 +214,12 @@ class SpotifySpeaker:
     def status(self) -> dict:
         return {"enabled": bool(self.settings.get("spotify_speaker", True)), "installed": bool(self.binary),
                 "signed_in": self.signed_in, "running": self.running, "name": self.name, "active": self.active,
-                "playing": self.playing, "now": self.track if self.active else "", "error": self.error,
+                "playing": self.playing, "now": self.state.spoken_item() if self.active else "", "error": self.error,
                 "rate": self.rate, "kb_in": self.bytes_in // 1024, "kb_out": self.bytes_out // 1024,
                 "controls": bool(self.control and self.control.connected)}
 
     def now_playing(self) -> str:
-        return f"This is {self.track}, on Spotify." if self.track else "Something on Spotify."
+        return self.state.describe()
 
     # ---------- starting ----------
     async def start(self) -> None:
@@ -212,13 +263,21 @@ class SpotifySpeaker:
                 await asyncio.sleep(0.2)
         return self.connected
 
-    def pause(self) -> None:
-        """"Stop" / "off" / "pause" while Spotify plays through Buddy."""
+    def pause(self, by_user: bool = True) -> None:
+        """"Stop" / "off" / "pause" while Spotify plays through Buddy (by_user=False: the music folder took over)."""
+        was_on = self.active  # (the record's "off" below ends it at once)
+        if by_user:
+            self.state.user_stopped()
         self.stopped_at = time.monotonic()  # even if it looks quiet: whatever arrives next mustn't restart it
-        if not self.active:
+        if not was_on:
             return
-        self.paused_for_talk, self.last_sound, self.playing = False, 0.0, False
+        self.last_sound, self.playing, self._cut = 0.0, False, True
         self._spawn(self._control("pause"))
+
+    def note_start(self) -> None:
+        """They asked for music: an explicit start ends the hold after "off" at once."""
+        self.stopped_at = -1e9
+        self.state.started("spotify")
 
     def _spawn(self, coro) -> None:
         try:
@@ -262,9 +321,10 @@ class SpotifySpeaker:
             writer.close()
 
     async def _pump(self, reader: asyncio.StreamReader) -> None:
-        from .music import DUCK, _fw, _level
+        from .music import _fw, _level
         piece = int(self.in_rate / 20) * self.channels * 4  # 50 ms
         stream = None
+        duck = Ducker(0.0)  # starts from silence: music always fades in
         while True:
             try:  # the tap only sends while Spotify makes sound: no data for a moment means it's quiet
                 raw = await asyncio.wait_for(reader.readexactly(piece), TICK_S)
@@ -277,7 +337,14 @@ class SpotifySpeaker:
             self.bytes_in += len(raw)
             mono = Resampler.mono(stream["rs"] if stream else Resampler(self.in_rate, 32000, self.channels), raw)
             now = time.monotonic()
-            loud = bool(mono.size) and float(np.sqrt(np.mean(mono * mono))) > SILENT
+            # Sound still arriving just after "off" is the song's tail, not music (20 Dec 2026: it was taken for
+            # "paused for Buddy" and Spotify was started again).
+            loud = bool(mono.size) and float(np.sqrt(np.mean(mono * mono))) > SILENT and now - self.stopped_at > STOP_HOLD_S
+            if self._cut:  # "off": what the board still holds goes too
+                self._cut = False
+                if stream:
+                    await self._end(stream, drop=True)
+                    stream, self.playing = None, False
             if not raw and stream is not None and now - self.last_sound <= GAP_S:
                 continue  # a short gap (between songs, a hiccup): the stream stays open
             if loud:
@@ -285,23 +352,18 @@ class SpotifySpeaker:
                     self.music.last_source = "spotify"
                     if self.music.folder_active:
                         self.music.paused = True  # Spotify started: the folder stops, not both at once
-                self.last_sound = now
+                    refresh = getattr(self.control, "refresh_now", None)
+                    if refresh is not None:
+                        self._spawn(refresh())  # Spotify's own name for what just started goes in the record
+                self.state.spotify_sound()
             targets = self._targets()
             if not targets:
+                # Buddy's voice (or an alarm, or a call) has the speaker: Spotify carries on in its app, nothing is
+                # sent for now, and the music fades back in afterwards. Never paused for this.
                 if stream:
                     await self._end(stream, drop=True)
                     stream, self.playing = None, False
-                units = [s for s in self.hub.sessions.values() if s.role == "device"]
-                # Sound still arriving just after "off" is the tail of the song, not music to wait out
-                # (20 Dec 2026: "off" paused it, then Buddy took that tail as "paused for me" and restarted it).
-                if units and loud and not self.paused_for_talk and now - self.stopped_at > STOP_HOLD_S:
-                    self.paused_for_talk, self.paused_at = True, now  # Buddy's speaking: Spotify waits, then carries on
-                    self._spawn(self._control("pause"))
                 continue
-            if self.paused_for_talk:
-                self.paused_for_talk = False
-                if self.stopped_at < self.paused_at:  # never after they said stop/off
-                    self._spawn(self._control("resume"))
             if stream and {s.id for s in stream["to"]} != {s.id for s in targets}:
                 await self._end(stream)
                 stream = None
@@ -313,8 +375,11 @@ class SpotifySpeaker:
             if stream is None:
                 rate = 32000 if all(_fw(s) >= (1, 2) for s in targets) else 16000
                 stream = await self._begin(targets, rate)
-            gain = (int(self.settings["music_volume"]) / 100) ** 2 * (DUCK if _level(targets) < 1 else 1.0)
-            pcm = stream["rs"].process(mono, gain)
+                duck.level = 0.0
+            want = DUCK_TO if _level(targets) < 1 else 1.0  # they're talking to Buddy: the music sits low
+            now_gain, to_gain = duck.advance(want, mono.size / self.in_rate)
+            volume = (int(self.settings["music_volume"]) / 100) ** 2
+            pcm = stream["rs"].process(mono, (now_gain * volume, to_gain * volume))
             if not stream["started"]:
                 stream["pre"] += pcm
                 if len(stream["pre"]) < PREROLL_S * stream["rate"] * 2:

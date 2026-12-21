@@ -117,6 +117,9 @@ class Conversation:
     loaded_tools: list[str] = field(default_factory=list)  # tool groups already shown this conversation (toolkit.py)
     turns: list[dict] = field(default_factory=list)  # how each answer was made: model, why, cost (selfknow.py)
     model_choice: dict | None = None  # "use Sonnet for the rest of this chat": {"model": ..., "t": ...}
+    repeat_of: str = ""  # the answer "say that again" is counting repeats of (skills/repeat.py)
+    repeats: int = 0  # how many times that answer has been said again
+    repeat_error: bool = False  # ...and it was an error message (said again once, then in one short line)
 
     def add(self, role: str, content: str, note: str = "", speaker: str = "") -> None:
         """note: private background for later turns (e.g. "I searched the web for ..."), never spoken.
@@ -623,8 +626,10 @@ class Brain(Skills):
                 notes.append("My fact-checker confirmed this answer is correct, so I stand by it.")
             elif ctx.get("checked") == "gave_up":
                 notes.append("I tried my own knowledge, a web search and thinking hard, and couldn't find solid info.")
+            before = conv.last_reply
             conv.add("assistant", reply.text, " ".join(notes))
-            conv.last_reply = reply.text
+            # "Say that again" and "the last bit" repeat the answer; they aren't a new answer to be repeated themselves.
+            conv.last_reply = before if reply.intent == "repeat" and before else reply.text
         if reply.intent != "more_memory" and reply.intent != "memory_list":
             conv.pager = None
         mode = self.settings["follow_up"]
