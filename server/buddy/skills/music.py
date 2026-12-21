@@ -33,7 +33,7 @@ class MusicSkill:
                                             "that's on. If Spotify isn't connected the folder is used anyway.",
             "parameters": {"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["play", "shuffle", "unshuffle", "pause", "resume", "next", "previous", "now_playing",
-                                                        "seek", "loop", "playlists", "favourite", "unfavourite", "list",
+                                                        "seek", "loop", "playlists", "favourite", "unfavourite", "similar", "list",
                                                         "download"]},
                 "query": {"type": "string"}, "folder": {"type": "boolean"}, "spotify": {"type": "boolean"}, "seconds": {"type": "integer"}, "shuffle": {"type": "boolean"}, "count": {"type": "integer"}, "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist"]}}, "required": ["action"]}}},
     ]
@@ -101,6 +101,8 @@ class MusicSkill:
                     return "No playlists yet. Make a folder in your music folder and it becomes one."
                 listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
                 return f"Your playlists are {listed}."
+            if act == "similar":
+                return await self._similar()
             if act == "now_playing":
                 sp = getattr(mu, "spotify", None)
                 ctl = sp and sp.control
@@ -122,6 +124,30 @@ class MusicSkill:
             log.exception("music request failed")
             mu.error = f"{type(e).__name__}: {e}"[:200]
             return "Sorry, the music tripped up there. Give it another go?"
+
+    async def _similar(self) -> str:
+        """"More like this" (Plan S 3d): Spotify's own "related artists" is closed to new apps, so a small model names
+        a similar artist (only the song's title and artist are sent) and that artist is played."""
+        from ..groq import small_text
+        from ..llm import LLMError
+        state = getattr(self.music, "state", None)
+        title, artist = getattr(state, "title", ""), getattr(state, "artist", "")
+        if not (title or artist):
+            return "I'm not sure what's playing, so I can't find more like it."
+        first = (artist or "").split(",")[0].strip()
+        system = ("You suggest music. Reply with just three artist names that sound like the song or artist given, comma "
+                  "separated, nothing else. Never repeat the artist given.")
+        prompt = f"Song: {title or 'unknown'}\nArtist: {artist or 'unknown'}"
+        try:
+            said, _who = await small_text(self.groq, self.llm, system, prompt, max_tokens=40, kind="similar")
+        except (LLMError, Exception):  # noqa: BLE001 - say so rather than play something random
+            return "I couldn't think of anything like it just now."
+        names = [n.strip(" .\"'") for n in re.split(r"[,\n]", said) if n.strip(" .\"'")]
+        names = [n for n in names if n.lower() != first.lower()][:3]
+        if not names:
+            return "I couldn't think of anything like it just now."
+        got = await self._spotify("play", names[0], "artist")
+        return f"Something like it, {names[0]}. {got}" if got else f"Something like it, {names[0]}."
 
     async def _spotify_control(self, ctl, act: str, a: dict) -> str:
         from ..spotify import SpotifyError

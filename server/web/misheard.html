@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Buddy: what I misheard</title>
+<style>
+:root{--bg:#120104;--red:#d01a30;--mid:#4d0912;--soft:#f4e9ea;
+  --sans:"Helvetica Neue","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:#fff;font-family:var(--sans);font-size:16px;line-height:1.45;padding:28px 18px 60px}
+.wrap{max-width:760px;margin:0 auto}
+h1{font-size:38px;letter-spacing:-.02em;line-height:1.05}
+.sub{color:var(--soft);opacity:.8;margin:8px 0 22px;max-width:620px}
+.card{background:linear-gradient(150deg,rgba(255,255,255,.16),rgba(255,255,255,.05));border:1px solid rgba(255,255,255,.22);
+  border-radius:18px;padding:14px 18px;margin:10px 0;display:flex;gap:14px;align-items:center;justify-content:space-between}
+.pair{font-size:18px}.pair b{color:#ff8a98}.pair i{opacity:.7;font-style:normal;font-family:var(--mono);font-size:12px;margin-left:8px}
+button{font:inherit;font-size:13px;border:0;border-radius:999px;padding:7px 14px;cursor:pointer;color:#fff;background:var(--red)}
+.empty{opacity:.7;padding:20px 0}.stat{opacity:.7;font-family:var(--mono);font-size:13px;margin-top:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>What I misheard</h1>
+  <p class="sub">When you correct me ("No, I said Epic"), I remember what I heard and what you meant, and fix it the next time.
+  If a pair is wrong, delete it. This list stays on your Mac.</p>
+  <div id="list"></div>
+  <p class="stat" id="stat"></p>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
+async function load(){
+  const d = await (await fetch("/api/misheard")).json();
+  $("#stat").textContent = `${d.words} of your own words known (artists, playlists, names, subjects).`;
+  $("#list").innerHTML = d.pairs.length ? d.pairs.map(p => `<div class="card"><div class="pair">“${esc(p.heard)}” → <b>${esc(p.meant)}</b>
+    <i>${p.count} time${p.count>1?"s":""}</i></div><button data-id="${esc(p.id)}">Delete</button></div>`).join("")
+    : '<p class="empty">Nothing yet. When I mishear something and you correct me, it shows up here.</p>';
+}
+$("#list").addEventListener("click", async ev => {
+  const b = ev.target.closest("button[data-id]"); if(!b) return;
+  await fetch(`/api/misheard/${encodeURIComponent(b.dataset.id)}`, {method:"DELETE"}); load();
+});
+load();
+</script>
+</body>
+</html>

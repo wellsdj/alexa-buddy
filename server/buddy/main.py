@@ -639,6 +639,23 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
             hub.guard.end_quiet()
         return {"mode": hub.guard.status_text(), "strict": hub.guard.mood().strict}
 
+    # ---------- Plan S 3b: what Buddy misheard and what you meant (delete a pair that's wrong) ----------
+    @app.get("/misheard")
+    async def misheard_page():
+        return FileResponse(WEB_DIR / "misheard.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/misheard")
+    async def misheard_list():
+        return {"pairs": [{"id": p.id, "heard": p.heard, "meant": p.meant, "count": p.count, "last": p.last}
+                          for p in sorted(hub.misheard.pairs, key=lambda p: -p.last)],
+                "words": len(hub.vocab.words)}
+
+    @app.delete("/api/misheard/{pid}")
+    async def misheard_delete(pid: str):
+        if not hub.misheard.delete(pid):
+            raise HTTPException(404, "That pair isn't in the list.")
+        return {"ok": True}
+
     @app.get("/")
     async def index():
         return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})

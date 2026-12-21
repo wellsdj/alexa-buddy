@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from fastapi import WebSocket
 
-from . import closers, board_limits, forbuddy, health, intents, launch, moments, spend, timing, tts, version, wakeguard
+from . import closers, board_limits, forbuddy, health, intents, launch, misheard, moments, spend, timing, tts, version, vocab, wakeguard
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
@@ -493,7 +493,8 @@ class Session(Mouth):
                 return
         if (self.role == "device" and self.state == "idle" and not self.ringing and now >= self.quiet_until
                 and self.hub.music.active and self.hub.settings.get("music_remote", True) and self.hub.awake
-                and self.hub.voiceid_knows_someone() and probs and max(probs) > 0.7 and self._remote_allowed(now)):
+                and (self.hub.voiceid_knows_someone() or self.hub.music_follow_window())
+                and probs and max(probs) > 0.7 and self._remote_allowed(now)):
             # Music on: someone talking might be "stop", "next" or "turn it down" without "hey buddy". A quiet check
             # (the music carries on); only their own voice saying a music command counts (Hub.process_audio).
             await self.start_listening(preroll_s=0.5, silent="remote", earcon=False, no_speech_s=2.0)
@@ -845,6 +846,8 @@ class Hub:
         self.voiceid = VoiceID(settings.data_dir)  # knows who is speaking
         self.guard = wakeguard.Guard(settings)  # Plan A: the room's mood (quiet mode, company, a video, strikes)
         self.wakes = wakeguard.WakeLog(settings.data_dir)  # every wake decision and why (this Mac only)
+        self.vocab = vocab.Vocabulary.load(settings.data_dir / "vocab.json")  # his own words (Plan S 3a), rebuilt nightly
+        self.misheard = misheard.MisheardStore(settings.data_dir / "misheard.json")  # heard -> meant pairs (Plan S 3b)
         self.asked_who: dict | None = None  # asked a new voice "who's this?": their held answer and voice
         self.confirm_who: dict | None = None  # a new name heard: "did I get that right?" before saving it
         self.last_who: dict = {}  # the last sentence's voice: who Buddy took it for, its voiceprint, when
@@ -966,6 +969,8 @@ class Hub:
 
     # ---------- lifecycle ----------
     async def start(self) -> None:
+        if not self.vocab.words or time.time() - self.vocab.built_at > 20 * 3600:
+            self._soon(self._build_vocab())
         asyncio.create_task(self.music.start())
         self.tasks.append(asyncio.create_task(self._morning_loop()))
         self._soon(self._offer_interrupted_jobs())
@@ -983,6 +988,12 @@ class Hub:
         self.study_worker.start()
         if not self.settings["memory_sorted"]:
             asyncio.create_task(self._sort_memory_once())
+
+    async def _build_vocab(self) -> None:
+        try:
+            self.vocab = await asyncio.to_thread(vocab.build, self)
+        except Exception:  # noqa: BLE001 - no dictionary just means no corrections
+            log.warning("couldn't build the dictionary", exc_info=True)
 
     async def _sort_memory_once(self) -> None:
         """Dec 2026: the first time, every memory gets its category, and contact details go to Contacts (Haiku)."""
@@ -1495,9 +1506,11 @@ class Hub:
         if silent == "remote":
             # Listening over the music for a short command (Dec 2026: "stop" or "off" should just work over music).
             # Only their own voice counts, and only a music command: anything else, lyrics included, is let go.
-            if known and self._music_command(text):
-                self.record("music_remote", session=s.id, heard=text)
-                await self._accept(s, text, stt_ms)
+            window = self.music_follow_window()
+            command = intents.music_follow_up(text) if window else ""
+            if (known and self._music_command(text)) or command:
+                self.record("music_remote", session=s.id, heard=text, **({"follow_up": command} if command else {}))
+                await self._accept(s, command or text, stt_ms)
                 return
             if intents.wake_heard(text) and known is not False:
                 # "Hey buddy, ..." that the wake word missed under the music: the words decide, as for an unsure one.
@@ -1687,6 +1700,50 @@ class Hub:
                                known_voice=known, strict=mood.strict, mood=mood.why)
         self.guard.answering("follow-up" if follow_up else "wake")
         await self.respond(s, text, stt_ms=stt_ms, judge=self._start_judge(text, follow_up))
+
+    REDO_WITHIN_S = 180  # "No, I said Epic": the line it corrects was this recent
+
+    def _last_turn(self) -> tuple[str, str] | None:
+        """(what he said, what Buddy answered) in the last exchange, if it's recent."""
+        h = self.conv.history
+        if len(h) >= 2 and h[-1]["role"] == "assistant" and h[-2]["role"] == "user" \
+                and time.time() - float(h[-2].get("t", 0)) < self.REDO_WITHIN_S:
+            return h[-2]["content"], h[-1]["content"]
+        return None
+
+    async def _understood(self, s: Session, text: str) -> str:
+        """Plan S phase 3: what Buddy takes the words to mean. (3c) "No, I said Epic" takes the last turn back and does
+        the corrected request; (3b) pairs he has corrected before are put right; (3a) a word nearly one of his own (an
+        artist, a name, a subject) is swapped for it. Says what it did in the chat, so a wrong guess can be seen."""
+        meant = misheard.parse_correction(text)
+        last = self._last_turn() if meant else None
+        if meant and last:
+            new, pair = misheard.redo_text(last[0], meant)
+            if new:
+                if pair:
+                    self.misheard.learn(*pair)
+                h = self.conv.history
+                del h[-2:]  # the wrong turn comes out of the conversation, so Claude isn't misled by it
+                self.conv.save()
+                self.record("redo", session=s.id, said=text, was=last[0], now=new, pair=list(pair) if pair else None)
+                await self.note(s, f'You said "{text}", so I took "{last[0]}" back and did "{new}" instead.')
+                return new
+        fixed, done = self.misheard.apply(text)
+        fixed, changes = self.vocab.correct(fixed)
+        if fixed != text:
+            self.record("vocab_fixed", session=s.id, heard=text, took=fixed, pairs=done, words=[list(c) for c in changes])
+            await self.note(s, f'Heard "{text}", took it as "{fixed}".')
+        return fixed
+
+    def music_follow_window(self) -> bool:
+        """Plan S 3d: for a few seconds after a song starts, "louder", "who's this by", "no, the other one" need no "hey
+        buddy" and no known voice."""
+        if not self.music.active:
+            return False
+        started = float(getattr(getattr(self.music, "state", None), "started_at", 0.0) or 0.0)
+        return 0 < time.time() - started < self.MUSIC_FOLLOW_S
+
+    MUSIC_FOLLOW_S = 8.0
 
     SOFT_SHORT = 3  # "Yes please", "Go on then": too short to know a voice by, so an answer to an offer counts
 
@@ -2333,6 +2390,7 @@ class Hub:
             return
         if await self._voice_correction(s, text, audio):
             return
+        text = await self._understood(s, text)
         starting = not self.conv.history or time.time() - self.conv.last_active > CONVERSATION_IDLE_S
         hint_kind, hint = self._trouble_hint()
         ctx = {"ringing": s.ringing or next((d.ringing for d in self.devices() if d.ringing), None),
@@ -3150,6 +3208,7 @@ class Hub:
                 day = local.strftime("%Y-%m-%d")
                 if local.hour == 4 and last_daily != day:
                     last_daily = day
+                    self.vocab = await asyncio.to_thread(vocab.build, self)  # his own words, fresh each night (3a)
                     self.alarms.cleanup()
                     if self.memory_mgr.needs_compaction():
                         r = await self.memory_mgr.compact()

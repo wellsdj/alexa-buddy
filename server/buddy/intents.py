@@ -788,8 +788,12 @@ def _music(t: str) -> Intent | None:
                     r"(song|track)( again)?|back a (song|track)", t):
         return Intent("music", {"action": "previous"})
     if re.fullmatch(r"what('?s| is) (this|that|playing)( song| track| tune)?|what song is (this|that|playing)|"
-                    r"who (sings|is singing|is) this( song)?|what('?s| is) this song called", t):
+                    r"who (sings|is singing|is) this( song)?|what('?s| is) this song called|"
+                    r"who('?s| is) (this|that)( song| track)?( by)?|who('?s| is) (it|singing)( by)?", t):
         return Intent("music", {"action": "now_playing"})
+    if re.fullmatch(r"(play |put on |give me )?(more|something|stuff|songs|music|another( song| one)?) (like|similar to) "
+                    r"(this|that|it)( one| song| track)?( please)?|(play )?more of (this|that)( please)?", t):
+        return Intent("music", {"action": "similar"})
     if re.fullmatch(r"(turn |put |switch )?shuffle( mode)? off|(turn|switch) off( the)? shuffle|(stop|no more|don'?t) "
                     r"shuffl(e|ing)( it| them| this)?|unshuffle( it| this)?|(play|put) (it|them|this|that) (back )?in order",
                     t):
@@ -975,3 +979,37 @@ def _alarm(t: str, now: datetime) -> Intent | None:
     morning = bool(wake) or "morning" in digits or bool(date or repeat)
     hhmm = resolve_clock(clock, now, prefer_morning=morning)
     return Intent("alarm", {"time": hhmm, "repeat": repeat or [], "label": label, "date": date})
+
+
+# ---------- Plan S 3d: for a few seconds after music starts, these need no "hey buddy" ----------
+_FOLLOW_UPS = (
+    (r"(a (bit|little) )?(louder|turn (it|the (music|volume|sound)) up|volume up|crank it( up)?|up a (bit|little)|too (quiet|soft))",
+     "louder"),
+    (r"(a (bit|little) )?(quieter|softer|turn (it|the (music|volume|sound)) down|volume down|down a (bit|little)|too loud|"
+     r"not so loud)", "quieter"),
+    (r"who('?s| is| was) (this|that|it)( song| track)?( by)?|who('?s| is) (singing|playing)( this)?|who sings this|"
+     r"what('?s| is) (this|that)( song| track| tune)?|what song is (this|that)|what('?s| is) playing", "what's this"),
+    (r"(play |put on |give me )?(more|something|stuff|songs|music|another( song| one)?) (like|similar to) "
+     r"(this|that|it)( one| song| track)?|(play )?more of (this|that)", "more like this"),
+    (r"(no )?(not this( one| song)?|the other one|another one|another song|something else|play something else|"
+     r"skip (this|it)( one| song| track)?|next( one| song| track)?|i don'?t like (this|it)|not (this|that) one)", "next song"),
+    (r"(i )?(like|love) (this|it)( song| one| track)?|this is (good|great|nice|brilliant)|nice one|"
+     r"(add|save) (this|it)( song| one| track)? (to )?(my )?(likes|favou?rites)", "favourite this song"),
+)
+
+
+def music_follow_up(text: str) -> str:
+    """A short thing said just after music starts that is plainly about the music ("louder", "who's this by", "no, the other
+    one", "more like this", "like this"). Returns the plain command to carry out ("louder", "next song", ...), or "" when
+    it's anything else. Only used in the few seconds after a song starts, so ordinary talk is never mistaken for it."""
+    t = strip_wake(text or "").lower()
+    t = " ".join(re.sub(r"[.!?,]+", " ", t).split())
+    t = re.sub(r"^(okay|ok|oh|um+|uh+|ah|erm|so|yeah|no|please|and|hey)\b ?", "", t) if not re.match(
+        r"no (not|the other|another|something)", t) else t
+    t = re.sub(r"( please| thanks| thank you)$", "", t).strip()
+    if not t or len(t.split()) > 7:
+        return ""
+    for pattern, command in _FOLLOW_UPS:
+        if re.fullmatch(pattern, t):
+            return command
+    return ""
