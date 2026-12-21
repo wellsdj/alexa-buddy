@@ -71,6 +71,7 @@ DEFAULTS: dict[str, Any] = {
     "strict_evenings": True,  # after 18:00 the faintest "hey buddy" hits are ignored
     "end_of_speech_ms": 600,  # quiet this long = you've finished (was 800; lower is faster but may cut you off).
     # A plainly finished question or command doesn't wait this long (hub.FINISHED_AFTER_MS).
+    "echo_removal": True,  # take the radio's own sound (Buddy's voice, the music) out of what the mic heard before it's transcribed
     "early_transcribe": True,  # start writing down your words at the first pause, before the end is decided
     # Just after "hey buddy", how speech-like a sound must be to count as you talking (0-1). Was 0.5,
     # which missed quiet voices: the light came on, then went off after 6 s.

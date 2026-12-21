@@ -746,9 +746,10 @@ class Brain(Skills):
         asked = (conv.last_reply or "").rstrip().endswith("?") and time.time() - conv.last_active < 30
         if not words or len(words) > 2 or asked or conv.pending:
             return None
-        if (ctx or {}).get("woken") and all(w in WAKE_ECHO for w in words):
-            # 20 Dec 2026: over music, "hey buddy" woke Buddy but was heard as "yeah", and Buddy said "I'm here if
-            # you need me" and stopped listening. Woken by "hey buddy" + only "yeah": that WAS "hey buddy", so ask.
+        if (ctx or {}).get("woken") and all(w in WAKE_ECHO or w in STRAY_WORDS for w in words):
+            # 20 Dec 2026: over music, "hey buddy" woke Buddy but was heard as "yeah", and Buddy said "I'm here if you
+            # need me" and stopped listening. Woken by "hey buddy" + only a stray word ("yeah", "okay", "um"): that WAS
+            # "hey buddy" (Plan S 2c: never "I'm here if you need me" to a real wake), so ask.
             return Reply("Yes?", intent="wake_only", follow_up=True)
         if not all(w in STRAY_WORDS for w in words):
             return None

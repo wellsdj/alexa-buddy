@@ -41,7 +41,7 @@ button.red{background:var(--red)}button.on{outline:2px solid #fff}
 <div class="wrap">
   <h1>What woke me</h1>
   <p class="sub">Every time I thought I heard "hey buddy", what I heard, what I did and why. Tap whether it was really for me:
-  your taps teach the rules and show how many false answers are left. This stays on your Mac.</p>
+  your taps teach the rules (after about 25 taps the "clear hey buddy" score adjusts itself, a little) and show how many false answers are left. This stays on your Mac.</p>
 
   <div class="card mode">
     <p id="mode">Loading…</p>
@@ -63,14 +63,15 @@ async function load(){
     `probably missed you today: ${d.missed_today||0}`,
     `ignored lately: ${d.ignored_recently}`, `room talk: ${Math.round((d.talk||0)*100)}%`,
     `labelled: ${rep.labelled||0}`, `false answers under today's rules: ${rep.false_answers||0}`,
-    `missed calls: ${rep.missed_calls||0}`].map(s => `<span class="stat">${esc(s)}</span>`).join("");
+    `missed calls: ${rep.missed_calls||0}`,
+    `clear "hey buddy" score: ${d.threshold.using}` + (d.threshold.using !== d.threshold.set ? ` (set ${d.threshold.set}, tuned by your taps)` : "")].map(s => `<span class="stat">${esc(s)}</span>`).join("");
   if(!d.items.length){$("#list").innerHTML='<p class="empty">Nothing yet. When I next hear something like "hey buddy", it shows up here.</p>';return}
   $("#list").innerHTML = d.items.map(e => {
     const lab = e.label === "for_buddy" ? "for me" : e.label === "not_for_buddy" ? "not for me" : "";
     return `<div class="card row ${lab?"done":""}" data-id="${esc(e.id)}">
       <div class="when">${when(e.t)}<br>${e.score ? "score "+Number(e.score).toFixed(2) : esc(e.kind||"")}</div>
       <div><div class="words">${e.words ? "“"+esc(e.words)+"”" : "<i>no words</i>"}</div>
-        <div class="why"><span class="tag ${e.answered?"ans":""}">${e.answered?"answered":"stayed quiet"}</span>${e.missed?'<span class="tag">probably missed you</span>':""}${esc(e.why||e.reason||"")}</div></div>
+        <div class="why"><span class="tag ${e.answered?"ans":""}">${e.answered?"answered":"stayed quiet"}</span>${e.missed?'<span class="tag">probably missed you</span>':""}${esc(e.why||e.reason||"")}</div>${e.clues_text ? `<div class="why">what I knew: ${esc(e.clues_text)}</div>` : ""}</div>
       <div class="btns">${lab ? `<span class="tag">${lab}</span>` :
         `<button data-v="1">Was for Buddy</button><button data-v="0">Wasn't</button>`}</div></div>`}).join("");
 }

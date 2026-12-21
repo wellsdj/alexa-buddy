@@ -38,6 +38,7 @@ class NowPlaying:
         self.spotify_connected = False  # the helper that takes Spotify's sound is talking to Buddy
         self.spotify_sound_at = -1e9  # Spotify's sound was last heard
         self.spotify_cut_at = -1e9  # Spotify was last cut ("off", or the folder took over): its tail isn't music
+        self.level_db: float | None = None  # how loud the music being sent is (dB full scale), for the "for Buddy?" clues
 
     # ---------- what's on ----------
     @property
@@ -74,8 +75,10 @@ class NowPlaying:
             self.paused_by = "buddy"  # (a user's "off" is recorded first, by user_stopped)
 
     # ---------- written by the Spotify speaker and controls ----------
-    def spotify_sound(self) -> None:
+    def spotify_sound(self, level_db: float | None = None) -> None:
         self.spotify_sound_at = self._clock()
+        if level_db is not None:
+            self.level_db = level_db
 
     def spotify_item(self, title: str, artist: str = "", context: str = "", confirmed: bool = True) -> None:
         """Spotify's own name for what's playing."""

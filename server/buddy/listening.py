@@ -134,6 +134,18 @@ _MORE_COMING = re.compile(r"\b(and|but|or|so|because|if|to|the|a|an|of|for|with|
 _TRAILING = re.compile(r"\b(and|but|or|so|because|if|the|a|an|um+|uh+|er+m?)\W*$", re.I)  # (a question can end on "to")
 
 
+_DANGLING = re.compile(r"\b(?:to|the|a|an|my|your|and|or|but|so|of|for|with|in|at|because|if|um+|uh+|er+m?)\W*$", re.I)
+
+
+def trails_off(text: str) -> bool:
+    """Words that stop on a word no sentence ends on ("remind me to call my"). The ears put a full stop or question mark
+    on a sentence that sounds finished, so a trailing joining word with no mark means there's more coming (Plan S 2e)."""
+    t = intents.strip_wake((text or "").strip()).strip()
+    if not t or t[-1] in ".?!" or len(t.split()) < 2 or intents.is_off(t):
+        return False
+    return bool(_DANGLING.search(t))
+
+
 def plainly_a_request(text: str) -> bool:
     """After "hey buddy": a question or an instruction. No need to ask Claude whether it was meant for Buddy."""
     return bool(_REQUEST.match(text.strip()))

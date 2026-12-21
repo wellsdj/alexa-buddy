@@ -3,7 +3,7 @@
 Before: whenever Buddy spoke over Spotify, Buddy paused the Spotify app through its Web API and started it again
 afterwards. That pause-and-resume cycle was behind the whole family of "off came back on" bugs (20 Dec 2026), and each
 call could be refused ("Restriction violated") or arrive late.
-Now Spotify keeps playing in its app. While Buddy listens the music slides down to 15% (in 150 ms) and back up
+Now Spotify keeps playing in its app. While Buddy listens the music slides down to 15% (in 150 ms; Phase 2a made it 10%) and back up
 (in 400 ms); while Buddy speaks the board plays Buddy's voice (it can only play one sound at a time), so the music
 simply isn't sent for those moments and fades back in afterwards. Spotify is only really paused for "pause", "stop"
 and "off" - and then it stays paused.
@@ -214,6 +214,6 @@ def test_asking_for_music_again_after_off_plays_it(settings):
 
 
 def test_ducking_constants_match_the_plan():
-    assert spotify_speaker.DUCK_TO == 0.15 and spotify_speaker.DOWN_S == 0.15 and spotify_speaker.UP_S == 0.4
+    assert spotify_speaker.DUCK_TO == 0.10 and spotify_speaker.DOWN_S == 0.15 and spotify_speaker.UP_S == 0.4
     from buddy import music
     assert music.DUCK == spotify_speaker.DUCK_TO  # the music folder dips to the same level

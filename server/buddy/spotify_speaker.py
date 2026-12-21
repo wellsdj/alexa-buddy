@@ -40,7 +40,7 @@ GAP_S = 1.5  # this long without sound: Spotify's paused (or between songs), so 
 PREROLL_S = 0.4  # sound gathered before a stream starts, so a Wi-Fi hiccup doesn't make a gap
 TICK_S = 0.25  # with no sound from the tap, Buddy still checks this often (to carry on after speaking, end streams)
 STOP_HOLD_S = 3.0  # after stop/off, sound still arriving is the song's tail: not music (it never makes Spotify "on")
-DUCK_TO = 0.15  # while they talk to Buddy the music sits at this much of its level...
+DUCK_TO = 0.10  # (music.DUCK is the same number) while they talk to Buddy the music sits at this much of its level...
 DOWN_S = 0.15  # ...reached over this long
 UP_S = 0.4  # and comes back up over this long (also from silence, after Buddy's own voice)
 SILENT = 1e-4  # quieter than this (RMS, full scale 1.0) counts as nothing playing
@@ -339,7 +339,8 @@ class SpotifySpeaker:
             now = time.monotonic()
             # Sound still arriving just after "off" is the song's tail, not music (20 Dec 2026: it was taken for
             # "paused for Buddy" and Spotify was started again).
-            loud = bool(mono.size) and float(np.sqrt(np.mean(mono * mono))) > SILENT and now - self.stopped_at > STOP_HOLD_S
+            rms = float(np.sqrt(np.mean(mono * mono))) if mono.size else 0.0
+            loud = rms > SILENT and now - self.stopped_at > STOP_HOLD_S
             if self._cut:  # "off": what the board still holds goes too
                 self._cut = False
                 if stream:
@@ -355,7 +356,7 @@ class SpotifySpeaker:
                     refresh = getattr(self.control, "refresh_now", None)
                     if refresh is not None:
                         self._spawn(refresh())  # Spotify's own name for what just started goes in the record
-                self.state.spotify_sound()
+                self.state.spotify_sound(20 * float(np.log10(max(rms, 1e-6))))
             targets = self._targets()
             if not targets:
                 # Buddy's voice (or an alarm, or a call) has the speaker: Spotify carries on in its app, nothing is
@@ -376,7 +377,7 @@ class SpotifySpeaker:
                 rate = 32000 if all(_fw(s) >= (1, 2) for s in targets) else 16000
                 stream = await self._begin(targets, rate)
                 duck.level = 0.0
-            want = DUCK_TO if _level(targets) < 1 else 1.0  # they're talking to Buddy: the music sits low
+            want = _level(targets)  # they're talking to Buddy: the music sits low (1.0 otherwise)
             now_gain, to_gain = duck.advance(want, mono.size / self.in_rate)
             volume = (int(self.settings["music_volume"]) / 100) ** 2
             pcm = stream["rs"].process(mono, (now_gain * volume, to_gain * volume))

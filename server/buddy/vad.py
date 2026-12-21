@@ -79,6 +79,7 @@ class Endpointer:
         self.patience_start_s = max(0.0, patience_start_s)
         self.patience_ramp_s = max(1.0, patience_ramp_s)
         self.patience_cap_ms = max(silence_ms, int(patience_cap_ms))
+        self.extra_ms = 0  # a pause stretched once for a half-sentence (see hold)
         self.chunks = 0
         self.voiced_run = 0
         self.silent_run = 0
@@ -92,12 +93,17 @@ class Endpointer:
     def pause_needed_ms(self) -> int:
         """How long a pause must last to end the turn right now (grows when they have been talking a while)."""
         if not self.patience_start_s or self.patience_cap_ms <= self.silence_ms:
-            return self.silence_ms
+            return self.silence_ms + self.extra_ms
         over = self.speech_seconds - self.patience_start_s
         if over <= 0:
-            return self.silence_ms
+            return self.silence_ms + self.extra_ms
         frac = min(1.0, over / self.patience_ramp_s)
-        return int(self.silence_ms + (self.patience_cap_ms - self.silence_ms) * frac)
+        return int(self.silence_ms + (self.patience_cap_ms - self.silence_ms) * frac) + self.extra_ms
+
+    def hold(self, ms: int) -> None:
+        """The words so far stop on "my" or "to": wait this much longer before deciding they've finished. It lasts until
+        they talk again."""
+        self.extra_ms = max(0, int(ms))
 
     def update(self, probs: list[float]) -> str | None:
         """Returns None while listening, else 'end', 'timeout' or 'max'."""
@@ -113,6 +119,7 @@ class Endpointer:
             if p >= (self.keep if self.started else self.on):
                 self.voiced_run += 1
                 self.silent_run = 0
+                self.extra_ms = 0  # they carried on: the stretched pause is used up
                 self.speech_chunks += 1
                 if self.voiced_run >= self.start_chunks:
                     self.started = True

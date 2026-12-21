@@ -38,6 +38,29 @@ class STTError(Exception):
     pass
 
 
+class Heard(str):
+    """What was heard, as an ordinary string, with how sure the ears were (0 to 1; None when they can't say). Plan S 2c."""
+
+    confidence: "float | None" = None
+
+    def __new__(cls, text: str, confidence: "float | None" = None):
+        self = super().__new__(cls, text)
+        self.confidence = confidence
+        return self
+
+    @classmethod
+    def of(cls, text: str) -> "Heard":
+        return cls(text, None)
+
+
+def average_probability(log_probs) -> "float | None":
+    """The average chance the ears gave the words they chose, from their log-probabilities (0 = certain)."""
+    vals = [float(v) for v in (log_probs or [])]
+    if not vals:
+        return None
+    return float(np.mean([min(1.0, float(np.exp(v))) for v in vals]))
+
+
 class LocalSTT:
     def __init__(self, settings: Settings, models_dir=None, threads: int | None = None):
         self.settings = settings
@@ -83,7 +106,7 @@ class LocalSTT:
                     self._recognizer = self._load()
                     log.info("ears loaded from %s", self.models_dir)
 
-    def _decode(self, pcm: np.ndarray) -> str:
+    def _decode(self, pcm: np.ndarray) -> "Heard":
         with self._lock:  # one recognizer, one sentence at a time
             if self._recognizer is None:
                 self._recognizer = self._load()
@@ -91,7 +114,8 @@ class LocalSTT:
             stream = self._recognizer.create_stream()
             stream.accept_waveform(16000, pcm.astype(np.float32) / 32768.0)
             self._recognizer.decode_stream(stream)
-            return stream.result.text.strip()
+            result = stream.result
+            return Heard(result.text.strip(), average_probability(getattr(result, "ys_log_probs", None)))
 
     async def transcribe(self, pcm: np.ndarray, prompt: str = "", speech_seconds: float = 1.0) -> str:
         if not self.available():

@@ -451,7 +451,7 @@ def test_music_dips_while_you_talk_stops_while_buddy_does_and_fades_back(setting
         board.state, n = "listening", len(board.peaks)
         await asyncio.sleep(0.6)
         assert p.playing and len(board.sent) == 2 and board.sent[-1]["type"] == "audio_start"  # restarted, quieter
-        assert loud * 0.1 < board.peaks[-1] < loud * 0.2 and len(board.peaks) > n  # ducked to 15%
+        assert loud * 0.07 < board.peaks[-1] < loud * 0.13 and len(board.peaks) > n  # ducked to 10%
         board.state = "idle"
         await asyncio.sleep(0.6)
         assert board.peaks[-1] > loud * 0.8

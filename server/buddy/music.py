@@ -32,7 +32,8 @@ AUDIO = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".aif", ".aiff", ".ogg", ".oga
 LISTS = {".m3u", ".m3u8"}
 MAX_TRACKS = 20000
 AHEAD_S = 1.2  # how far ahead of the board to keep (it holds 1.5 s of music; more rides out weak Wi-Fi)
-DUCK = 0.15  # while you're talking to Buddy the music sits at 15% (the same level as spotify_speaker.DUCK_TO)
+DUCK = 0.10  # while you're talking to Buddy the music sits at 10% (spotify_speaker.DUCK_TO is the same number)
+WAKE_HOLD_S = 1.5  # a wake ducks the music at once, before the board even reports "listening"; this long if nothing follows
 FADE_STEP = 0.5  # of full level per piece sent: down (or up) in two pieces, a fifth of a second
 SETTLE_S = 0.7  # Buddy must have been quiet this long before music starts again (it dips to idle between steps)
 CHUNK = 3200
@@ -736,7 +737,9 @@ def _deep(sessions) -> bool:
 
 
 def _level(sessions) -> float:
-    talking = any(s.state in ("listening", "thinking") and not getattr(s, "quietly", False) for s in sessions)
+    now = time.monotonic()
+    talking = any((s.state in ("listening", "thinking") and not getattr(s, "quietly", False))
+                  or now < getattr(s, "duck_until", 0.0) for s in sessions)
     return DUCK if talking else 1.0
 
 

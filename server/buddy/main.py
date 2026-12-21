@@ -616,12 +616,14 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         if not all:  # the ones worth a look: it listened or answered (the plain ignores are counted, not listed)
             items = [e for e in items if e.get("decision") != "ignore"][:max(1, min(n, 200))]
         ignored = sum(1 for e in hub.wakes.recent(400) if e.get("decision") == "ignore")
-        from . import wakeguard
+        from . import forbuddy, wakeguard
+        items = [{**e, "clues_text": forbuddy.clues_text(e.get("clues"))} for e in items]
         day_start = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
         return {"items": items, "ignored_recently": ignored, "mode": hub.guard.status_text(),
                 "missed_today": len(hub.wakes.missed(day_start)),
                 "strict": hub.guard.mood().strict, "talk": round(hub.guard.talk_fraction(), 2),
-                "report": wakeguard.report(hub.wakes.labelled(), float(hub.settings["wake_sure_threshold"]))}
+                "report": wakeguard.report(hub.wakes.labelled(), float(hub.settings["wake_sure_threshold"])),
+                "threshold": {"set": float(hub.settings["wake_sure_threshold"]), "using": round(hub.sure_at(), 2)}}
 
     @app.post("/api/wakes/{wid}/label")
     async def wakes_label(wid: str, body: dict):

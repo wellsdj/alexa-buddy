@@ -35,18 +35,19 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from fastapi import WebSocket
 
-from . import closers, board_limits, health, intents, launch, moments, spend, timing, tts, version, wakeguard
+from . import closers, board_limits, forbuddy, health, intents, launch, moments, spend, timing, tts, version, wakeguard
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
 from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
+from .echo import EchoReference
 from .ainews import AiNews
 from .groq import GroqLLM
 from .launch import Launch
 from .mailwatch import Inbox, spoken_new
 from .contacts import ContactBook
-from .listening import ContextJudge, finished, looks_like_answer, plainly_a_request
+from .listening import ContextJudge, finished, looks_like_answer, plainly_a_request, trails_off
 from .messaging import Messenger
 from .calls import Calls
 from .twilio_line import TwilioLine
@@ -58,7 +59,7 @@ from .loudness import clamp
 from .mouth import BYTES_PER_S, NOTHING_SOUND, SR, STARTUP_SOUND, WAKE_SOUND, Mouth, user_sound  # noqa: F401
 from .floor import Floor
 from .checkup import Checkup
-from .music import MusicPlayer
+from .music import WAKE_HOLD_S, MusicPlayer
 from .speech import LONG_ASK, SpeechStream
 from .stt import LocalSTT, STTError
 from .tts import ElevenLabsTTS, TTSRouter
@@ -164,6 +165,10 @@ class Session(Mouth):
         self.connected_at = time.time()
         self.send_lock = asyncio.Lock()
         self.state = "idle"
+        self.echo = EchoReference()  # what was sent to the radio, to take back out of what the mic hears (Plan S 2b)
+        self.out_rate = 16000  # the rate of the sound being sent now
+        self.duck_until = 0.0  # monotonic time until which the music stays ducked (a wake, Plan S 2a)
+        self.held_at = -1
         self.hands_free = role == "device"
         self.detector: WakeDetector | None = None
         self.vad: StreamingVad | None = None
@@ -237,6 +242,8 @@ class Session(Mouth):
 
     # ---------- sending ----------
     async def send_json(self, msg: dict) -> None:
+        if msg.get("rate") and "seq" in msg:  # the start of a sound: its sample rate (for the echo filter's copy)
+            self.out_rate = int(msg["rate"])
         try:
             async with self.send_lock:
                 await self.ws.send_text(json.dumps(msg))
@@ -244,6 +251,10 @@ class Session(Mouth):
             pass
 
     async def send_audio(self, seq: int, pcm: bytes) -> None:
+        try:
+            self.echo.add(pcm, self.out_rate)  # what the radio is about to play: the mic will hear it again
+        except Exception:  # noqa: BLE001 - keeping a copy must never get in the way of playing it
+            log.debug("couldn't keep a copy of the sound for echo removal", exc_info=True)
         async with self.send_lock:
             await self.ws.send_bytes(bytes([seq]) + pcm)
 
@@ -409,6 +420,8 @@ class Session(Mouth):
             if self.ptt:
                 return
             result = self.endpointer.update(probs)
+            if result == "end" and self._hold_for_more():
+                result = None
             if result:
                 await self._finish_capture(result)
             else:
@@ -428,20 +441,21 @@ class Session(Mouth):
         if wake is not None:
             quiet = self._quiet_before()
             hub = self.hub
-            sure_at = float(hub.settings.get("wake_sure_threshold", 0.8))
+            sure_at = hub.sure_at()
             sure = wake.score >= sure_at
             log.info("hey buddy heard: score %.2f, %s, room %s", wake.score, "sure" if sure else "not sure",
                      "quiet" if quiet else "not quiet")
             if self.state == "idle" and not self.ringing:
                 # Plan A (Buddy 2): the rules live in wakeguard.py, and every decision is written down with its reason.
                 mood = hub.guard.mood()
-                action, reason = wakeguard.decide_wake(wake.score, quiet, mood, sure_at=sure_at,
-                                                       music=hub.music.active)
+                dec = forbuddy.decide_wake(hub.clues(score=wake.score, quiet=quiet), mood, sure_at=sure_at)
+                action, reason = dec.verdict, dec.reason
                 if action != "wake" and action != "ignore" and not self._verify_allowed(now, quiet):
                     action, reason = "ignore", "too many checks in a short time"
                 wid = hub.wakes.add(score=round(wake.score, 3), quiet=quiet, strict=mood.strict,
                                     manual=mood.manual, mood=mood.why, evening=mood.evening,
-                                    kind=action.replace("listen_", ""), decision=action, reason=reason)
+                                    kind=action.replace("listen_", ""), decision=action, reason=reason,
+                                    clues=dec.clues)
                 if action == "ignore":
                     return
                 self.wake_id = wid
@@ -461,6 +475,7 @@ class Session(Mouth):
                                     (self.state == "idle" and not self.ringing))
                     and (self.state in ("idle", "speaking") or self.ringing)):
                 was_off = self.state == "idle" and not self.ringing
+                self.duck_until = time.monotonic() + WAKE_HOLD_S  # Plan S 2a: the music is down before anything else
                 await hub.broadcast_ui({"type": "event", "kind": "wake", "session": self.id,
                                         "score": round(wake.score, 3), "confident": True})
                 if self.state == "speaking":
@@ -503,6 +518,20 @@ class Session(Mouth):
         audio = np.concatenate(self.capture)
         self.early = {"speech_chunks": ep.speech_chunks, "samples": len(audio),
                       "task": asyncio.create_task(self.hub.stt.transcribe(audio, "", ep.speech_seconds))}
+
+    HALF_SENTENCE_S = 1.2  # Plan S 2e: extra wait when the words so far stop on "my", "to", "the"...
+
+    def _hold_for_more(self) -> bool:
+        """They've gone quiet, but the words so far stop on a joining word ("remind me to call my"): wait a little longer
+        (once per stretch of talking) before deciding they've finished. The thinking light stays off meanwhile."""
+        ep, early = self.endpointer, self.early
+        if (self.silent or not early or not early["task"].done() or early["task"].cancelled()
+                or early["task"].exception() or early["speech_chunks"] != ep.speech_chunks
+                or ep.speech_chunks == self.held_at or not trails_off(early["task"].result())):
+            return False
+        self.held_at = ep.speech_chunks
+        ep.hold(int(self.HALF_SENTENCE_S * 1000))
+        return True
 
     def _said_it_all(self) -> bool:
         """The words so far are a whole question or command and they've gone quiet: no need to wait any longer."""
@@ -640,6 +669,7 @@ class Session(Mouth):
         self.woken = False  # set right after, if "hey buddy" started this listen
         self.cut_in = False
         self.follow_up = ""  # this listen is Buddy waiting for a reply ("question" or just "after" it spoke)
+        self.held_at = -1  # speech_chunks when the pause was last stretched for a half-sentence (2e)
         if self.early:
             self.early["task"].cancel()
         self.early = None
@@ -688,6 +718,7 @@ class Session(Mouth):
         timer = timing.TurnTimer(speech_end=now - quiet_s, endpoint=now) if self.hub.settings["timing_log"] else None
         early = self._take_early()
         self.capture = []
+        audio, early = await self._without_echo(audio, early)
         if reason == "timeout" or len(audio) < SR * 0.3:
             if self.wake_id:
                 self.hub.wakes.update(self.wake_id, words="", answered=False, why="nobody said anything after it")
@@ -721,6 +752,24 @@ class Session(Mouth):
                 await self.earcon("end")
         asyncio.create_task(self.hub.process_audio(self, audio, speech_s, silent, mentioned, timer=timer, early=early,
                                                    follow_up=follow_up))
+
+    async def _without_echo(self, audio: np.ndarray, early):
+        """Plan S 2b: if the radio was playing while this was said, subtract what was sent from what the mic heard. Then
+        the early transcript (written from the raw sound) no longer fits, so the cleaned sentence is transcribed afresh."""
+        self.echo_info = {}
+        if not self.hub.settings.get("echo_removal", True) or not self.echo.recent():
+            return audio, early
+        try:
+            cleaned, info = await asyncio.to_thread(self.echo.clean, audio)
+        except Exception:  # noqa: BLE001 - the raw sound is always good enough to carry on with
+            log.warning("echo removal failed", exc_info=True)
+            return audio, early
+        if info.get("lag") is None:
+            return audio, early
+        self.echo_info = {"echo_db": info["erle_db"], "echo_lag_ms": int(info["lag"] * 1000 / SR)}
+        if early is not None:
+            early.cancel()
+        return cleaned, None
 
     # ---------- warm connections ----------
 
@@ -1401,6 +1450,7 @@ class Hub:
             return
         stt_ms = int((time.monotonic() - t0) * 1000)
         timing.mark("stt_done")
+        conf = getattr(text, "confidence", None)  # how sure the ears were of the words (Plan S 2c)
         s.speaker = await who_task
         s.turn_audio = audio
         if silent != "remote":  # over the music the voice is muddied: don't learn from it
@@ -1437,7 +1487,7 @@ class Hub:
             peak = float(np.abs(audio.astype(np.int32)).max())
             spelling = (self.conv.pending or {}).get("intent") == "wifi_pass"
             self.record("capture", session=s.id, heard="(hidden)" if spelling else text, speech_s=round(speech_s, 2),
-                        loudest_db=round(20 * np.log10(max(peak, 1.0) / 32768), 1),
+                        loudest_db=round(20 * np.log10(max(peak, 1.0) / 32768), 1), **getattr(s, "echo_info", {}),
                         level_db=round(rms_dbfs(audio), 1), clipped=bool(peak >= 32000), mode=silent or "normal",
                         **({"speaker": s.speaker.get("name") or (f"{s.speaker['learning']} (still learning)"
                                                                  if s.speaker.get("learning") else "unknown"),
@@ -1451,7 +1501,7 @@ class Hub:
                 return
             if intents.wake_heard(text) and known is not False:
                 # "Hey buddy, ..." that the wake word missed under the music: the words decide, as for an unsure one.
-                verdict, why = wakeguard.decide_words("unsure", text, known_voice=known, mood=mood)
+                verdict, why = self._words_verdict("unsure", text, known, mood, wid, conf)
                 if verdict == "answer":
                     self.record("wake_verified", session=s.id, heard=text)
                     await s.wake_sound_once()
@@ -1477,7 +1527,7 @@ class Hub:
         if silent == "unsure":
             # Plan A: an unsure "hey buddy" (a noisy room, or Buddy being careful). Only words that START with
             # "hey buddy" count; anything else, a video's sentence about trains included, is ignored.
-            verdict, why = wakeguard.decide_words("unsure", text, known_voice=known, mood=mood)
+            verdict, why = self._words_verdict("unsure", text, known, mood, wid, conf)
             if verdict != "answer" and self._always_heard(text):
                 verdict, why = "answer", "it was \"stop\" or \"off\", which always works"
             self.wakes.update(wid, words=text, answered=verdict == "answer", why=why, known_voice=known)
@@ -1518,7 +1568,7 @@ class Hub:
                     await self.note(s, f'Heard "{text}", but it didn\'t sound like it was for me.')
                     await s.set_state("idle")
                     return
-            verdict, why = wakeguard.decide_words("wake", text, known_voice=known, mood=mood)
+            verdict, why = self._words_verdict("wake", text, known, mood, wid, conf)
             if verdict == "ignore" and not self._always_heard(text):
                 self.wakes.update(wid, words=text, answered=False, why=why, known_voice=known)
                 self.record("wake_rejected", session=s.id, heard=text, how=why)
@@ -1544,7 +1594,7 @@ class Hub:
             if silent == "context":
                 # A clear "hey buddy" in a room that wasn't quiet. Where it came in the words says a lot: at the start
                 # (or the end) it's a call; in the middle of a long sentence it's a video or people talking about Buddy.
-                verdict, why = wakeguard.decide_words("context", text, known_voice=known, mood=mood)
+                verdict, why = self._words_verdict("context", text, known, mood, wid, conf)
                 if verdict != "judge":
                     if verdict == "ignore" and self._always_heard(text):
                         verdict, why = "answer", "it was \"stop\" or \"off\", which always works"
@@ -1597,6 +1647,10 @@ class Hub:
             await s.set_state("idle")
             return
         s.relistened = False
+        sorry = await self._ask_again(s, text, known, conf, wid)
+        if sorry:
+            await s.speak(sorry, then_listen=True)
+            return
         if self._chatter(text, follow_up):
             self.record("heard", session=s.id, heard=text, for_buddy=False, how="talk after an answer")
             self.brain.overhear(text.strip())
@@ -1698,6 +1752,67 @@ class Hub:
                 raise
             except Exception:  # noqa: BLE001 - a failed check just means no change
                 log.debug("mac video check failed", exc_info=True)
+
+    # ---------- Plan S 2d: one "for Buddy?" decision, with all the clues ----------
+    SURE_TTL_S = 300.0
+
+    def sure_at(self) -> float:
+        """How high a wake score counts as a clear "hey buddy": the setting, nudged (at most 8 points) by the wakes Wells
+        has labelled on /wakes once there are enough of them."""
+        base = float(self.settings.get("wake_sure_threshold", 0.8))
+        now = time.monotonic()
+        cached = getattr(self, "_sure_cache", None)
+        if cached is None or now - cached[0] > self.SURE_TTL_S or cached[2] != base:
+            try:
+                tuned = forbuddy.tuned_sure_at(self.wakes.labelled(), base)
+            except Exception:  # noqa: BLE001 - a bad log line mustn't stop Buddy hearing
+                tuned = base
+            if tuned != base:
+                log.info("the wake threshold is %.2f (set %.2f), tuned from the labelled wakes", tuned, base)
+            self._sure_cache = cached = (now, tuned, base)
+        return cached[1]
+
+    def clues(self, score: float | None = None, quiet: bool | None = None, voice: "bool | None" = None,
+              confidence: float | None = None) -> "forbuddy.Clues":
+        """Everything known right now about whether a line is for Buddy (see forbuddy.py)."""
+        last = (self.conv.last_reply or "").rstrip()
+        on = bool(self.music.active)
+        db = getattr(getattr(self.music, "state", None), "level_db", None) if on else None
+        return forbuddy.Clues(score=score, quiet=quiet, music=on, music_db=None if db is None else round(db, 1),
+                              voice=voice, confidence=None if confidence is None else round(confidence, 2),
+                              buddy_spoke_s=(time.time() - self.last_spoke_at) if self.last_spoke_at else None,
+                              asked=last.endswith("?") and time.time() - self.conv.last_active < 30)
+
+    def _words_verdict(self, kind: str, text: str, known: "bool | None", mood, wid: str,
+                       conf: float | None) -> tuple[str, str]:
+        e = self.wakes.get(wid) if wid else None
+        d = forbuddy.decide_words(kind, text, self.clues(score=(e or {}).get("score"), quiet=(e or {}).get("quiet"),
+                                                         voice=known, confidence=conf), mood)
+        if wid:
+            self.wakes.update(wid, clues=d.clues)
+        return d.verdict, d.reason
+
+    ASK_AGAIN_EVERY_S = 20.0
+
+    async def _ask_again(self, s: Session, text: str, known, conf: float | None, wid: str) -> str:
+        """The ears weren't sure of the words (Plan S 2c). Returns what to say ("Sorry, the music was loud. Say that
+        again?"; the caller says it, as the answer to this line), or "" when the words are good enough."""
+        if conf is None or not intents.strip_wake(text) or self._always_heard(text):
+            return ""
+        if time.time() - getattr(s, "asked_again_at", 0.0) < self.ASK_AGAIN_EVERY_S:
+            return ""  # it already asked: work with what it has
+        c = self.clues(voice=known, confidence=conf)
+        if not forbuddy.ask_again(c, intents.strip_wake(text)):
+            return ""
+        s.asked_again_at = time.time()
+        s.duck_until = time.monotonic() + WAKE_HOLD_S
+        why = f"the ears were only {int(conf * 100)}% sure of \"{text}\"" + (", with music playing" if c.music else "")
+        self.record("asked_again", session=s.id, heard=text, confidence=round(conf, 2), music=c.music)
+        if wid:
+            self.wakes.update(wid, words=text, answered=False, why=why + ", so I asked for it again",
+                              known_voice=known, clues=c.as_dict())
+        await self.note(s, f'Heard "{text}" but {why}, so I asked you to say it again.')
+        return forbuddy.sorry_line(c)
 
     def _music_command(self, text: str) -> bool:
         """A short thing for the music, said while it plays: stop, off, pause, next, back, louder, quieter."""
