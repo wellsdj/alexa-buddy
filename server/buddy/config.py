@@ -47,6 +47,7 @@ DEFAULTS: dict[str, Any] = {
     "heartbeat_light": True,  # a dim blink every 3 s while Buddy is idle: green = fine, amber = near a limit
     "study_cloud_url": "https://studdy-buddy-uk.vercel.app",  # Study Buddy online
     "fact_check": True,  # check factual answers before saying them; retry with search / thinking if they fail
+    "reword_builtin": True,  # Plan S 4d: simple confirmations (alarm set, thanks...) varied by Groq, facts checked, 0.8 s limit
     "reword_replies": True,  # quick replies (timers, weather...) said in Claude's own words, not word-for-word
     "voices": [],  # up to 8 of {"name": ..., "id": ...}; "change your voice" cycles through them
     "elevenlabs_model": "eleven_flash_v2_5",
@@ -108,6 +109,7 @@ DEFAULTS: dict[str, Any] = {
     "tennis_courts": "4, 5, 6",  # Pensford courts to pick first, in order (the rest only if these are taken)
     "echo_cancel": True,  # the board takes Buddy's own voice out of the mic (firmware 1.7.0+)
     "sound_effects": True,  # switch-on, "hey buddy" heard, and "didn't hear anything" sounds
+    "sound_set": "off",  # Plan S 4a: which sound language (glass, ship or calm; see /sounds). "off" until chosen
     "wake_sound": 1,  # the "hey buddy" turn-on sound: 1 = their own recording (data/sounds/wake1.pcm), 2 = the original
     # In the evening the "hey buddy" noise and the "didn't hear anything" noise are off (the light still shows
     # Buddy is listening). Hours on the 24-hour clock: from 18 (6pm) until 6 the next morning. Same number = never.

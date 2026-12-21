@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from .music import DEEP_LEAD_S, deep_buffer
-from . import floor, timing
+from . import floor, soundset, timing
 from .audio import Leveller, peak_db
 from .speech import LiveVoice
 from .tts import TTSUnavailable
@@ -134,6 +134,21 @@ class Mouth:
         if not self.evening_quiet() and not self.music_on():
             self.wake_sound_played_at = now
             await self.play_sound(Mouth.wake_pcm(self))
+
+    def cue_pcm(self, cue: str) -> bytes:
+        """One of the sound-language cues (soundset.py) for the chosen style: nothing until a style is chosen, nothing
+        over music, nothing in the quiet evening (a problem is the one cue that is still allowed)."""
+        name = self.hub.settings["sound_set"]
+        if not name or name == "off":
+            return b""
+        if cue != "error" and (self.evening_quiet() or self.music_on()):
+            return b""
+        return soundset.pcm(name, cue)
+
+    async def cue(self, cue: str) -> None:
+        pcm = self.cue_pcm(cue)
+        if pcm:
+            await self.play_sound(pcm)
 
     def wake_pcm(self) -> bytes:
         """The turn-on sound chosen in settings: 1 is their own recording (the default), 2 the original."""

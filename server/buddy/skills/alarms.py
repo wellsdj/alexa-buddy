@@ -55,6 +55,14 @@ class AlarmSkill:
             "name": "list_alarms", "description": "List alarms, timers, reminders and smart reminders (checks) with their ids.",
             "parameters": {"type": "object", "properties": {}}}},
         {"type": "function", "function": {
+            "name": "change_alarm", "description": "Change an alarm, reminder or smart reminder that is already set (move "
+            "its time, rename it, change its days) and keep everything else about it. Use the id from the 'Set right now' "
+            "list. Give only what changes.",
+            "parameters": {"type": "object", "properties": {
+                "id": {"type": "string"}, "time": {"type": "string", "description": "24h local HH:MM"},
+                "label": {"type": "string"}, "repeat": {"type": "string", "description": "none, daily, weekdays, weekends, or days"},
+                "date": {"type": "string", "description": "YYYY-MM-DD"}}, "required": ["id"]}}},
+        {"type": "function", "function": {
             "name": "cancel_alarm", "description": "Cancel alarms/timers/reminders/checks by id (see list_alarms), or all of a kind.",
             "parameters": {"type": "object", "properties": {
                 "ids": {"type": "array", "items": {"type": "string"}},
@@ -140,6 +148,19 @@ class AlarmSkill:
         now = time.time()
         rows = [f"{x.id}: {self.alarms.describe(x, now)}" for x in self.alarms.list()]
         return "\n".join(rows) or "none", "", []
+
+    async def tool_change_alarm(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
+        try:
+            al = self.alarms.edit(a.get("id", ""), a.get("time") or None, a.get("label"), a.get("repeat"),
+                                  a.get("date") or None)
+        except ValueError:
+            return "error: that time isn't valid", "", []
+        if al is None:
+            now = time.time()
+            rows = "; ".join(f"{x.id}: {self.alarms.describe(x, now)}" for x in self.alarms.list()) or "nothing is set"
+            return f"error: no alarm with that id. What is set: {rows}", "", []
+        c = f"Done, {self.alarms.confirm_text(al)}"
+        return f"ok id={al.id}: {c}", c, []
 
     async def tool_cancel_alarm(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         if a.get("all_of_kind"):

@@ -78,6 +78,9 @@ QUIET_INTENTS = ("off", "stop", "empty", "snooze", "error", "llm_error", "repeat
 # "One sec" is for real waits only. Dec 2026: at 1 s (then half a second) it came before almost every answer, and the
 # answer then had to wait for it to finish: in 77 of 134 turns a finished answer sat waiting, 0.8 s in the middle case.
 STILL_WORKING_AFTER_S = 3.0
+# The sound language (Plan S 4b, soundset.py): a tick this soon after the end of speech when the answer isn't ready, then a
+# quiet hum every HUM_EVERY_S while it works. Only when a sound set has been chosen; never over music.
+ACK_AFTER_S, HUM_AFTER_S, HUM_EVERY_S = 0.3, 1.2, 1.2
 _CORRECTING = re.compile(r"^\W*(no|nope|actually|i meant|that's (wrong|not)|not that|shorter|slower|quieter|louder|"
                          r"too (long|loud|fast|quiet)|a bit)\b", re.I)
 # How sure the wake word must be to cut Buddy off mid-sentence (its own voice comes back through the mic).
@@ -96,6 +99,30 @@ STILL_WORKING = ["One sec.", "Hmm, one sec.", "Just a sec."]
 _ASKING = re.compile(r"\?\s*$|^\W*(who|what|when|where|which|why|how|is|are|was|were|does|do|did)\b", re.I)
 _TELLING = re.compile(r"^\W*(can you|could you|will you|would you|please|set|play|turn|put|make|add|remind|tell|"
                       r"text|email|call|message|check|find|book|show|start|stop|change)\b", re.I)
+
+
+# Plan S 4f: what an unknown voice can say over Buddy to stop it (after Buddy's own sound has been taken out of the mic).
+STOP_OVER_BUDDY = re.compile(r"^\W*(?:(?:hey )?buddy[, ]*)?(?:(?:ok(?:ay)?|right|please|um+|uh+)[, ]*)*"
+                             r"(?:stop|be quiet|quiet|shut up|enough|hold on|wait|hang on|pause|cancel|that's enough)"
+                             r"(?:\W+(?:please|it|that|talking|now|buddy|a (?:sec|second|moment)))*\W*$", re.I)
+BARGE_ONLY_ECHO_DB = -14.0  # after cleaning, this far under what the mic heard: nothing but Buddy's own voice is left
+
+
+async def barge_clean(echo_ref, audio: np.ndarray, enabled: bool = True) -> "tuple[np.ndarray, bool, float]":
+    """(the sound with Buddy's own voice taken out, whether that worked, how loud what's left is against the raw sound in dB)."""
+    if echo_ref is None or not enabled or not echo_ref.recent() or len(audio) < SR // 2:
+        return audio, False, 0.0
+    pcm16 = np.asarray(audio, dtype=np.int16)
+    try:
+        out, info = await asyncio.to_thread(echo_ref.clean, pcm16)
+    except Exception:  # noqa: BLE001 - the raw sound is always good enough to carry on with
+        log.warning("echo removal failed (barge-in)", exc_info=True)
+        return audio, False, 0.0
+    if info.get("lag") is None:
+        return audio, False, 0.0
+    raw = float(np.mean(pcm16.astype(np.float64) ** 2)) + 1e-9
+    left = float(np.mean(out.astype(np.float64) ** 2)) + 1e-9
+    return out, True, float(10 * np.log10(left / raw))
 
 
 def heard_you(text: str) -> str:
@@ -576,11 +603,16 @@ class Session(Mouth):
             self.ring_speech = 0.0
 
     def _barge_listen(self, pcm: np.ndarray, probs: list[float]) -> None:
-        """While Buddy talks: someone talking over it for over half a second, whose voice Buddy knows,
-        cuts it off (no "hey buddy" needed). Its own voice comes back through the mic too, which is why
-        the voice has to be recognised: only people saved on the Your voice tab can do this."""
+        """While Buddy talks: someone talking over it for over half a second cuts it off (no "hey buddy" needed if it's a
+        voice Buddy knows). Its own voice comes back through the mic too: before Plan S 4f only a saved voice could cut in.
+        Now, when the Mac knows what it is sending the radio (echo.py), that sound is taken out first, and what's left can
+        stop Buddy if it says "stop", "quiet" or "hey buddy"."""
         s = self.hub.settings
-        if not (s["barge_in"] or s["sci_fi"]) or not self.hub.voiceid.people:
+        if not (s["barge_in"] or s["sci_fi"]):
+            return
+        echo_ref = getattr(self, "echo", None)
+        can_clean = bool(echo_ref is not None and s.get("echo_removal", True) and echo_ref.recent())
+        if not (self.hub.voiceid.people or can_clean):
             return
         self.barge_buf.append(pcm)
         while sum(len(x) for x in self.barge_buf) > 2 * SR:
@@ -593,22 +625,33 @@ class Session(Mouth):
             asyncio.create_task(self._barge_check(np.concatenate(self.barge_buf)))
 
     async def _barge_check(self, audio: np.ndarray) -> None:
+        cleaned, cleaned_ok, left_db = audio, False, 0.0
         try:
-            who = await self.hub.who_spoke(audio)
-            sure = float(who.get("score", 0)) >= float(self.hub.settings["voice_id_threshold"]) + 0.05
-            words = None
-            if who.get("name") and sure and self.state == "speaking":
-                # A voice it knows isn't enough (Dec 2026: it still cut itself off with nobody talking): the words too.
-                try:
-                    words = await self.hub.stt.transcribe(audio, "", len(audio) / SR)
-                except Exception as e:  # noqa: BLE001
-                    log.info("couldn't check the words said over me: %s", e)
+            cleaned, cleaned_ok, left_db = await barge_clean(getattr(self, "echo", None), audio,
+                                                             self.hub.settings.get("echo_removal", True))
+            if cleaned_ok and left_db < BARGE_ONLY_ECHO_DB:
+                who, sure, words = {}, False, None  # all that came back was Buddy's own voice: nothing to look at
+            else:
+                who = await self.hub.who_spoke(cleaned)
+                sure = float(who.get("score", 0)) >= float(self.hub.settings["voice_id_threshold"]) + 0.05
+                words = None
+                if self.state == "speaking" and ((who.get("name") and sure) or cleaned_ok):
+                    # A voice it knows isn't enough (Dec 2026: it still cut itself off with nobody talking): the words too.
+                    try:
+                        words = await self.hub.stt.transcribe(cleaned, "", len(cleaned) / SR)
+                    except Exception as e:  # noqa: BLE001
+                        log.info("couldn't check the words said over me: %s", e)
         finally:
             self.barge_checking = False
-        real = words is None or intents.says_something_new(words, self.speaking_text)
-        if who.get("name") and sure and real and self.state == "speaking":
-            log.info("cut off: %s talked over me (score %.2f): %r", who["name"], who.get("score", 0), words)
-            self.hub.record("interrupted", session=self.id, by=who["name"], score=who.get("score"))
+        said_new = bool(words) and intents.says_something_new(words, self.speaking_text)
+        known = bool(who.get("name") and sure and (words is None or said_new))
+        # An unknown voice can still stop it, but only by saying so plainly, once the echo is out of the sound.
+        by_word = bool(cleaned_ok and said_new and STOP_OVER_BUDDY.search(intents.strip_wake(words or "") or words or ""))
+        if (known or by_word) and self.state == "speaking":
+            by = who.get("name") or "someone"
+            log.info("cut off: %s talked over me (score %.2f): %r", by, who.get("score", 0), words)
+            self.hub.record("interrupted", session=self.id, by=by, score=who.get("score"), words=words or "",
+                            cleaned=cleaned_ok)
             await self.stop_speaking()
             # Listen from a moment ago, so the words they said over Buddy are kept.
             await self.start_listening(preroll_s=1.6, earcon=False)
@@ -2375,6 +2418,24 @@ class Hub:
             s.turn_running -= 1
             self.finish_timing(timer)  # if Buddy didn't speak (it's already done if it did)
 
+    async def _waiting_cues(self, s: Session, work: "asyncio.Task", speech, ctx: dict) -> None:
+        """While the answer isn't ready: a soft tick after ACK_AFTER_S ("heard you"), then a quiet hum, until it is ready or
+        Buddy starts to speak. A quick answer gets none of it."""
+        if s.cue_pcm("got_it") == b"":
+            return
+
+        def waiting() -> bool:
+            return not work.done() and not (speech and speech.started) and not ctx.get("said_while") \
+                and s.state == "thinking"
+        await asyncio.wait({work}, timeout=ACK_AFTER_S)
+        if not waiting():
+            return
+        await s.cue("got_it")
+        await asyncio.wait({work}, timeout=max(0.0, HUM_AFTER_S - ACK_AFTER_S))
+        while waiting():
+            await s.cue("thinking")
+            await asyncio.wait({work}, timeout=HUM_EVERY_S)
+
     def finish_timing(self, timer: "timing.TurnTimer | None") -> None:
         if timer and self.settings["timing_log"]:
             timer.finish(self.settings.data_dir, self.record)
@@ -2416,6 +2477,7 @@ class Hub:
             speaking = asyncio.create_task(s.speak_stream(speech))
         work = asyncio.create_task(self.brain.handle(text, self.conv, ctx))
         s.reply_task = work
+        cues = asyncio.create_task(self._waiting_cues(s, work, speech, ctx))
         try:
             # Only a properly long wait gets a "one sec" (see STILL_WORKING_AFTER_S).
             done, _ = await asyncio.wait({work}, timeout=STILL_WORKING_AFTER_S)
@@ -2431,6 +2493,9 @@ class Hub:
             log.exception("brain failed")
             reply = Reply("Ah, sorry, something went a bit wrong on my end. Give it another go?", intent="error")
             self.record("error", where="brain", error=str(e))
+        cues.cancel()
+        if reply.intent in ("error", "llm_error"):
+            await s.cue("error")  # the falling pair, then the apology (a no-op until a sound set is chosen)
         if speech is not None and reply.streamed:
             speech.all_written()
         if judge is not None:

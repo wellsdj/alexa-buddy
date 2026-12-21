@@ -376,6 +376,34 @@ class AlarmStore:
             self._changed()
         return a
 
+    def edit(self, alarm_id: str, hhmm: str | None = None, label: str | None = None, repeat: str | list | None = None,
+             date: str | None = None, now: float | None = None) -> Alarm | None:
+        """Change an alarm, reminder or check in place (its id, sound and "then" stay). None if there's no such one."""
+        with self._lock:
+            a = self._items.get(alarm_id)
+            if a is None:
+                return None
+            if label is not None:
+                a.label = label.strip()
+            if hhmm or repeat is not None or date:
+                if hhmm:
+                    h, m = (int(x) for x in hhmm.split(":"))
+                    if not (0 <= h < 24 and 0 <= m < 60):
+                        raise ValueError("time out of range")
+                    hhmm = f"{h:02d}:{m:02d}"
+                else:
+                    hhmm = a.time or self.now_local(a.at).strftime("%H:%M")
+                days = parse_days(repeat) if repeat is not None else a.days
+                if days and not date:
+                    a.time, a.days, a.at = hhmm, days, 0.0
+                else:
+                    a.time, a.days = "", []
+                    a.at = self.next_time_for(hhmm, now, date)
+                a.rings = 0
+            self._save()
+        self._changed()
+        return a
+
     def set_then(self, alarm_id: str, then: str) -> None:
         with self._lock:
             a = self._items.get(alarm_id)

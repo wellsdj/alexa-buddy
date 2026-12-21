@@ -141,7 +141,7 @@ def test_groq_and_claude_share_one_voice_word_for_word():
     from buddy import brain, personality
     assert personality.VOICE in brain.SYSTEM_STATIC
     assert personality.VOICE in smalltalk.PERSONA.format(name="Buddy")
-    for must in ("dry wit", "teasing", "mock drama", "merely friendly is a miss", "no jokes when they're upset"[:12], "Keep it clean"):
+    for must in ("dry wit", "teasing", "mock drama", "Commands", "no jokes when they're upset"[:12], "Keep it clean"):
         assert must in smalltalk.PERSONA
 
 

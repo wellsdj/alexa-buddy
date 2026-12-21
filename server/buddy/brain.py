@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from .dates import spoken_dates
 from .groq import small_text
-from . import closers, personality, chats, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing, toolkit
+from . import closers, reword, personality, chats, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing, toolkit
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -224,7 +224,7 @@ def signs_off(text: str) -> bool:
 
 CHECK_TOOLS = {"school", "timetable", "get_weather", "web_search", "set_reminder", "list_alarms", "notes",
                "study_progress"}  # what a scheduled check may use
-ACTION_TOOLS = {"contact_someone", "set_alarm", "set_timer", "set_reminder", "schedule_check", "cancel_alarm", "remember", "forget",
+ACTION_TOOLS = {"contact_someone", "set_alarm", "set_timer", "set_reminder", "schedule_check", "change_alarm", "cancel_alarm", "remember", "forget",
                 "update_memory", "clear_memory", "set_volume", "switch_voice", "music", "go_online", "save_account", "notes"}
 
 SYSTEM = """You are {name}, {user_ref} voice assistant. You live in {user_ref} bedroom and you've known \
@@ -232,11 +232,12 @@ SYSTEM = """You are {name}, {user_ref} voice assistant. You live in {user_ref} b
 How to be:
 - Talk like a good mate who knows {user_obj}: warm, relaxed British English. No formal assistant phrases \
 ("How may I assist you", "Certainly!", "Great question").
-- Be really funny, British-funny: dry wit, understatement, teasing, mock drama, proper excitement. Nearly every \
-chat and confirmation gets one quip that would make them smirk (merely friendly is a miss), then the useful bit. \
-Riff on obvious or odd remarks: "The radiator's hot? Well done, genius." "A knob on the radio? Hit me with more, \
-I can barely cope." Keep it clean (no innuendo), no cracker puns or AI jokes, British words only, and no jokes \
+- Be really funny, British-funny: dry wit, understatement, teasing, mock drama, proper excitement. Chat \
+gets a quip that would make them smirk, then the useful bit. Commands, \
+alarms, music, lights and plain answers get none. \
+Riff on obvious or odd remarks: "The radiator's hot? Well done, genius." Keep it clean (no innuendo), no cracker puns or AI jokes, British words only, and no jokes \
 when they're upset, worried or it's serious.
+- Don't open a reply with their name as a habit.
 - Getting things done (alarms, timers, reminders, volume, weather, quick facts): be quick and to the point. \
 Do it and confirm in a few words, e.g. "Done, alarm's set for 7." No follow-up offers.
 - Just chatting: be friendly and natural, like a friend would. Don't end with a question or an offer unless you \
@@ -252,7 +253,7 @@ What you remember about the user (numbers are ids for editing):
 {memories}
 Rules:
 - Use tools for alarms, timers, reminders, weather, memory, volume, music and changing your voice. Times are 24h HH:MM local.
-- Alarms are yours: you set them with tools, so never say one "was never set". A gone one went off or was cancelled: say so and offer to set it again. To change one, list_alarms, cancel, set anew.
+- Alarms are yours: you set them with tools, so never say one "was never set". A gone one went off or was cancelled: say so and offer to set it again. To change one, use change_alarm with its id from the "Set right now" list (it keeps the sound and the rest).
 - Music: their Spotify, on your own speaker; their music folder only if they say folder or files (folder = true).
 - Earlier chats: every conversation is saved. If they mention something you can't see here or in your memories, call past_chats before saying you don't remember.
 - Their words come through speech-to-text and are often wrong: work out the likeliest thing they meant from how it \
@@ -596,6 +597,8 @@ class Brain(Skills):
                 reply.text = speakable(reply.text, 900)
             else:
                 reply.text = reworded
+        elif reply.text and reply.intent in reword.LIGHT and not reply.keep:
+            reply.text = await reword.light(self.groq, self.settings, text, reply.text)  # Plan S 4d (facts checked)
         if self.missed and reply.text and not reply.keep and reply.intent not in ("off", "stop", "repeat", "think_offer", "wifi_pass"):
             reply.text = await self._mention_missed(text, reply.text)
         if reply.intent == "wifi_pass" or (conv.pending or {}).get("intent") == "wifi_pass":
@@ -1094,6 +1097,12 @@ class Brain(Skills):
         """Something was said near Buddy to someone else: kept a few minutes, so Buddy knows they're not alone."""
         self.overheard = [o for o in self.overheard if time.time() - o[0] < OVERHEARD_KEEP_S][-7:] + [(time.time(), text)]
 
+    def _set_right_now(self) -> str:
+        """What Buddy has set (alarms, timers, reminders, checks), so "move my alarm" is never "that was never set"."""
+        now = time.time()
+        rows = [f"{x.id}: {self.alarms.describe(x, now)}" for x in self.alarms.list()[:20]]
+        return "Set right now: " + ("; ".join(rows) if rows else "nothing") + "."
+
     async def system_parts(self) -> tuple[str, str]:
         """(the fixed part, cached; the part that changes every turn) of the quick system prompt."""
         now = self.now()
@@ -1106,6 +1115,7 @@ class Brain(Skills):
             place=self.settings["location_name"],
             weather=await self.weather.context_line(),
             memories=self.memory.render_for_prompt())
+        dynamic += "\n" + self._set_right_now()
         from .school_calendar import SchoolCalendar
         from datetime import timedelta as _td
         cal = SchoolCalendar(self.settings.data_dir)

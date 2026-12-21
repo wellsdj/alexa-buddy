@@ -96,3 +96,18 @@ def offers(text: str) -> bool:
     """Does it end with an offer ("Want a longer one next?")? Then Buddy listens softly, in case it's a yes."""
     last = last_sentence(drop_filler(text))
     return last.endswith("?") and bool(_OFFER.match(last))
+
+
+# Plan S 4c: not every reply opens with their name ("Wells, the capital is Canberra."). It is said when it means something
+# (a greeting, someone being cheered up, a set line), never as a habit on the front of an answer.
+def drop_name_opener(text: str, name: str) -> str:
+    """The answer without a habitual "Wells," / "Right, Wells," / "Alright Wells -" on the front. Left alone when
+    nothing else is said ("Wells!") or the name is part of the sentence ("Wells is the one who asked")."""
+    if not name or not text:
+        return text
+    m = re.match(r"^\s*(?:(?:right|ok(?:ay)?|alright|well|so|hey|hi|look|listen|sure|yes|yeah)[,!.]?\s+)?"
+                 + re.escape(name) + r"\s*[,!.:\-–—]+\s+(?=\S)", text, re.I)
+    if not m:
+        return text
+    rest = text[m.end():]
+    return rest[:1].upper() + rest[1:] if rest else text

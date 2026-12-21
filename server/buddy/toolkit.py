@@ -18,7 +18,7 @@ import json
 import re
 
 # Tools that every turn can use (the order Claude sees them in; kept steady so the cache can be reused).
-CORE = ("set_alarm", "set_timer", "set_reminder", "list_alarms", "cancel_alarm", "get_weather", "remember", "forget",
+CORE = ("set_alarm", "set_timer", "set_reminder", "list_alarms", "change_alarm", "cancel_alarm", "get_weather", "remember", "forget",
         "update_memory", "set_volume", "music", "go_quiet", "drop_topic", "timetable", "school", "web_search",
         "think_harder")
 

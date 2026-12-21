@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import spend
+from . import soundset, spend
 from .audio import pcm_to_wav
 from .config import DATA_DIR, SECRET_KEYS, WEB_DIR, Settings
 from .hub import Hub, Session
@@ -638,6 +638,22 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         else:
             hub.guard.end_quiet()
         return {"mode": hub.guard.status_text(), "strict": hub.guard.mood().strict}
+
+    # ---------- Plan S 4a: listen to the sound sets and choose one ----------
+    @app.get("/sounds")
+    async def sounds_page():
+        return FileResponse(WEB_DIR / "sounds.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/sound_files")
+    async def sound_files():
+        return {"sets": soundset.sets(), "cues": list(soundset.CUES), "current": settings["sound_set"]}
+
+    @app.get("/api/sound_files/{name}/{cue}.wav")
+    async def sound_file(name: str, cue: str):
+        data = soundset.wav(name, cue)
+        if not data:
+            raise HTTPException(404, "No such sound.")
+        return Response(data, media_type="audio/wav")
 
     # ---------- Plan S 3b: what Buddy misheard and what you meant (delete a pair that's wrong) ----------
     @app.get("/misheard")

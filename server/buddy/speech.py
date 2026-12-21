@@ -157,6 +157,7 @@ class SpeechStream:
         """allowed: the "was that said to me?" check. The answer is written and turned into sound while it runs, so
         it's ready to go, but nothing is played until the check is over (and nothing at all if it says no)."""
         self.hub = hub
+        self._claude_began = False  # Claude's own first sentence has been seen (a set greeting before it doesn't count)
         self.allowed = allowed
         self.timer = timer
         self.live = live  # a warm WebSocket, if one was opened when the wake word fired
@@ -264,6 +265,9 @@ class SpeechStream:
             if closers.is_narration(s):  # "let me search deeper": not said, just get on with it
                 self.dropped_filler += 1
                 return
+            if not self._claude_began:  # not every answer opens with their name (Plan S 4c)
+                self._claude_began = True
+                s = closers.drop_name_opener(s, getattr(getattr(self.hub, "settings", None), "get", lambda *_: "")("user_name", ""))
             gate = self.claim_gate
             if gated and gate is not None:
                 if gate.say is None:
