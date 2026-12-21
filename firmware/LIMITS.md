@@ -125,7 +125,7 @@ Budgets (in `memory_plan.h`, checked by the tests and on the board):
 | PSRAM isn't working | built without `PSRAM=opi` | build with `firmware/build.sh` only |
 | big buffers had to use internal RAM | PSRAM missing or full | as above; check `BUDGET_BIG_KB` |
 | a task has little stack to spare | big local arrays, deep calls, `String` building | raise its row in the plan, or move the array to `memBig` |
-| main loop stalled | slow work in `loop()` | move it into a task |
+| main loop stalled | slow work in `loop()` | move it into a task. The warning now names the step (`usb`, `socket`, `mic send`, `speaker checks`, `button`, `alarms`, `connection`, `wifi`, `sd test`, `stats`, `lights`): `lap()` times each step of `loop()` |
 | mic block too slow / core busy / echo cancelling switched off | too much per-block work | lighten it, move it to the other core, or do it on the Mac |
 | program near its slot size | big libraries or embedded data | drop libraries; put data in the flash filesystem |
 | SD card / settings store nearly full | uploads failing; too much in `Preferences` | let it upload; move lists to the SD card |
@@ -138,6 +138,15 @@ Budgets (in `memory_plan.h`, checked by the tests and on the board):
 3. Run the tests. Build with `firmware/build.sh`. Bump `FW_VERSION` in the same change.
 4. Flash with `firmware/flash.sh`, then read the board log (`[mem]`, `[cpu]`) and `/api/board_health`.
 5. If any budget is more than 75% used, say so in the commit message and decide what moves next.
+
+## Why `loop()` used to stall (1.8.14)
+
+The web-socket library waits up to 5 s for the rest of a message that arrives in pieces, and up to 5 s to connect, and
+`loop()` waits with it (button, lights, alarms and the microphone all stand still). `build.sh` now builds it with
+`WEBSOCKETS_TCP_TIMEOUT=1500`, so the worst freeze is 1.5 s, and the microphone buffer holds 2 s (it was 0.5 s) so a slow
+second on the network drops nothing. The cost: +48 KB of PSRAM (about 740 KB of the 6144 KB budget in use), about 10 bytes
+of internal RAM, and 11 clock reads per pass of `loop()`.
+Still to do if stalls remain after this: run the socket in its own task (a bigger change: the library isn't thread-safe).
 
 ## Building and flashing
 

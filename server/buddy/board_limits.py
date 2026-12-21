@@ -58,7 +58,8 @@ def check(info: dict, prev: dict | None = None) -> list[dict]:
                       "give that task a bigger stack in memory_plan.h, or move big local arrays out of it"))
     loop_ms = info.get("loop_max_ms")
     if loop_ms is not None and loop_ms > MAX_LOOP_MS:
-        out.append(_w("medium", f"the main loop stalled for {loop_ms} ms (button, network and lights wait on it)",
+        part = f", mostly in its {info['loop_part']} step" if info.get("loop_part") and info.get("loop_part_ms", 0) > MAX_LOOP_MS // 2 else ""
+        out.append(_w("medium", f"the main loop stalled for {loop_ms} ms{part} (button, network and lights wait on it)",
                       "move slow work (SD card, network, long sums) into its own task; see firmware/LIMITS.md"))
     for core in ("cpu0", "cpu1"):
         busy = info.get(core)
@@ -102,7 +103,7 @@ def summary(info: dict) -> dict:
             "psram": info.get("psram"), "psram_free_kb": kb("psram_free"),
             "least_stack_spare": f"{info.get('stack_min')} bytes ({info.get('stack_task')})"
             if info.get("stack_min") is not None else None,
-            "slowest_loop_ms": info.get("loop_max_ms"), "cpu_core0_pct": info.get("cpu0"),
+            "slowest_loop_ms": info.get("loop_max_ms"), "slowest_loop_part": info.get("loop_part"), "cpu_core0_pct": info.get("cpu0"),
             "cpu_core1_pct": info.get("cpu1"), "busiest_task": info.get("cpu_top"),
             "slowest_mic_block_ms": None if info.get("mic_max_us") is None else round(info["mic_max_us"] / 1000, 1), "program_kb": info.get("app_kb"),
             "program_slot_kb": info.get("app_slot_kb"), "sd_free_mb": info.get("sd_free_mb"),

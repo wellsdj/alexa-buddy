@@ -59,6 +59,14 @@ class Store:
         r = self.report
         return r.spoken() if r.problems and not r.told and time.time() - r.at < 36 * 3600 else ""
 
+    def add_problem(self, text: str) -> None:
+        """Something noticed during the day that couldn't be said at the time (night, nobody about): said this morning."""
+        r = self.report
+        if text not in r.problems:
+            r.problems.append(text)
+        r.told, r.at = False, time.time()
+        self.save(r)
+
     def mark_told(self) -> None:
         self.report.told = True
         self.save(self.report)

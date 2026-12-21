@@ -31,7 +31,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.13"
+#define FW_VERSION "1.8.14"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -206,6 +206,20 @@ static void logMem(const char *when) {
 
 // ---- how close the board is to its limits (memory, CPU, storage). See firmware/LIMITS.md.
 static TaskHandle_t taskMic, taskPlay, taskAec, taskRec, taskUpload, taskLoop;
+// Which part of loop() was slowest since the last stats message, so a stall names its cause instead of only its length.
+enum LoopPart { LP_USB, LP_SOCKET, LP_MIC, LP_SPEAKER, LP_BUTTON, LP_ALARMS, LP_CONNECT, LP_WIFI, LP_SD, LP_STATS, LP_LIGHTS, LP_COUNT };
+static const char *const LOOP_PART_NAME[LP_COUNT] = {"usb", "socket", "mic send", "speaker checks", "button", "alarms", "connection", "wifi", "sd test", "stats", "lights"};
+static uint32_t partMaxMs[11];
+static_assert(LP_COUNT == 11, "partMaxMs needs one slot per LoopPart");
+// A lap timer: lap(X) ends the part that was running and starts part X (lap(LP_COUNT) just ends it).
+static uint32_t lapAt = 0;
+static int lapPart = LP_COUNT;
+static inline void lap(int next) {
+  uint32_t now = millis();
+  if (lapPart < LP_COUNT && now - lapAt > partMaxMs[lapPart]) partMaxMs[lapPart] = now - lapAt;
+  lapAt = now;
+  lapPart = next;
+}
 static volatile uint32_t loopMaxMs = 0;  // longest single pass of loop() since the last stats message
 static int32_t sdFreeMb = -1;            // measured when the card is mounted (-1 = no card)
 // CPU. Audio arrives in 20 ms blocks: each must be dealt with in well under 20 ms, or the mic task never rests,
@@ -329,6 +343,13 @@ static void addHealth(JsonDocument &doc) {
   doc["stack_min"] = stackLeast(&who);
   doc["stack_task"] = who;
   doc["loop_max_ms"] = loopMaxMs;
+  {  // the slowest part of loop() since the last report
+    int worst = 0;
+    for (int i = 1; i < LP_COUNT; i++)
+      if (partMaxMs[i] > partMaxMs[worst]) worst = i;
+    doc["loop_part"] = LOOP_PART_NAME[worst];
+    doc["loop_part_ms"] = partMaxMs[worst];
+  }
   doc["mic_max_us"] = micMaxUs;
   doc["aec_skipped"] = aecSkipped;
   // Echo cancelling, in every report (until 1.8.12 only on connecting, so it always read as switch-on did).
@@ -1214,6 +1235,18 @@ static void tryNextNetwork() {
   WiFi.begin(s.c_str(), p.length() ? p.c_str() : nullptr);
 }
 
+static const char *resetReasonName() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_SW: case ESP_RST_USB: case ESP_RST_JTAG: return "restart";
+    case ESP_RST_DEEPSLEEP: return "wake";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_PANIC: return "crash";
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "watchdog";
+    default: return "other";
+  }
+}
+
 static void sendHello() {
   JsonDocument doc;
   doc["type"] = "hello";
@@ -1224,6 +1257,7 @@ static void sendHello() {
   addHealth(doc);
   doc["muted"] = micMuted;
   doc["uptime"] = millis() / 1000;  // lets the server tell switching on from a Wi-Fi reconnect
+  doc["reset"] = resetReasonName();  // why the board started: "power on", "crash", "watchdog", "brownout"...
   doc["sd"] = sdOk;
   doc["recording"] = (bool)recording;
   doc["ssid"] = WiFi.SSID();
@@ -1964,6 +1998,7 @@ static void sendStats() {
     logOut.printf("[cpu] busy: core 0 %u%%, core 1 %u%%, top %s %u%%, slowest mic block %lu us (budget %d)\n",
                   cpuBusy[0], cpuBusy[1], cpuTop, cpuTopPct, (unsigned long)micMaxUs, MIC_BLOCK_BUDGET_US);
   loopMaxMs = 0;
+  memset(partMaxMs, 0, sizeof(partMaxMs));
   micMaxUs = 0;
   doc["uptime"] = millis() / 1000;
   doc["dropped_rec"] = droppedRec;
@@ -2096,9 +2131,13 @@ void setup() {
 void loop() {
   uint32_t loopStart = millis();
   bool longJob = false;  // the SD test is meant to take a while: don't count it
+  lap(LP_USB);
   readUsb();
+  lap(LP_SOCKET);
   pumpSocket();
+  lap(LP_MIC);
   pumpMic();
+  lap(LP_SPEAKER);
   if (!replyPinsChecked && replySamples > 8000) {  // half a second into a reply: is it reaching the pins?
     replyPinsChecked = true;
     speakerPinCheck("while playing");
@@ -2115,13 +2154,20 @@ void loop() {
     JsonDocument doc;
     doc["type"] = "playback_done";
     doc["seq"] = acceptSeq;
+    doc["peak"] = (int)replyPeak;  // the loudest sample that went to the amplifier: 0 means nothing reached it
+    doc["dropped"] = (unsigned long)(droppedSpk - replyDropped);
     sendJson(doc);
   }
   canUpload = wsConnected && serverState == "idle";
+  lap(LP_BUTTON);
   handleButton();
+  lap(LP_ALARMS);
   checkAlarms();
+  lap(LP_CONNECT);
   maintainConnection();
+  lap(LP_WIFI);
   wifiTasks();
+  lap(LP_SD);
   if (wantSdTest) {
     wantSdTest = false;
     sdTestRunning = true;
@@ -2130,10 +2176,13 @@ void loop() {
     sdTestRunning = false;
     longJob = true;
   }
+  lap(LP_STATS);
   sendStats();
   updateHeartbeat();
+  lap(LP_LIGHTS);
   updateLed();
   stripUpdate();
+  lap(LP_COUNT);
   uint32_t took = millis() - loopStart;
   if (!longJob && took > loopMaxMs) loopMaxMs = took;
   delay(1);

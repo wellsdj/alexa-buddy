@@ -8,7 +8,9 @@ FQBN="esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,FlashMode=qio,PartitionScheme=
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 LOG="$OUT/compile.log"
-if ! arduino-cli compile --fqbn "$FQBN" --output-dir "$OUT" buddy >"$LOG" 2>&1; then
+# The web-socket library waits up to 5 s for a late piece of a message (and to connect): all of loop() waits with it.
+# 1.5 s is plenty on a home network, and caps the freeze (see LIMITS.md, "loop() never waits").
+if ! arduino-cli compile --fqbn "$FQBN" --build-property "compiler.cpp.extra_flags=-DWEBSOCKETS_TCP_TIMEOUT=1500" --output-dir "$OUT" buddy >"$LOG" 2>&1; then
   cat "$LOG"; echo; echo "Build failed (above)."; exit 1
 fi
 grep -E "^Sketch uses|^Global variables" "$LOG"

@@ -226,6 +226,8 @@ class Session(Mouth):
         self.sound_until = 0.0  # a sound effect is playing until then
         self.woken = False  # this listen started with "hey buddy" (not a follow-up)
         self.cut_in = False  # this listen started by cutting in while Buddy talked
+        self.sent_peak = 0  # the loudest sample sent to the board for the sound now playing
+        self.silent_replies = 0  # replies in a row that played as all zeros (nothing reached the radio)
         self.mic_seen_at = 0.0  # when the last block of mic sound arrived...
         self.mic_live_at = time.time()  # ...and when one last had any sound in it (all zeros = a wiring problem)
         self.heard_conf = None  # how sure the ears were of the last turn's words
@@ -275,6 +277,7 @@ class Session(Mouth):
     async def send_json(self, msg: dict) -> None:
         if msg.get("rate") and "seq" in msg:  # the start of a sound: its sample rate (for the echo filter's copy)
             self.out_rate = int(msg["rate"])
+            self.sent_peak = 0  # (and the loudest sample of it sent so far, to compare with what the board played)
         try:
             async with self.send_lock:
                 await self.ws.send_text(json.dumps(msg))
@@ -284,6 +287,8 @@ class Session(Mouth):
     async def send_audio(self, seq: int, pcm: bytes) -> None:
         try:
             self.echo.add(pcm, self.out_rate)  # what the radio is about to play: the mic will hear it again
+            if len(pcm) > 1:
+                self.sent_peak = max(self.sent_peak, int(np.abs(np.frombuffer(pcm[:len(pcm) - len(pcm) % 2], "<i2")).max()))
         except Exception:  # noqa: BLE001 - keeping a copy must never get in the way of playing it
             log.debug("couldn't keep a copy of the sound for echo removal", exc_info=True)
         async with self.send_lock:
@@ -832,6 +837,7 @@ class Session(Mouth):
             self.info = {k: v for k, v in msg.items() if k != "type"}
             self.hub.check_board_limits(self, None)
             await self.hub.greet(self)
+            self.hub._soon(self.hub.board_started(self, str(msg.get("reset") or "")))
             if msg.get("wifi_join"):
                 self.hub._soon(self.hub.wifi_join_result(self, msg))
         elif t == "wifi_list":
@@ -846,6 +852,7 @@ class Session(Mouth):
         elif t == "playback_done":
             if msg.get("seq") in (None, self.seq):
                 self.playback_done.set()
+                self.hub._soon(self.hub.sound_reached_the_radio(self, msg))
         elif t == "audio_mode":
             self.hands_free = bool(msg.get("on"))
             if not self.hands_free and self.state == "listening" and not self.ptt:
@@ -898,6 +905,7 @@ class Hub:
         self.wakes = wakeguard.WakeLog(settings.data_dir)  # every wake decision and why (this Mac only)
         self.vocab = vocab.Vocabulary.load(settings.data_dir / "vocab.json")  # his own words (Plan S 3a), rebuilt nightly
         self.selfcheck = selfcheck.Store(settings.data_dir / "selfcheck.json")  # the 3am look-over (Plan S 5)
+        self._warned: dict[str, float] = {}  # when each early warning was last given (Plan S 6)
         self.turns = turns.TurnBook(settings.data_dir / "turns.jsonl")  # the black box (Plan S 5): /turns
         self.misheard = misheard.MisheardStore(settings.data_dir / "misheard.json")  # heard -> meant pairs (Plan S 3b)
         self.asked_who: dict | None = None  # asked a new voice "who's this?": their held answer and voice
@@ -1250,6 +1258,47 @@ class Hub:
         return results
 
     # ---- 1.4: check yourself, and the morning / evening moments (data only: no Claude, no tokens) ----
+    RESTART_REASONS = {"crash": "it crashed", "watchdog": "it got stuck and its watchdog reset it",
+                       "brownout": "its power dipped, so check the USB power supply and cable"}
+
+    async def board_started(self, s: Session, reason: str) -> None:
+        """The desk unit says why it started. Switching on and restarts you asked for are normal; a crash is not."""
+        why = self.RESTART_REASONS.get(reason)
+        if why:
+            await self.warn("restart", f"The desk unit restarted by itself: {why}.")
+
+    async def sound_reached_the_radio(self, s: Session, msg: dict) -> None:
+        """Every reply says the loudest sample that went to the amplifier. A spoken reply that is all zeros twice running
+        means no sound is leaving the board: it can't tell you out loud, so the page and this morning's summary do."""
+        if "peak" not in msg or s.role != "device" or s.sent_peak < 1000:  # (only when real sound was sent)
+            return
+        s.silent_replies = s.silent_replies + 1 if int(msg.get("peak") or 0) == 0 else 0
+        if s.silent_replies >= 2:
+            await self.warn("no_sound", "The last two things I said never reached the radio: nothing came out of the "
+                                        "desk unit's speaker output. Check the radio cable and the amplifier's wires.", speak=False)
+
+    async def check_mic_alive(self) -> None:
+        for f in selfcheck.mic_finding([x for x in self.sessions.values() if x.role == "device"]):
+            await self.warn("mic", f.detail[:1].upper() + f.detail[1:] + ".")
+
+    WARN_EVERY_S = 6 * 3600  # the same early warning is not repeated for this long
+
+    async def warn(self, kind: str, text: str, speak: bool = True) -> bool:
+        """An early warning (Plan S 6): shown on the page and logged always; spoken only when someone is about and it
+        isn't the quiet hours, otherwise kept for this morning's summary. Each kind at most once every few hours."""
+        now = time.time()
+        if now - self._warned.get(kind, 0.0) < self.WARN_EVERY_S:
+            return False
+        self._warned[kind] = now
+        self.record("warning", kind=kind, text=text)
+        await self.broadcast_ui({"type": "event", "kind": "warning", "text": text})
+        s = next(iter(self.devices()), None)
+        if speak and s is not None and self.awake and not s.evening_quiet():
+            if await self.announce(s, text, note="(An early warning about myself, said on my own.)"):
+                return True
+        self.selfcheck.add_problem(text)
+        return True
+
     def rollback(self) -> bool:
         """Put the last kept version back and restart (server/rollback.sh). False: nothing kept to go back to."""
         from .skills.release import start_rollback
@@ -2195,6 +2244,7 @@ class Hub:
                     await self.prepare_weather()  # keep it fresh through the day
                 if now.hour >= 5 and self.ainews.state.get("day") != today:
                     await self.ainews.refresh()  # free public lists, once a day
+                await self.check_mic_alive()
                 if now.hour >= 7:
                     await self.deliver_selfcheck()
                 if now.hour >= 19:
