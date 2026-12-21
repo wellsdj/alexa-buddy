@@ -279,7 +279,7 @@ def scifi_switch(text: str) -> Intent | None:
 
 
 # "What update / version number are you on?", however it's put, with the usual "um" and "okay" in front.
-_UPD = r"(update|version)( number| version| update)?( of buddy)?"
+_UPD = r"(?:(?:software|app|buddy'?s?) )?(update|version)( number| version| update)?( of buddy)?"
 _FILLER = re.compile(r"^((um+|uh+|er+|hmm+|okay|ok|so|right|and|well|yeah|please|buddy|can you|could you|"
                      r"can you tell me|could you tell me|do you know)[, ]+)+")
 _UPDATE_NUMBER = re.compile(

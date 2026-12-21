@@ -205,6 +205,60 @@ def explain_setup(conv, settings) -> str:
     return now + " You can say \"use Sonnet for that\" or \"use Sonnet for the rest of this chat\"."
 
 
+# ---------- notes that contradict what Buddy knows about itself ----------
+# Dec 2026: an old memory note made Buddy say "my version number is zero point one" for days, and another made it say
+# there was no sci-fi mode. What Buddy is, is known from the code (version.py, the modes), never from a remembered chat,
+# so memory drops any note (or part of a note) that says otherwise.
+
+_NUM = (r"(?:\d+(?:\.\d+)?|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)"
+        r"(?: point (?:zero|oh|one|two|three|four|five|six|seven|eight|nine|\d+))?)")
+_VERSION_CLAIM = re.compile(rf"\bversion(?: number)?\b(?:\W+\w+){{0,4}}?\W+({_NUM})\b", re.I)
+_ABOUT_BUDDY = re.compile(r"\bbuddy\b|\bits version\b|\byour version\b|\bthe assistant\b|\bthe voice assistant\b", re.I)
+_NO_VERSION = re.compile(r"\bno version number\b|\b(?:every|each) (?:update|release)\b[^.;]{0,40}\bnew version number\b",
+                         re.I)
+_NO_SCIFI = re.compile(
+    r"\bno sci-?\s?fi mode\b|"
+    r"sci-?\s?fi mode\b[^.;]{0,25}\b(?:doesn'?t|does not|isn'?t|is not|can'?t|cannot|can not|won'?t) "
+    r"(?:exist|be turned on|be switched on|be switched|be turned|work|available|a thing|there)|"
+    r"\b(?:can'?t|cannot|can not|unable to|doesn'?t know how to) (?:turn|switch|put) (?:on |the )?sci-?\s?fi mode", re.I)
+_SPLIT = re.compile(r"(;\s+|(?<=[.!?])\s+)")
+
+
+def _current_version_forms() -> set[str]:
+    n = version.UPDATE_NUMBER
+    major = n.split(".")[0]
+    words = {"0": "zero", "1": "one", "2": "two", "3": "three", "4": "four", "5": "five"}
+    forms = {n, major, n.replace(".", " point "), f"{major} point 0"}
+    if major in words:
+        forms |= {words[major], f"{words[major]} point zero", f"{words[major]} point oh"}
+    return {f.lower() for f in forms}
+
+
+def contradicts_facts(clause: str) -> bool:
+    """One sentence of a note says something about Buddy's version or modes that isn't so."""
+    if _NO_VERSION.search(clause) or _NO_SCIFI.search(clause):
+        return True
+    if _ABOUT_BUDDY.search(clause):
+        for m in _VERSION_CLAIM.finditer(clause):
+            if m.group(1).lower() not in _current_version_forms():
+                return True
+    return False
+
+
+def clean_note(text: str) -> str:
+    """The note without any part that contradicts what Buddy knows ("" if nothing true is left). A note with nothing
+    wrong in it comes back exactly as it was."""
+    pieces = _SPLIT.split(text or "")
+    clauses = list(zip(pieces[0::2], pieces[1::2] + [""]))
+    kept = [(c, d) for c, d in clauses if not contradicts_facts(c)]
+    if len(kept) == len(clauses):
+        return text
+    if not kept:
+        return ""
+    out = "".join(c + (d or " ") for c, d in kept[:-1]) + kept[-1][0]
+    return out if out.rstrip().endswith((".", "!", "?")) else out.rstrip() + "."
+
+
 # ---------- the fact sheet (the about_me tool) ----------
 
 def fact_sheet(brain, conv, topic: str = "all") -> str:
@@ -273,6 +327,13 @@ def fact_sheet(brain, conv, topic: str = "all") -> str:
         "when he asks for the folder.",
         "- The web page (Buddy's controls, the progress website) runs on the Mac too.",
     ])
+    parts["modes"] = "\n".join([
+        "YOUR MODES (you do have these; never say you don't):",
+        f"- Sci-fi mode (right now: {'on' if s['sci_fi'] else 'off'}): they say \"sci-fi mode on\" or \"sci-fi mode off\". "
+        "On, they can talk over you without \"hey buddy\", long jobs run in the background, you speak up when "
+        "something matters, plan days and do a few things on the Mac.",
+        "- Quiet mode: \"be quiet for an hour\" (or a time): you stay silent until it ends, or \"quiet mode off\".",
+    ])
     insight = ""
     if getattr(brain, "insight", None):
         try:
@@ -283,7 +344,7 @@ def fact_sheet(brain, conv, topic: str = "all") -> str:
     from .skills import TOOLS
     parts["abilities"] = "WHAT YOU CAN DO (your tools; some show only when needed, via more_tools):\n" + "\n".join(
         f"- {t['function']['name']}: {_first_sentence(t['function']['description'])}" for t in TOOLS)
-    order = ("hardware", "models", "voice", "last_answer", "costs", "health", "abilities")
+    order = ("hardware", "modes", "models", "voice", "last_answer", "costs", "health", "abilities")
     if topic in parts:
         return parts[topic]
     if topic == "settings":

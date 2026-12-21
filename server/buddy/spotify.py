@@ -168,7 +168,14 @@ class Spotify:
             if r.status_code == 403 and "PREMIUM" in (reason + msg).upper():
                 raise SpotifyError("Spotify isn't letting me in just yet. It says the account needs Premium, and "
                                    "it can take a few hours to notice. Let's try again a bit later.")
-            raise SpotifyError(f"Spotify error {r.status_code}: {msg or reason}")
+            if r.status_code == 403 and path.startswith("/me/player") and "restriction violated" in (reason + msg).lower():
+                # Spotify refusing a command because it's already so ("play" while it plays): nothing's wrong, and the
+                # callers check what really happened. Never read out (20 Dec 2026: "Spotify error 403 ... Restriction
+                # violated").
+                log.info("spotify: harmless refusal on %s: %s", path, msg or reason)
+                return None
+            log.warning("spotify: %s %s -> %s", method, path, self.last_error)
+            raise SpotifyError(_friendly(r.status_code))
         try:
             return r.json()
         except ValueError:  # Dec 2026: pause and play answer 200 with a body that isn't JSON; it worked
@@ -601,6 +608,15 @@ class Spotify:
             return "Nothing's playing on Spotify right now."
         artists = ", ".join(a["name"] for a in item.get("artists", [])[:2])
         return f"This is {item['name']} by {artists}." if artists else f"This is {item['name']}."
+
+
+def _friendly(status: int) -> str:
+    """What to say when Spotify refuses something: never its status code or its wording (that's kept in last_error)."""
+    if status == 429:
+        return "Spotify's asking me to slow down. Give it a few seconds and try again."
+    if status >= 500:
+        return "Spotify's having a wobble at their end. Try again in a moment?"
+    return "Spotify wouldn't do that just now. Try again in a moment?"
 
 
 LIKED = {"likedsongs", "likes", "likedmusic", "favouritesongs", "savedsongs", "likedones"}

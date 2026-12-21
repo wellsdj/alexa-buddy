@@ -94,6 +94,30 @@ class MemoryStore:
             self._items[m.id] = m
         self._next_id = max([raw.get("next_id", 1)] + [m.id + 1 for m in self._items.values()])
         self.last_compaction = raw.get("last_compaction", 0.0)
+        self._drop_wrong_facts()
+
+    def _drop_wrong_facts(self) -> None:
+        """Notes that say something untrue about Buddy itself (its version, its modes) go, or lose the wrong part:
+        what Buddy is, is known from its own code, not from a remembered chat (see selfknow.clean_note)."""
+        from .selfknow import clean_note
+        fixes = {}
+        for m in self._items.values():
+            if m.pinned or m.source == "user":  # something they asked it to keep is theirs to change
+                continue
+            cleaned = clean_note(m.text)
+            if cleaned != m.text:
+                fixes[m.id] = cleaned
+        if not fixes:
+            return
+        self.backup("facts")
+        for mid, cleaned in fixes.items():
+            log.info("memory: note %d said something untrue about Buddy itself: %s", mid,
+                     "dropped" if not cleaned else "the wrong part removed")
+            if cleaned:
+                self._items[mid].text = cleaned
+            else:
+                del self._items[mid]
+        self._save()
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,6 +197,11 @@ class MemoryStore:
         """Returns (memory, created). Near-duplicates update the existing memory instead."""
         text = text.strip().rstrip(".") + "."
         category = category if category in CATEGORIES else "other"
+        if not pinned and source != "user":
+            from .selfknow import clean_note
+            text = clean_note(text)
+            if not text:  # something untrue about Buddy itself: not kept
+                return Memory(id=0, text="", category=category, source=source), False
         with self._lock:
             dup = self.find_similar(text)
             if dup:
@@ -198,6 +227,9 @@ class MemoryStore:
                 return None
             if text:
                 m.text = text.strip().rstrip(".") + "."
+                if not m.pinned and m.source != "user":
+                    from .selfknow import clean_note
+                    m.text = clean_note(m.text) or m.text  # (an edit can't empty a note: forgetting does that)
             if category in CATEGORIES:
                 m.category = category
             if pinned is not None:
