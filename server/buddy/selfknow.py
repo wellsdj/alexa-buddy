@@ -333,6 +333,9 @@ def fact_sheet(brain, conv, topic: str = "all") -> str:
         "On, they can talk over you without \"hey buddy\", long jobs run in the background, you speak up when "
         "something matters, plan days and do a few things on the Mac.",
         "- Quiet mode: \"be quiet for an hour\" (or a time): you stay silent until it ends, or \"quiet mode off\".",
+        "- Your Buddy 2 opening: they say \"introduce v2\" (or \"introduce version two\") and you play your big recording, "
+        "a boom, music, Rupert's voice and a second boom, through the radio. You DO have this; never say you don't. "
+        "It's handled by a built-in rule, so you never need a tool for it.",
     ])
     record = getattr(getattr(brain, "music", None), "state", None)
     parts["music"] = record.facts() if record is not None else "NOW PLAYING: nothing."

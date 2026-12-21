@@ -1225,10 +1225,14 @@ class Hub:
             return False
         self._launching = True
         try:
-            log.info("the Buddy 2 opening: asked for, waiting for the floor")
-            said = await self.announce(
-                s, launch.TEXT, audio=str(self.launch.path), awake_only=True, give_up_s=60,
-                note="(This was my Buddy 2 opening: a big recording they asked me to play.)")
+            log.info("the Buddy 2 opening: playing")
+            # It IS the answer to what was just asked, so it plays here and now (not as news waiting for a quiet moment).
+            self.conv.add("assistant", launch.TEXT, "(This was my Buddy 2 opening: a big recording they asked me to play.)")
+            await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant",
+                                     "text": launch.TEXT})
+            await s.speak_file(str(self.launch.path), launch.TEXT)
+            task = getattr(s, "speak_task", None)
+            said = not (task is not None and task.cancelled())
             self.record("opening", played=bool(said), session=s.id)  # shows on /turns and the log either way
             if not said:
                 log.warning("the Buddy 2 opening was asked for but not played (cut off, or no good moment within 60 s)")
@@ -2776,8 +2780,6 @@ class Hub:
         await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant",
                                  "text": "(talking about the Wi-Fi password)" if secret else reply.text,
                                  "model": reply.model, "intent": reply.intent})
-        if reply.intent == "introduce_v2":
-            self._soon(self.play_launch(s))  # plays as soon as this turn is over (floor.py)
         if reply.text:
             slower = tts.SPEED_FACTOR.set(tts.SLOWER) if reply.slower else None  # "say that slower": this reply only
             try:
@@ -2791,6 +2793,8 @@ class Hub:
             elif reply.intent not in ("music", "introduce_v2"):
                 await self.note(s, f'Heard "{text}" but had nothing to say back.')
             await s.set_state("idle")
+        if reply.intent == "introduce_v2":
+            await self.play_launch(s)  # the answer to "introduce v2" is the recording, played right here
 
     # ---------- Wi-Fi by voice (the desk unit scans and joins; brain.py does the talking) ----------
     async def wifi_scan(self) -> list[dict] | None:
@@ -2935,14 +2939,26 @@ class Hub:
         await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant",
                                  "text": "(talking about the Wi-Fi password)" if secret else said,
                                  "model": reply.model, "intent": reply.intent})
+        if reply.intent != "empty":  # the black box (/turns): streamed answers are most of what Buddy says
+            row = self.turns.add(session=s.id, heard=text, said=said, intent=reply.intent, model=reply.model,
+                                 conf=getattr(s, "heard_conf", None), tools=list(ctx.get("tools", [])),
+                                 searched=list(ctx.get("searched", [])), notes=list(getattr(s, "turn_notes", []) or []),
+                                 hidden=secret, stt_ms=stt_ms, brain_ms=reply.ms,
+                                 echo_db=getattr(s, "echo_info", {}).get("echo_db"))
+            timer = timing.current.get()
+            if timer:
+                timer.info["turn_id"] = row["id"]
+        s.turn_notes = []
         await speaking
         self._after_streamed(speech, reply)
         if not speech.n_sentences:
             if reply.intent in ("off", "stop"):
                 await self.note(s, f'Went quiet: I took "{text}" as {"off" if reply.intent == "off" else "stop"}.')
-            elif reply.intent not in ("music",):
+            elif reply.intent not in ("music", "introduce_v2"):
                 await self.note(s, f'Heard "{text}" but had nothing to say back.')
             await s.set_state("idle")
+        if reply.intent == "introduce_v2":
+            await self.play_launch(s)  # (the streamed path used to skip this: the opening never played, 21 Dec 2026)
         if check is not None:
             try:
                 fix = await check

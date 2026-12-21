@@ -132,3 +132,41 @@ def test_the_opening_is_not_cut_into_by_the_sound_of_itself(settings):
     s.barge_voiced = 0.0
     s._barge_listen(loud, [0.9] * 4)
     assert s.barge_voiced == 0.0 and not s.barge_checking
+
+
+# ---- 21 Dec 2026: "Introduce V2." and "Introduced version 2." said to the real, streaming Buddy played nothing ----
+def _streaming_scene(settings, lines):
+    from tests.test_streaming import streamed_hub, StreamingClaude
+    hub, s, board, apis = streamed_hub(settings, StreamingClaude())
+    settings.update({"fact_check": False, "morning_briefing": False})
+    assert settings["speak_mode"] == "stream"  # the way Buddy really runs
+    apis.transcripts = list(lines)
+    put_recording(settings)
+    hub.awake = True
+    return hub, s, board
+
+
+@pytest.mark.parametrize("line", ["Introduce V2.", "Introduced version 2."])
+def test_the_opening_plays_when_buddy_is_streaming_replies_like_it_really_does(settings, line):
+    import numpy as np
+    hub, s, board = _streaming_scene(settings, [line])
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5))
+    assert hub.launch.status()["times_played"] == 1
+    assert (launch.TEXT, True) in heard(board) and board.audio > 0
+    assert any(e["event"] == "opening" and e["played"] for e in hub.log)
+
+
+def test_streamed_answers_are_in_the_black_box_too(settings):
+    import numpy as np
+    hub, s, board = _streaming_scene(settings, ["introduce v2"])
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5))
+    rows = hub.turns.recent(5)
+    assert rows and rows[-1]["heard"] == "introduce v2" and rows[-1]["route"] == "introduce_v2"
+
+
+def test_buddy_knows_it_can_introduce_v2(settings):
+    from buddy import selfknow
+    from tests.test_launch import scene
+    hub, s, board = scene(settings)
+    sheet = selfknow.fact_sheet(hub.brain, hub.conv, "modes")
+    assert "introduce v2" in sheet and "never say you don't" in sheet
