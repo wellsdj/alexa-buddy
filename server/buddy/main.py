@@ -180,6 +180,34 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         hub.record("update_started")
         return {"ok": True}
 
+    @app.get("/api/scorecard")
+    async def scorecard_api():
+        from . import scorecard
+        return scorecard.card(settings.data_dir)
+
+    @app.get("/api/selfcheck")
+    async def selfcheck_report():
+        from dataclasses import asdict
+        return asdict(hub.selfcheck.report)
+
+    @app.post("/api/selfcheck")
+    async def selfcheck_now():
+        from dataclasses import asdict
+        return asdict(await hub.run_selfcheck())
+
+    @app.get("/api/releases")
+    async def releases_list():
+        from . import releases as rel
+        from .skills.release import HOME_DIR
+        return {"kept": [{"file": r["file"], "at": r["at"], "why": r["why"]} for r in rel.list_releases(HOME_DIR)]}
+
+    @app.post("/api/rollback")
+    async def rollback_buddy():
+        """Go back to the last kept version (what "hey buddy, go back to the last version" does)."""
+        if not hub.rollback():
+            raise HTTPException(409, "There's no earlier version kept to go back to.")
+        return {"ok": True, "note": "Going back: Buddy restarts in about a minute."}
+
     # ---------- music: the folder of tracks (music.py) ----------
     @app.post("/api/music/scan")
     async def music_scan():
@@ -638,6 +666,25 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         else:
             hub.guard.end_quiet()
         return {"mode": hub.guard.status_text(), "strict": hub.guard.mood().strict}
+
+    # ---------- Plan S 5: the black box ----------
+    @app.get("/turns")
+    async def turns_page():
+        return FileResponse(WEB_DIR / "turns.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/turns")
+    async def turns_list(n: int = 60, down: bool = False):
+        return {"turns": hub.turns.recent(max(1, min(n, 300)), only_down=down)}
+
+    @app.post("/api/turns/{turn_id}/thumbs")
+    async def turns_thumbs(turn_id: str, body: dict):
+        try:
+            row = hub.turns.thumbs(turn_id, str(body.get("which", "")), str(body.get("note", "")))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if row is None:
+            raise HTTPException(404, "That turn is no longer kept.")
+        return {"turn": row}
 
     # ---------- Plan S 4a: listen to the sound sets and choose one ----------
     @app.get("/sounds")

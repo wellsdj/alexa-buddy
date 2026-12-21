@@ -36,9 +36,14 @@ carry on with Buddy. Older plans are in `~/Buddy plans.md`.
 - Knowing itself: `selfknow.py`, `version.py`. Memory: `memory.py`. Replay of real lines: `replay.py`.
 - The running copy is `~/Buddy` (made by `install.sh`); its live data (chats, timings, wake log, settings, secrets) is
   in `~/Buddy/server/data/`. Never print secrets or commit anything from there.
-- Release: commit on a branch → in the main checkout `git merge --ff-only <branch> && git push origin main` → install
-  with `curl -fsSL https://raw.githubusercontent.com/wellsdj/alexa-buddy/main/install.sh | bash`, only while Buddy is
-  idle (check `/api/status`, the last chat time, and that no music is playing).
+- Release: commit on a branch, then `server/tools/release.sh` (the gate): all tests, the replay with no unexplained
+  differences (`--approve-replay` once you've explained them), merge to main + push, and install only while Buddy is idle
+  (`--install-only` later if it was busy). Never install by hand. Rolling back: "go back to the last version", `POST
+  /api/rollback` or `server/rollback.sh` (the installer keeps the code it replaces: `buddy/releases.py`).
+- Seeing why: `/turns` (the black box: heard, route, reason, timings, said, and a 👎 that files into the check-up),
+  `/api/scorecard` (this week vs last), `/api/selfcheck` (the 3am look-over: `selfcheck.py`), `/sounds` and `/misheard`.
+- Also: `echo.py` (takes Buddy's own sound out of the mic), `forbuddy.py` (is it for Buddy?), `vocab.py` / `misheard.py`
+  (his own words and fixes), `soundset.py` (the cue sounds), `reword.py` (Groq varies simple replies, facts checked).
 
 ## House rules
 - When a bug is fixed, add a test for it (server: `server/tests/`; board: `server/tests/test_firmware_rules.py`).

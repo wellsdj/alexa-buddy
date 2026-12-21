@@ -35,7 +35,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from fastapi import WebSocket
 
-from . import closers, board_limits, forbuddy, health, intents, launch, misheard, moments, spend, timing, tts, version, vocab, wakeguard
+from . import closers, board_limits, forbuddy, health, intents, launch, misheard, moments, spend, timing, selfcheck, tts, turns, version, vocab, wakeguard
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
@@ -226,6 +226,10 @@ class Session(Mouth):
         self.sound_until = 0.0  # a sound effect is playing until then
         self.woken = False  # this listen started with "hey buddy" (not a follow-up)
         self.cut_in = False  # this listen started by cutting in while Buddy talked
+        self.mic_seen_at = 0.0  # when the last block of mic sound arrived...
+        self.mic_live_at = time.time()  # ...and when one last had any sound in it (all zeros = a wiring problem)
+        self.heard_conf = None  # how sure the ears were of the last turn's words
+        self.turn_notes: list[str] = []  # what Buddy quietly changed on the way (for /turns)
         self.barge_buf: list[np.ndarray] = []  # the last 2 s heard while Buddy talks
         self.barge_voiced = 0.0
         self.barge_checking = False
@@ -415,6 +419,9 @@ class Session(Mouth):
         self._push_preroll(pcm)
         self.vad_history.extend(probs)
         now = time.time()
+        self.mic_seen_at = now
+        if pcm.any():
+            self.mic_live_at = now
         self.level_db = max(self.level_db - 3, rms_dbfs(pcm))
         if now - self.last_level_push > 0.25:
             self.last_level_push = now
@@ -890,6 +897,8 @@ class Hub:
         self.guard = wakeguard.Guard(settings)  # Plan A: the room's mood (quiet mode, company, a video, strikes)
         self.wakes = wakeguard.WakeLog(settings.data_dir)  # every wake decision and why (this Mac only)
         self.vocab = vocab.Vocabulary.load(settings.data_dir / "vocab.json")  # his own words (Plan S 3a), rebuilt nightly
+        self.selfcheck = selfcheck.Store(settings.data_dir / "selfcheck.json")  # the 3am look-over (Plan S 5)
+        self.turns = turns.TurnBook(settings.data_dir / "turns.jsonl")  # the black box (Plan S 5): /turns
         self.misheard = misheard.MisheardStore(settings.data_dir / "misheard.json")  # heard -> meant pairs (Plan S 3b)
         self.asked_who: dict | None = None  # asked a new voice "who's this?": their held answer and voice
         self.confirm_who: dict | None = None  # a new name heard: "did I get that right?" before saving it
@@ -924,6 +933,7 @@ class Hub:
         self.inbox = Inbox(settings)
         self.brain.inbox_fn = self.inbox.recent
         self.brain.health_fn, self.brain.moment_fn = self.health_check, self.moment
+        self.brain.rollback_fn = self.rollback  # "go back to the last version" (skills/release.py)
         self.brain.launch_ready_fn = self.launch.ready
         self.brain.guard, self.brain.wakes = self.guard, self.wakes
         self.brain.code_changed = lambda job: self._soon(self.broadcast_ui(
@@ -934,6 +944,7 @@ class Hub:
         self.calls = Calls(self, self.line)
         self.asked_for_me_at = 0.0
         self.checkup = Checkup(settings)
+        self.turns.checkup = self.checkup  # a thumbs-down on /turns files itself here
         self.brain.checkup = self.checkup
         self.music = MusicPlayer(settings, self)  # the music folder, through Buddy's own speaker
         self.brain.music = self.music
@@ -1239,7 +1250,14 @@ class Hub:
         return results
 
     # ---- 1.4: check yourself, and the morning / evening moments (data only: no Claude, no tokens) ----
-    async def health_check(self) -> str:
+    def rollback(self) -> bool:
+        """Put the last kept version back and restart (server/rollback.sh). False: nothing kept to go back to."""
+        from .skills.release import start_rollback
+        started = start_rollback(self.settings.data_dir)
+        self.record("rollback_started" if started else "rollback_none")
+        return started
+
+    async def health_findings(self) -> list:
         import shutil
         eleven = getattr(self.tts, "eleven", None)
         q = getattr(eleven, "quota", None) or {}
@@ -1248,13 +1266,43 @@ class Hub:
         except OSError:
             free = None
         internet = await self._online()
-        found = health.check(
+        return health.check(
             claude=self.llm.status(), groq=self.groq.status(),
             eleven={"status": getattr(eleven, "quota_status", None), "limit": q.get("limit"), "used": q.get("used")},
             desk_units=len(self.devices()), disk_free_gb=free, internet=internet,
             inbox=("I can't watch your inbox until you add the Gmail app password in settings"
                    if self.settings["inbox_on"] and self.inbox.missing() else ""))
-        return health.spoken(found)
+
+    async def health_check(self) -> str:
+        return health.spoken(await self.health_findings())
+
+    async def run_selfcheck(self) -> "selfcheck.Report":
+        """The 3am look-over (selfcheck.py). Saved; only spoken in the morning, and only if something is wrong."""
+        found = list(await self.health_findings())
+        found += selfcheck.mic_finding([x for x in self.sessions.values() if x.role == "device"])
+        found += selfcheck.board_findings(self.board_health())
+        sp = getattr(self.music, "spotify", None)
+        ctl = getattr(sp, "control", None)
+        linked_before = (self.settings.data_dir / "spotify.json").exists()
+        found += selfcheck.spotify_finding(bool(ctl is not None and linked_before
+                                                and self.settings.get("music_source", "spotify") == "spotify"),
+                                           bool(ctl is not None and ctl.connected))
+        found += await selfcheck.replay(self.settings.data_dir)
+        report = selfcheck.build(found)
+        self.selfcheck.save(report)
+        self.record("selfcheck", problems=report.problems)
+        return report
+
+    async def deliver_selfcheck(self) -> bool:
+        """This morning, say what the overnight check found (nothing at all if it was all well)."""
+        text = self.selfcheck.pending()
+        s = next(iter(self.devices()), None)
+        if not text or s is None or not self.awake:
+            return False
+        if await self.announce(s, text, note="(This was my overnight self-check, said on my own.)"):
+            self.selfcheck.mark_told()
+            return True
+        return False
 
     async def _online(self) -> bool | None:
         try:
@@ -1505,6 +1553,7 @@ class Hub:
         stt_ms = int((time.monotonic() - t0) * 1000)
         timing.mark("stt_done")
         conf = getattr(text, "confidence", None)  # how sure the ears were of the words (Plan S 2c)
+        s.heard_conf = conf
         s.speaker = await who_task
         s.turn_audio = audio
         if silent != "remote":  # over the music the voice is muddied: don't learn from it
@@ -2057,6 +2106,8 @@ class Hub:
 
     async def note(self, s: Session, text: str) -> None:
         """A small grey line in the chat explaining why Buddy went quiet (not spoken)."""
+        if getattr(s, "turn_notes", None) is not None:
+            s.turn_notes.append(text)  # (the black box shows what Buddy quietly changed on the way)
         await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "note", "text": text})
 
     async def online_say(self, text: str, listen: bool = False) -> None:
@@ -2144,6 +2195,8 @@ class Hub:
                     await self.prepare_weather()  # keep it fresh through the day
                 if now.hour >= 5 and self.ainews.state.get("day") != today:
                     await self.ainews.refresh()  # free public lists, once a day
+                if now.hour >= 7:
+                    await self.deliver_selfcheck()
                 if now.hour >= 19:
                     await self.deliver_evening_moment()
                 if (now.hour, now.minute) >= (18, 30) and self.ainews.pending(today):
@@ -2437,8 +2490,12 @@ class Hub:
             await asyncio.wait({work}, timeout=HUM_EVERY_S)
 
     def finish_timing(self, timer: "timing.TurnTimer | None") -> None:
-        if timer and self.settings["timing_log"]:
-            timer.finish(self.settings.data_dir, self.record)
+        if not timer:
+            return
+        row = timer.finish(self.settings.data_dir, self.record) if self.settings["timing_log"] else None
+        turn_id = timer.info.get("turn_id")
+        if turn_id:
+            self.turns.attach_steps(turn_id, row or timer.stages())
 
     async def _respond(self, s: Session, text: str, stt_ms: int = 0, judge: "asyncio.Task | None" = None) -> None:
         speaker, s.speaker = s.speaker, {}
@@ -2588,6 +2645,16 @@ class Hub:
         self.record("turn", session=s.id, heard="(hidden)" if secret else text,
                     said="(hidden)" if secret else reply.text, intent=reply.intent, model=reply.model,
                     stt_ms=stt_ms, brain_ms=reply.ms)
+        if reply.intent != "empty":
+            row = self.turns.add(session=s.id, heard=text, said=reply.text, intent=reply.intent, model=reply.model,
+                                 conf=getattr(s, "heard_conf", None), speaker=(speaker or {}).get("name", ""),
+                                 tools=list(ctx.get("tools", [])), searched=list(ctx.get("searched", [])),
+                                 notes=list(getattr(s, "turn_notes", []) or []), hidden=secret, stt_ms=stt_ms,
+                                 brain_ms=reply.ms, echo_db=getattr(s, "echo_info", {}).get("echo_db"))
+            timer = timing.current.get()
+            if timer:
+                timer.info["turn_id"] = row["id"]
+        s.turn_notes = []
         await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id, "role": "assistant",
                                  "text": "(talking about the Wi-Fi password)" if secret else reply.text,
                                  "model": reply.model, "intent": reply.intent})
@@ -3271,6 +3338,10 @@ class Hub:
                     await self.tts.eleven.refresh_quota()
                 local = datetime.now(ZoneInfo(self.settings["timezone"]))
                 day = local.strftime("%Y-%m-%d")
+                if (local.hour >= 3 and getattr(self, "_selfcheck_day", "") != day and idle > 600  # (also if the Mac slept at 3)
+                        and datetime.fromtimestamp(self.selfcheck.report.at, local.tzinfo).strftime("%Y-%m-%d") != day):
+                    self._selfcheck_day = day
+                    self._soon(self.run_selfcheck())  # a minute or two of replaying your lines, apart from Buddy itself
                 if local.hour == 4 and last_daily != day:
                     last_daily = day
                     self.vocab = await asyncio.to_thread(vocab.build, self)  # his own words, fresh each night (3a)

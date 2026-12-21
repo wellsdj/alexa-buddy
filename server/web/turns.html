@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Buddy: the black box</title>
+<style>
+:root{--bg:#120104;--red:#d01a30;--soft:#f4e9ea;--sans:"Helvetica Neue","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:#fff;font-family:var(--sans);font-size:16px;line-height:1.45;padding:28px 18px 70px}
+.wrap{max-width:880px;margin:0 auto}h1{font-size:38px;letter-spacing:-.02em;line-height:1.05}
+.sub{color:var(--soft);opacity:.8;margin:8px 0 18px;max-width:660px}
+.tabs{display:flex;gap:8px;margin-bottom:14px}
+button{font:inherit;font-size:14px;border:0;border-radius:999px;padding:7px 14px;cursor:pointer;color:#fff;background:rgba(255,255,255,.14)}
+button.on{background:var(--red)}
+.card{background:linear-gradient(150deg,rgba(255,255,255,.14),rgba(255,255,255,.05));border:1px solid rgba(255,255,255,.2);border-radius:16px;padding:14px 16px;margin:10px 0}
+.card.down{border-color:#ff8a98}
+.when{font-family:var(--mono);font-size:12px;opacity:.6}
+.heard{font-size:18px;margin:4px 0}.heard b{color:#ff8a98;font-weight:600}
+.said{opacity:.9}.why{opacity:.65;font-size:14px;margin-top:6px}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip{font-family:var(--mono);font-size:12px;background:rgba(255,255,255,.1);border-radius:999px;padding:3px 10px}
+.chip.bad{background:rgba(208,26,48,.45)}
+.note{font-size:13px;opacity:.75;margin-top:6px;font-style:italic}
+.empty{opacity:.7;padding:20px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>The black box</h1>
+  <p class="sub">Every turn Buddy answered: what it heard, which way it went and why, how long each step took, and what it said.
+  If one was wrong, press 👎: it files a note in your check-up with everything needed to fix it. This stays on your Mac for 14 days.</p>
+  <div id="score" class="row" style="margin-bottom:12px"></div>
+  <div class="tabs"><button id="all" class="on">All turns</button><button id="down">👎 only</button></div>
+  <div id="list"></div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
+let onlyDown = false;
+const STEP = {wait:"waited",ears:"heard",think:"thought",haiku:"Claude",check:"checked",reword:"reworded",search:"searched",voice:"voice",hold:"hold",total:"total"};
+function card(r){
+  const t = new Date(r.t*1000).toLocaleString("en-GB",{weekday:"short",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+  const st = r.steps||{};
+  const chips = Object.keys(STEP).filter(k => st[k]!=null).map(k => `<span class="chip ${k==="total"&&st[k]>2500?"bad":""}">${STEP[k]} ${st[k]} ms</span>`).join("");
+  const conf = r.conf==null ? "" : `<span class="chip ${r.conf<.7?"bad":""}">ears ${Math.round(r.conf*100)}% sure</span>`;
+  return `<div class="card ${r.thumbs==="down"?"down":""}" data-id="${esc(r.id)}">
+    <div class="when">${t} · ${esc(r.session)} · ${esc(r.id)}</div>
+    <div class="heard">“${esc(r.heard)}”${r.speaker?` <span class="chip">${esc(r.speaker)}</span>`:""}</div>
+    <div class="said">→ ${esc(r.said)||"(said nothing)"}</div>
+    <div class="why">${esc(r.why)}</div>
+    <div class="row"><span class="chip">${esc(r.route)}</span>${r.model?`<span class="chip">${esc(r.model)}</span>`:""}${conf}${chips}</div>
+    ${(r.notes||[]).map(n=>`<div class="note">${esc(n)}</div>`).join("")}
+    <div class="row"><button data-w="down">${r.thumbs==="down"?"👎 Filed in your check-up":"👎 That was wrong"}</button><button data-w="up">${r.thumbs==="up"?"👍 Marked good":"👍"}</button></div>
+  </div>`;
+}
+async function load(){
+  const d = await (await fetch(`/api/turns?n=80&down=${onlyDown}`)).json();
+  $("#list").innerHTML = d.turns.length ? d.turns.map(card).join("") : '<p class="empty">Nothing here yet. Talk to Buddy and it will show up.</p>';
+}
+$("#all").onclick = () => { onlyDown=false; $("#all").className="on"; $("#down").className=""; load(); };
+$("#down").onclick = () => { onlyDown=true; $("#down").className="on"; $("#all").className=""; load(); };
+$("#list").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-w]"); if(!b) return;
+  const id = b.closest(".card").dataset.id;
+  let note = "";
+  if(b.dataset.w==="down" && !b.textContent.includes("Filed")) note = prompt("What was wrong? (optional, one line)") || "";
+  await fetch(`/api/turns/${id}/thumbs`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({which:b.dataset.w, note})});
+  load();
+});
+async function score(){
+  const c = await (await fetch("/api/scorecard")).json(), t = c.this_week, l = c.last_week;
+  const pct = x => x==null ? "-" : Math.round(x*100)+"%";
+  const chip = (label, now, before, ok) => `<span class="chip ${ok?"":"bad"}">${label}: ${now}${before!=null?` (last week ${before})`:""}</span>`;
+  $("#score").innerHTML = [
+    chip("asked to repeat", t.again, l.again, t.again<=c.targets.again_per_week),
+    chip("corrections", t.one_correction_in?`1 in ${t.one_correction_in}`:"none", l.one_correction_in?`1 in ${l.one_correction_in}`:null, !t.one_correction_in||t.one_correction_in>=c.targets.one_correction_in),
+    chip("median answer", t.median_ms==null?"-":(t.median_ms/1000).toFixed(1)+" s", l.median_ms==null?null:(l.median_ms/1000).toFixed(1)+" s", t.median_ms==null||t.median_ms<2000),
+    chip("under 1.5 s", pct(t.under_1500), pct(l.under_1500), (t.under_1500||0)>=c.targets.under_1500),
+    chip("under 2.5 s", pct(t.under_2500), pct(l.under_2500), (t.under_2500||0)>=c.targets.under_2500),
+    chip("👎", t.thumbs_down, l.thumbs_down, t.thumbs_down===0)].join("");
+}
+load(); score(); setInterval(load, 15000);
+</script>
+</body>
+</html>

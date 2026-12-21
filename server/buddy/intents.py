@@ -794,6 +794,10 @@ def _music(t: str) -> Intent | None:
     if re.fullmatch(r"(play |put on |give me )?(more|something|stuff|songs|music|another( song| one)?) (like|similar to) "
                     r"(this|that|it)( one| song| track)?( please)?|(play )?more of (this|that)( please)?", t):
         return Intent("music", {"action": "similar"})
+    if re.fullmatch(r"(please )?(go|put (yourself|buddy)|take (yourself|buddy)) back to (the |your )?(last|previous|old|earlier|working) "
+                    r"(version|update|release)( please)?|(please )?(roll ?back|undo)( (the|that|your))?( last| latest)? (update|version|release)"
+                    r"( please)?|(please )?roll ?back( please)?", t):
+        return Intent("rollback")
     if re.fullmatch(r"(turn |put |switch )?shuffle( mode)? off|(turn|switch) off( the)? shuffle|(stop|no more|don'?t) "
                     r"shuffl(e|ing)( it| them| this)?|unshuffle( it| this)?|(play|put) (it|them|this|that) (back )?in order",
                     t):

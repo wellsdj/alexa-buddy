@@ -18,8 +18,12 @@ SRC="$(ls -d "$TMP"/*/ | head -1)"
 [ -d "$SRC/server" ] || { echo "Download looked wrong; try again in a minute."; exit 1; }
 
 mkdir -p "$DEST"
+# Keep the code that is about to be replaced, so "go back to the last version" works (never your data).
+if [ -d "$DEST/server/buddy" ] && command -v python3 >/dev/null 2>&1; then
+  python3 "$SRC/server/buddy/releases.py" snapshot "$DEST" || true
+fi
 cp -R "$SRC/." "$DEST/"   # your data (server/data) and installed parts (server/.venv) are left alone
-chmod +x "$DEST/install.sh" "$DEST/server/run.sh" "$DEST/server/autostart.sh" "$DEST/firmware/flash.sh"
+chmod +x "$DEST/install.sh" "$DEST/server/rollback.sh" "$DEST/server/run.sh" "$DEST/server/autostart.sh" "$DEST/firmware/flash.sh"
 echo "Buddy is in $DEST"
 
 # Double-clickable buttons on the Desktop (Mac).
@@ -41,6 +45,20 @@ buddy_env || { echo "Setup failed (see above). Check your internet and paste the
 if [ -f "$HOME/Library/LaunchAgents/com.buddy.server.plist" ]; then
   buddy_stop_old || true
   "$DEST/server/autostart.sh" on
+  # Did the new version really start? If not, put the last one back by itself.
+  healthy=""
+  for _ in $(seq 1 45); do
+    curl -fs "http://127.0.0.1:${BUDDY_PORT:-8000}/api/status" >/dev/null 2>&1 && { healthy=1; break; }
+    sleep 1
+  done
+  if [ -z "$healthy" ]; then
+    echo "The new version didn't start, so I'm putting the last one back."
+    if python3 "$DEST/server/buddy/releases.py" rollback "$DEST"; then
+      buddy_stop_old || true
+      "$DEST/server/autostart.sh" on
+    fi
+    exit 1
+  fi
   echo "Buddy has been updated and restarted in the background."
   exit 0
 fi
