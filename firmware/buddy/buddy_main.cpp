@@ -31,7 +31,7 @@
 #include "mem.h"
 #include <nvs.h>
 
-#define FW_VERSION "1.8.14"
+#define FW_VERSION "1.8.15"
 #define SAMPLE_RATE 16000
 #define MIC_FRAMES 320               // 20 ms per I2S read
 #define SEND_BYTES 1280              // 40 ms of 16-bit audio per WebSocket frame
@@ -923,9 +923,19 @@ static void checkAlarms() {
   }
   if (!timeValid()) return;
   uint32_t now = (uint32_t)time(nullptr);
+  // Buddy is in the middle of a sentence (not music): a timer or alarm waits for the end of it, up to 45 s, instead of
+  // cutting it off. (The server then rings it as usual; reminders already wait their turn on the server.)
+  static uint32_t lastSpeechSeenMs = 0, dueSinceMs = 0;
+  if (ringMode == RING_NONE && spkRate == SAMPLE_RATE && speakLevel > 0.03f) lastSpeechSeenMs = millis();
+  bool talking = lastSpeechSeenMs && millis() - lastSpeechSeenMs < 1500;
   for (int i = 0; i < fireCount; i++) {
     Fire &f = fires[i];
     if (now < f.at || now - f.at > 90 || alreadyFired(f)) continue;
+    if (f.kind != K_REMINDER && talking) {
+      if (!dueSinceMs) dueSinceMs = millis();
+      if (millis() - dueSinceMs < 45000) continue;  // try again in a moment
+    }
+    dueSinceMs = 0;
     firedRecently[firedIdx] = f;
     firedIdx = (firedIdx + 1) % 16;
     logOut.printf("[alarms] firing %s kind=%d\n", f.id, f.kind);

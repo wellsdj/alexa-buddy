@@ -121,3 +121,14 @@ def test_plugging_in_the_desk_unit_never_plays_it(settings):
         await asyncio.sleep(0.3)
     asyncio.run(go(5))          # just plugged in, the recording is there
     assert not heard(board) and hub.launch.status()["times_played"] == 0
+
+
+def test_the_opening_is_not_cut_into_by_the_sound_of_itself(settings):
+    """The recording is loud and has a voice in it, and the mic hears it back: that must not count as someone talking over it."""
+    import numpy as np
+    hub, s, board = scene(settings)
+    s.playing_file = True
+    loud = (np.random.default_rng(1).standard_normal(1920) * 8000).astype(np.int16)
+    s.barge_voiced = 0.0
+    s._barge_listen(loud, [0.9] * 4)
+    assert s.barge_voiced == 0.0 and not s.barge_checking

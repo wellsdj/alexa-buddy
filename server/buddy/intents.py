@@ -768,9 +768,29 @@ def _music(t: str) -> Intent | None:
     move = _music_move(t)
     if move:
         return move
-    if re.fullmatch(r"(add|save|put) (this|it|that)( song| track| one)? (to|in|into) (my )?favou?rites|"
-                    r"(favou?rite|save) (this|it)( song| track| one)?|i love this (song|track|one|tune)", t):
-        return Intent("music", {"action": "favourite"})
+    if re.fullmatch(r"(add|save|put) (this|it|that)( song| track| one| tune)? (to|in|into) (my )?(favou?rites|likes|"
+                    r"liked( songs)?|library)|(favou?rite|save|like) (this|it)( song| track| one| tune)?|"
+                    r"i love this (song|track|one|tune)|(like|love) this (song|track|one|tune)", t):
+        return Intent("music", {"action": "favourite"})  # "this" is always the song that's on: never asked which
+    m = re.fullmatch(r"(?:play|queue|put|add|stick|chuck) (.+?) (?:next|up next|to the queue|in the queue|on the queue)"
+                     r"(?: please)?|queue (?:up )?(.+?)(?: please)?", t)
+    if m:
+        what = re.sub(r"^(the (song|track|tune)|my) ", "", (m.group(1) or m.group(2) or "").strip())
+        if what in ("this", "it", "that", "this song", "this one", "that song"):
+            what = ""
+        if what not in ("song", "track", "tune", "one", "the song", "the track", "the next song") and not (
+                what and re.fullmatch(r"(some|any)thing|music|something else", what)):
+            return Intent("music", {"action": "play_next", "query": what})
+    m = re.fullmatch(r"what (?:did|have) (?:we|i) (?:listen(?:ed)? to|play(?:ed)?|been (?:listening to|playing))"
+                     r"(?: (yesterday|today|this morning|this week|lately|recently|earlier))?|"
+                     r"what (?:was|were) (?:i|we) (?:listening to|playing)(?: (yesterday|today|this week))?", t)
+    if m:
+        return Intent("music", {"action": "history", "query": m.group(1) or m.group(2) or ""})
+    if re.fullmatch(r"(?:can you |could you |please )?(?:play|let me hear|let me listen to|show me|run through|go through)"
+                    r"(?: me)?(?: (?:all|each|every one) of)?(?: (?:all )?(?:the|my|of the))? alarm (?:sounds|tones|ringtones|noises)"
+                    r"(?:.* (?:choose|pick|decide|hear)(?: which| one| it)?.*)?", t) or re.fullmatch(
+            r"(?:what|which) alarm (?:sounds|tones) (?:are there|do i have|have i got|can i (?:have|pick|choose))", t):
+        return Intent("alarm_sounds")
     if re.fullmatch(r"(remove|take) (this|it|that)( song| track| one)? (out of|from) (my )?favou?rites|"
                     r"unfavou?rite (this|it)", t):
         return Intent("music", {"action": "unfavourite"})

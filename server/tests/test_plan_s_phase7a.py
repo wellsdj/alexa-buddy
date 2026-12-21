@@ -12,7 +12,7 @@ class Fake(Spotify):
     def __init__(self):
         self.calls, self.last_error, self.playing_item = [], "", {"id": "t1", "uri": "spotify:track:t1", "name": "Blue Door",
                                                                   "artists": [{"name": "The Bees"}]}
-        self.taste = {}
+        self.taste, self.state = {}, {}
 
     async def _api(self, method, path, **kw):
         self.calls.append((method, path, kw.get("params")))
@@ -36,14 +36,14 @@ def run(c):
 
 def test_play_next_queues_by_name_or_the_current_song():
     f = Fake()
-    assert run(f.play_next("green lamp")) == "Green Lamp by Oak is next."
+    assert run(f.play_next("green lamp")) == "Queued."
     assert ("POST", "/me/player/queue?uri=spotify:track:q9", None) in f.calls
-    assert "is next" in run(Fake().play_next(""))
+    assert run(Fake().play_next("")) == "Queued."
 
 
 def test_liking_the_song_on_and_the_old_link_is_explained():
     f = Fake()
-    assert "liked songs" in run(f.like_current())
+    assert run(f.like_current()) == "Liked."
     assert ("PUT", "/me/tracks?ids=t1", None) in [(m, p, None) for m, p, _ in f.calls]
 
     class Old(Fake):

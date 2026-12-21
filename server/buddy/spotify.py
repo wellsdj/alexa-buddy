@@ -21,6 +21,7 @@ import urllib.parse
 
 import httpx
 
+from .taste_rank import Plays, choose
 from .config import Settings
 
 log = logging.getLogger("buddy.spotify")
@@ -64,6 +65,8 @@ class Spotify:
         self.playing_item: dict | None = None  # what Spotify itself said is playing, when it last confirmed a start
         self._device, self._device_at = None, 0.0  # the Mac's Spotify, remembered for DEVICE_KEEP_S
         self.last_error = ""
+        self.plays = Plays(settings.data_dir / "spotify_plays.json")  # how often Buddy has played each song
+        self.start_over_at = 0.0  # a song was just asked for: if its first seconds were lost under Buddy's voice, restart it
 
     # ---------- saved login ----------
     def _load(self) -> dict:
@@ -131,6 +134,8 @@ class Spotify:
         self.state["expires_at"] = time.time() + int(tok.get("expires_in", 3600)) - 60
         if tok.get("refresh_token"):
             self.state["refresh_token"] = tok["refresh_token"]
+        if tok.get("scope"):
+            self.state["scope"] = tok["scope"]  # what Spotify let this link do (likes and history need the newer ones)
         self._save()
 
     async def _token(self) -> str:
@@ -286,6 +291,8 @@ class Spotify:
     def _note_item(self, item: dict | None, confirmed: bool = True) -> None:
         """Spotify's own name for what's playing goes into the one record (nowplaying.py)."""
         self.playing_item = item
+        if item and confirmed:
+            self.plays.add(item.get("uri", ""))
         record = getattr(self.speaker, "state", None)
         if item and item.get("name") and record is not None:
             record.spotify_item(item["name"], _artists(item), confirmed=confirmed)
@@ -359,6 +366,12 @@ class Spotify:
         found = await self._api("GET", "/search", params={"q": search, "type": ",".join(kinds), "limit": 10})
         ranked = self._known_first(found or {})
         pick = _best(ranked, query, kinds)
+        if pick and pick[0] == "track":
+            chosen, other = await self._choose_track(ranked, query)
+            if other:
+                return f"Do you mean {self._title(chosen)}, or {self._title(other)}?"
+            if chosen:
+                pick = ("track", chosen)
         if not pick:
             return f"I couldn't find {query} on Spotify."
         if not _vague(query) and not _fits(pick[1], query) and not self._is_known(pick[1]):
@@ -394,6 +407,7 @@ class Spotify:
                 item_kind, item = "mix", {"name": query}
         if not started:
             return self._not_started()
+        self.start_over_at = time.monotonic()
         where = " on Spotify"
         if item_kind == "track":
             return f"Playing {self._said(item['name'], _artists(item))}{where}."
@@ -447,7 +461,14 @@ class Spotify:
             top_a = await self._api("GET", "/me/top/artists", params={"limit": 15, "time_range": "medium_term"}) or {}
             top_t = await self._api("GET", "/me/top/tracks", params={"limit": 20, "time_range": "medium_term"}) or {}
             liked = await self._api("GET", "/me/tracks", params={"limit": 50}) or {}
+            ranks: dict[str, float] = {}
+            for span in ("long_term", "medium_term", "short_term"):  # (the same song in more than one counts once, at its best)
+                got = await self._api("GET", "/me/top/tracks", params={"limit": 50, "time_range": span}) or {}
+                items = [i for i in got.get("items") or [] if i and i.get("uri")]
+                for n, i in enumerate(items):
+                    ranks[i["uri"]] = max(ranks.get(i["uri"], 0.0), 1.0 - n / max(50, len(items)))
             self.taste = {
+                "ranks": ranks,
                 "at": time.time(),
                 "artists": [a.get("name", "") for a in top_a.get("items") or [] if a],
                 "top": [song(t) for t in top_t.get("items") or [] if t and t.get("uri")],
@@ -504,6 +525,44 @@ class Spotify:
             log.info("spotify: the DJ wouldn't start: %s", e)
         return ("Spotify wouldn't start the DJ for me. You can tap DJ in the Spotify app on the Mac and I'll play it "
                 "through the radio, or I can play a mix of your favourites instead.")
+
+    @staticmethod
+    def _title(item: dict) -> str:
+        by = _artists(item)
+        return f"{item.get('name', '')} by {by}" if by else item.get("name", "")
+
+    async def _choose_track(self, found: dict, query: str) -> tuple[dict | None, dict | None]:
+        """Of the songs that match what they said, the one they most likely mean (and a second, if it's too close to call)."""
+        items = [i for i in (found.get("tracks") or {}).get("items") or [] if i and i.get("uri") and _fits(i, query)]
+        exact = [i for i in items if _norm(i.get("name")) == _norm(re.sub(r"\s+by\s+.*$", "", query, flags=re.I))]
+        items = exact or items
+        if len(items) < 2:
+            return (items[0] if items else None), None
+        liked: set[str] = set()
+        if self.can("user-library-read"):
+            try:
+                ids = ",".join(i["uri"].rsplit(":", 1)[-1] for i in items[:50])
+                flags = await self._api("GET", "/me/tracks/contains", params={"ids": ids}) or []
+                liked = {i["uri"] for i, f in zip(items, flags) if f}
+            except (SpotifyError, KeyError):
+                pass
+        artists = {_norm(a) for a in self.taste.get("artists") or []} | {_norm(s["artist"].split(",")[0])
+                                                                           for s in self._songs()}
+        return choose(items, self.taste.get("ranks") or {}, liked, self.plays, artists)
+
+    async def rewind_if_late(self) -> None:
+        """A song asked for a moment ago has been playing under Buddy's voice ("Playing ..."), so the radio missed its
+        start: play it from the beginning. Does nothing if it only just began, or the request is old."""
+        if not self.start_over_at or time.monotonic() - self.start_over_at > 45:
+            self.start_over_at = 0.0
+            return
+        self.start_over_at = 0.0
+        try:
+            st = await self._api("GET", "/me/player") or {}
+            if int(st.get("progress_ms") or 0) > 1500:
+                await self._with_device("PUT", "/me/player/seek?position_ms=0")
+        except SpotifyError:
+            pass
 
     def _known_first(self, found: dict) -> dict:
         """Search results with their own songs and favourite artists moved to the front."""
@@ -606,15 +665,24 @@ class Spotify:
         return "I asked Spotify to play it, but it hasn't started. Give it another go in a moment?"
 
     # ---------- Plan S 7a: the queue, likes and listening history ----------
-    async def _needs_relink(self, call):
-        """Run a call that needs the newer permissions; if Spotify says the link is too old, say how to renew it."""
+    RELINK = ("I need a fresh Spotify link for that. Open Buddy's page on the Mac, disconnect Spotify and connect it "
+              "again, and I'll be able to.")
+
+    def can(self, scope: str) -> bool:
+        """Does this link have that permission? (True when Spotify hasn't said yet: then the call itself finds out.)"""
+        have = self.state.get("scope")
+        return True if not have else scope in have.split()
+
+    async def _needs_relink(self, call, scope: str = ""):
+        """Run a call that needs the newer permissions; if the link is too old, say how to renew it."""
+        if scope and not self.can(scope):
+            raise SpotifyError(self.RELINK)
         try:
             return await call()
         except SpotifyError as e:
             if "wouldn't do that" in str(e) or "slow down" in str(e):
                 if "403" in self.last_error or "401" in self.last_error:
-                    raise SpotifyError("I need a fresh Spotify link for that. Open Buddy's page on the Mac, disconnect "
-                                       "Spotify and connect it again, and I'll be able to.") from e
+                    raise SpotifyError(self.RELINK) from e
             raise
 
     async def find_track(self, query: str) -> dict | None:
@@ -629,8 +697,7 @@ class Spotify:
         if not item or not item.get("uri"):
             return f"I couldn't find {query} on Spotify." if query else "I'm not sure what's playing."
         await self._with_device("POST", f"/me/player/queue?uri={item['uri']}")
-        by = _artists(item)
-        return f"{item['name']}{' by ' + by if by else ''} is next."
+        return "Queued."
 
     async def like_current(self, remove: bool = False) -> str:
         item = self.playing_item
@@ -639,13 +706,15 @@ class Spotify:
             item = self.playing_item
         if not (item and item.get("id")):
             return "I'm not sure what's playing, so I can't like it."
-        await self._needs_relink(lambda: self._api("DELETE" if remove else "PUT", f"/me/tracks?ids={item['id']}"))
+        await self._needs_relink(lambda: self._api("DELETE" if remove else "PUT", f"/me/tracks?ids={item['id']}"),
+                                 "user-library-modify")
         what = self._said(item["name"], _artists(item))
-        return f"Taken {what} out of your liked songs." if remove else f"Added {what} to your liked songs."
+        return "Unliked." if remove else "Liked."
 
     async def listened(self, since: float = 0.0, until: float = 0.0, limit: int = 50) -> list[dict]:
         """What was played, newest first, as {name, artist, at}; Spotify keeps only the last 50 songs."""
-        got = await self._needs_relink(lambda: self._api("GET", "/me/player/recently-played", params={"limit": limit})) or {}
+        got = await self._needs_relink(lambda: self._api("GET", "/me/player/recently-played", params={"limit": limit}),
+                                        "user-read-recently-played") or {}
         out = []
         for h in got.get("items") or []:
             tr = h.get("track") or {}

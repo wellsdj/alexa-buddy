@@ -13,9 +13,9 @@ import re
 
 log = logging.getLogger("buddy.reword")
 
-REWORD_BUDGET_S = 0.8  # past this the fixed reply goes out as it was
-LIGHT = {"thanks", "alarm", "alarm_in", "timer", "reminder", "volume", "snooze", "time", "date", "quiet_mode",
-         "quiet_end", "new_chat", "carry_on"}  # simple confirmations. Never lists, errors, "say that again", or anything with an instruction
+REWORD_BUDGET_S = 0.4  # past this the fixed reply goes out as it was (it was 0.8 and added most of that to every confirmation)
+LIGHT = {"thanks", "alarm", "alarm_in", "timer", "reminder", "snooze", "quiet_mode",
+         "quiet_end", "new_chat", "carry_on"}  # simple confirmations (answers to a question, like the time, are said at once). Never lists, errors, "say that again", or anything with an instruction
 
 _NUMBER_WORDS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
                  "eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred half quarter noon midnight "

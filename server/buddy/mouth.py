@@ -335,10 +335,13 @@ class Mouth:
             self.speak_task.cancel()
         self.speak_task = asyncio.create_task(self._play(file_pcm(path), lambda: text, lambda: False, "idle",
                                                          hold_s=0.5, engine=lambda: "file"))
+        self.playing_file = True
         try:
             await self.speak_task
         except asyncio.CancelledError:
             pass
+        finally:
+            self.playing_file = False
 
     async def speak_stream(self, speech) -> None:
         """Speak an answer while it's still being written (speech.SpeechStream)."""

@@ -398,11 +398,35 @@ class Session(Mouth):
                 for start in range(0, len(pcm), 1920):
                     piece = pcm[start:start + 1920]
                     run_wake = self.hands_free and not self.mic_test and (self.state != "listening" or bool(self.silent))
+                    heard = await self._without_music(piece)  # wake word and pauses are judged with the music taken out
                     wake, probs = await asyncio.to_thread(
-                        self._analyze, piece, run_wake, float(s["wake_threshold"]), float(s["wake_verify_threshold"]))
+                        self._analyze, heard, run_wake, float(s["wake_threshold"]), float(s["wake_verify_threshold"]))
                     await self._on_audio(piece, wake, probs)
             except Exception:  # noqa: BLE001
                 log.exception("audio processing failed")
+
+    MUSIC_WINDOW_S = 1.5  # how much of the mic is looked at to take the radio's sound out of the newest slice
+
+    async def _without_music(self, piece: np.ndarray) -> np.ndarray:
+        """While the radio is playing (music or Buddy's voice) the mic hears it too, and "hey buddy" gets lost under it.
+        Buddy knows exactly what it sent the radio (echo.py), so take that out of the newest slice before listening for
+        the wake word or for the end of a sentence. The recording itself stays as heard (it is cleaned once, at the end).
+        Any trouble, or no clear echo found: the slice is used as it came."""
+        keep = int(self.MUSIC_WINDOW_S * SR)
+        tail = getattr(self, "_mic_tail", None)
+        tail = piece if tail is None else np.concatenate([tail, piece])[-keep:]
+        self._mic_tail = tail
+        ref = getattr(self, "echo", None)
+        if ref is None or not self.hub.settings.get("echo_removal", True) or len(tail) < SR or not ref.recent(within_s=2.0):
+            return piece
+        try:
+            out, info = await asyncio.to_thread(ref.clean, np.asarray(tail, dtype=np.int16))
+        except Exception:  # noqa: BLE001 - the raw sound is always good enough to carry on with
+            log.debug("couldn't take the music out of the mic", exc_info=True)
+            return piece
+        if info.get("lag") is None or info.get("erle_db", 0.0) < 3.0:
+            return piece
+        return out[-len(piece):]
 
     def _analyze(self, pcm, run_wake: bool, thr: float, verify_thr: float):
         wake = self.detector.feed(pcm, thr, verify_thr) if run_wake else None
@@ -637,8 +661,8 @@ class Session(Mouth):
         Now, when the Mac knows what it is sending the radio (echo.py), that sound is taken out first, and what's left can
         stop Buddy if it says "stop", "quiet" or "hey buddy"."""
         s = self.hub.settings
-        if not (s["barge_in"] or s["sci_fi"]):
-            return
+        if not (s["barge_in"] or s["sci_fi"]) or getattr(self, "playing_file", False):
+            return  # (a recording being played, the Buddy 2 opening, is never cut into by the sound of itself)
         echo_ref = getattr(self, "echo", None)
         can_clean = bool(echo_ref is not None and s.get("echo_removal", True) and echo_ref.recent())
         if not (self.hub.voiceid.people or can_clean):
@@ -1201,9 +1225,13 @@ class Hub:
             return False
         self._launching = True
         try:
+            log.info("the Buddy 2 opening: asked for, waiting for the floor")
             said = await self.announce(
                 s, launch.TEXT, audio=str(self.launch.path), awake_only=True, give_up_s=60,
                 note="(This was my Buddy 2 opening: a big recording they asked me to play.)")
+            self.record("opening", played=bool(said), session=s.id)  # shows on /turns and the log either way
+            if not said:
+                log.warning("the Buddy 2 opening was asked for but not played (cut off, or no good moment within 60 s)")
             if said:
                 self.launch.mark_played()
                 state = self._morning_state()
@@ -3077,6 +3105,8 @@ class Hub:
         elif kind == "stop":
             if s.state == "speaking":
                 await s.stop_speaking()
+        elif kind == "alarm_sounds_preview":
+            self._soon(self.preview_alarm_sounds(s, act.get("alarm", "")))
         elif kind == "alarm_stop":
             targets = [x for x in self.sessions.values() if x.ringing] or self.devices()
             for x in targets:
@@ -3084,6 +3114,24 @@ class Hub:
                 x.ringing = None
 
     # ---------- alarms ----------
+    PREVIEW_S = 3.0  # how much of each alarm sound is played when choosing
+
+    async def preview_alarm_sounds(self, s: Session, alarm_id: str = "") -> None:
+        """"Play me the alarm sounds": "Sound one", three seconds of it, "Sound two"... then which one? Each part waits for
+        the one before (and for anything Buddy was saying), so nothing talks over anything."""
+        names = self.sounds.names()
+        words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+        for n in range(1, min(len(names), 9) + 1):
+            pcm = await asyncio.to_thread(self.sounds.pcm, n)
+            if not pcm:
+                continue
+            if not await self.announce(s, f"Sound {words[n - 1]}.", awake_only=False):
+                return
+            clip = pcm[: int(self.PREVIEW_S * BYTES_PER_S)]
+            await s.play_sound(clip)
+            await asyncio.sleep(len(clip) / BYTES_PER_S + 0.3)
+        await self.announce(s, "Which one do you want?", listen=True, pending={"intent": "alarm_sound", "id": alarm_id})
+
     def _resolve(self, alarm_id: str | None) -> Alarm | None:
         if not alarm_id:
             return None
@@ -3107,6 +3155,7 @@ class Hub:
             if busy:
                 self._soon(self._resume_after_alarm(s, s.turns))
         else:
+            await self._let_speech_finish(s)  # a timer or alarm never cuts Buddy off mid-sentence
             await self.pause_for_alarm(s)
             s.reset_ring_ears()
             s.ringing = alarm_id
@@ -3118,6 +3167,15 @@ class Hub:
             if kind == "alarm":
                 self.ring_started[alarm_id] = datetime.now(ZoneInfo(self.settings["timezone"]))
                 self._soon(self._give_up_after(s, alarm_id, 30))
+
+    ALARM_WAIT_S = 45.0  # the longest an alarm waits for Buddy to finish a sentence
+
+    async def _let_speech_finish(self, s: Session) -> None:
+        """An alarm or timer is due while Buddy is talking: wait for the end of what it is saying (never longer than
+        ALARM_WAIT_S, and never during a phone call, where the board beeps over it as before)."""
+        end = time.monotonic() + self.ALARM_WAIT_S
+        while s.call is None and (s.state == "speaking" or s.floor.saying) and time.monotonic() < end:
+            await asyncio.sleep(0.2)
 
     async def _give_up_after(self, s: Session, alarm_id: str | None, seconds: float) -> None:
         """Nobody answered the alarm: stop it (older board software rings for 10 minutes)."""

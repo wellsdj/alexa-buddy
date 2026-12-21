@@ -184,6 +184,16 @@ class AlarmSkill:
         self.alarms.snooze(last, minutes)
         return Reply(f"Okay, snoozing for {minutes} minutes.", [{"type": "alarm_stop", "quiet": True}], intent=n)
 
+    async def intent_alarm_sounds(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        """"Play me the alarm sounds": each one on the desk unit for a few seconds, then ask which."""
+        names = self.sounds.names() if self.sounds else []
+        if not names:
+            return Reply("You haven't got any alarm sounds yet. Put some in the alarm sounds folder.", intent=it.name)
+        mine = [x for x in self.alarms._items.values() if x.kind == "alarm"]
+        newest = max(mine, key=lambda x: x.created).id if mine else ""
+        return Reply(f"You've got {len(names)}. Here they are.",
+                     [{"type": "alarm_sounds_preview", "alarm": newest}], intent=it.name)
+
     async def intent_alarm_list(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
         a = it.args
         n = it.name

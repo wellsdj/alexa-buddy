@@ -846,7 +846,10 @@ class Brain(Skills):
             n = _number_pick(text)
             names = self.sounds.names() if self.sounds else []
             if n and 1 <= n <= len(names):
-                self.alarms.set_sound(p["id"], n)
+                if p.get("id"):
+                    self.alarms.set_sound(p["id"], n)
+                else:
+                    self.settings.update({"default_alarm_sound": n})
                 return Reply(random.choice([f"Sound {_WORDS[n]} it is.", f"Lovely, sound {_WORDS[n]}.",
                                             f"Done, sound {_WORDS[n]}."]), intent="alarm_sound")
             self.alarms.set_sound(p["id"], int(self.settings["default_alarm_sound"]))

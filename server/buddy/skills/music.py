@@ -36,8 +36,10 @@ class MusicSkill:
                                             "that's on. play_next (query = song, or none for the one on) queues it next; "
                                             "history (query = yesterday, today or this week) says what they listened to; "
                                             "by_lyrics (query = the words they remember) finds and plays the song; "
-                                            "favourite and unfavourite also like and unlike on Spotify. If Spotify isn't "
-                                            "connected the folder is used anyway.",
+                                            "favourite and unfavourite also like and unlike on Spotify ('this song' always "
+                                            "means the one playing now: never ask which). Never use this tool for the "
+                                            "desk unit's alarm sounds: those are not songs. While music plays keep the "
+                                            "reply to a few words. If Spotify isn't connected the folder is used anyway.",
             "parameters": {"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["play", "shuffle", "unshuffle", "pause", "resume", "next", "previous", "now_playing",
                                                         "seek", "loop", "playlists", "favourite", "unfavourite", "similar", "list",

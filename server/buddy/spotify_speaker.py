@@ -374,6 +374,9 @@ class SpotifySpeaker:
                     stream, self.playing = None, False
                 continue
             if stream is None:
+                late = getattr(self.control, "rewind_if_late", None)
+                if late is not None and getattr(self.control, "start_over_at", 0.0):
+                    self._spawn(late())  # the start was lost under Buddy's voice: play the song from its beginning
                 rate = 32000 if all(_fw(s) >= (1, 2) for s in targets) else 16000
                 stream = await self._begin(targets, rate)
                 duck.level = 0.0

@@ -158,3 +158,8 @@ GitHub limits each download to about 0.5 MB/s, so it can take a while) and
   `prebuilt/`). Always use it: it sets PSRAM, the 16 MB flash and the partition table.
 - Flash over USB: `firmware/flash.sh`.
 - Read the board log: `curl -s -X POST localhost:8000/api/usb_log | python3 -m json.tool` (restarts the board).
+
+## Timers and alarms wait for a sentence (1.8.15)
+When a timer or alarm falls due while Buddy is speaking (not music), the board holds it until the speech has been quiet for
+1.5 s, for 45 s at most, then rings as before. Cost: two 4-byte counters and one check every 250 ms; no new buffers, no new
+tasks, no storage. Reminders already wait their turn on the Mac.
