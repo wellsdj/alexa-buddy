@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="/static/style.css?v=chat14">
+<link rel="stylesheet" href="/static/style.css?v=chat15">
 </head>
 <body>
 <header class="top">
@@ -17,6 +17,9 @@
     <svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff3b5c"/><stop offset="1" stop-color="#3b5bff"/></linearGradient></defs><rect x="6" y="6" width="88" height="88" rx="30" fill="url(#lg)"/><rect x="31" y="33" width="10" height="18" rx="5" fill="#fff"/><path d="M55 46q8-9 16 0M38 68q12 8 24 0" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/></svg><span id="assistant-name">Buddy</span>
     <span class="status"><button class="dot" id="orb" data-state="offline" aria-label="Stop Buddy talking" title="Stop Buddy talking"></button><span id="state-label">Connecting…</span></span>
   </div>
+  <button class="test-btn" id="test-mode" aria-pressed="false" title="Test mode: Buddy uses the free voice, so no ElevenLabs credits">
+    <span class="test-dot"></span><span id="test-label">Test mode</span>
+  </button>
   <div class="top-actions">
   <a class="study-btn" href="/study" title="Study Buddy: your lessons, notes and questions">Study</a>
   <button class="icon-round" id="menu" aria-label="Open controls" aria-controls="drawer" aria-expanded="false">

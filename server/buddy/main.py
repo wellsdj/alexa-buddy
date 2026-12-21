@@ -748,6 +748,11 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         """The desk unit's memory, CPU and storage headroom, with plain-English warnings (firmware/LIMITS.md)."""
         return hub.board_health()
 
+    @app.post("/api/test_mode")
+    async def test_mode(body: dict):
+        """{"on": true}: speak with the free voice only (no ElevenLabs credits) until switched off or restarted."""
+        return {"test_mode": hub.set_test_mode(bool(body.get("on")))}
+
     @app.get("/api/settings")
     async def get_settings():
         return {"settings": settings.all(), "keys": settings.secret_status()}

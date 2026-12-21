@@ -709,6 +709,24 @@ async function saveSetting(input) {
 }
 
 // ---------------------------------------------------------------- activity panel
+// Test mode: the free voice only, so testing costs no ElevenLabs credits. Lasts until Buddy restarts.
+function showTestMode(on) {
+  const b = $("test-mode");
+  b.setAttribute("aria-pressed", String(on));
+  b.dataset.on = on ? "true" : "false";
+  $("test-label").textContent = on ? "Test mode on · free voice" : "Test mode";
+  document.body.classList.toggle("testing", on);
+}
+$("test-mode").onclick = async () => {
+  const b = $("test-mode");
+  const on = b.dataset.on !== "true";
+  showTestMode(on);  // instant, then confirmed by the server
+  b.disabled = true;
+  try { const r = await api("/api/test_mode", { method: "POST", body: { on } }); showTestMode(!!r.test_mode); }
+  catch { showTestMode(!on); }
+  finally { b.disabled = false; }
+};
+
 let statusTimer = null;
 function loadStatusSoon() { clearTimeout(statusTimer); statusTimer = setTimeout(loadStatus, 250); }
 async function loadStatus() {
@@ -716,6 +734,7 @@ async function loadStatus() {
   try { st = await api("/api/status"); } catch { return; }
   S.status = st;
   S.sessions = st.sessions;
+  showTestMode(!!st.test_mode);
   const devices = st.sessions.filter((s) => s.role === "device");
   const pill = $("pill-device");
   pill.dataset.ok = devices.length ? "true" : "false";

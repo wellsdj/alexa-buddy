@@ -158,6 +158,7 @@ class Settings:
         self._values = copy.deepcopy(DEFAULTS)
         self._secrets: dict[str, str] = {}
         self._listeners: list = []
+        self._temporary: dict[str, Any] = {}  # overrides that last until Buddy restarts (never written to disk)
         self._load()
 
     def _load(self) -> None:
@@ -200,11 +201,23 @@ class Settings:
 
     def __getitem__(self, key: str) -> Any:
         with self._lock:
-            return self._values[key]
+            return self._temporary[key] if key in self._temporary else self._values[key]
 
     def get(self, key: str, default: Any = None) -> Any:
         with self._lock:
-            return self._values.get(key, default)
+            return self._temporary[key] if key in self._temporary else self._values.get(key, default)
+
+    def set_temporary(self, key: str, value: Any = None, on: bool = True) -> None:
+        """Override a setting for now only: it is never saved, so a restart puts it back (test mode uses this)."""
+        with self._lock:
+            if on:
+                self._temporary[key] = value
+            else:
+                self._temporary.pop(key, None)
+
+    def is_temporary(self, key: str) -> bool:
+        with self._lock:
+            return key in self._temporary
 
     def all(self) -> dict[str, Any]:
         with self._lock:

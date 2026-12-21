@@ -1298,6 +1298,14 @@ class Hub:
         for f in selfcheck.mic_finding([x for x in self.sessions.values() if x.role == "device"]):
             await self.warn("mic", f.detail[:1].upper() + f.detail[1:] + ".")
 
+    def set_test_mode(self, on: bool) -> bool:
+        """Test mode: Buddy speaks with the free offline voice only, so testing costs no ElevenLabs credits. It lasts until
+        you switch it off or Buddy restarts (it is never saved)."""
+        self.settings.set_temporary("tts_engine", "piper", on=on)
+        self.record("test_mode", on=on)
+        self._soon(self.broadcast({"type": "settings"}))
+        return on
+
     def night_check(self) -> None:
         """Quieter at night (night.py): lowers the volume when night starts and puts it back in the morning."""
         s = self.settings
@@ -3451,6 +3459,7 @@ class Hub:
                           "since": s.connected_at, "info": s.info, "ringing": s.ringing}
                          for s in self.sessions.values()],
             "version": version.UPDATE_NUMBER,
+            "test_mode": self.settings.is_temporary("tts_engine"),
             "spend": spend.get(self.settings).summary(),
             "groq": self.groq.status(),
             "keys": self.settings.secret_status(),

@@ -58,6 +58,18 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 10px;
   border-radius: 999px; background: var(--s2); color: var(--muted); font-size: 13px; font-weight: 500;
 }
+.test-btn {
+  display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 14px; border: 1px solid var(--line);
+  border-radius: 999px; background: transparent; color: var(--muted); font: 500 13px var(--font); cursor: pointer;
+}
+.test-btn:hover { color: var(--ink); border-color: var(--muted); }
+.test-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.test-btn[data-on="true"] {
+  background: rgba(255,176,32,.14); color: var(--amber); border-color: var(--amber);
+}
+.test-btn[data-on="true"] .test-dot { background: var(--amber); }
+.test-btn:disabled { cursor: wait; }
+@media (max-width: 640px) { #test-label { max-width: 7.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
 .dot {
   --c: var(--s-offline);
   width: 8px; height: 8px; padding: 0; border: 0; border-radius: 50%; background: var(--c); cursor: pointer;
