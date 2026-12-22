@@ -58,6 +58,21 @@ def is_narration(sentence: str) -> bool:
     return len(s.split()) <= 16 and bool(_NARRATION.match(s))
 
 
+# Dec 2026: "That sounds like it was meant for someone else, so I'll stay out of it", out loud, to a room that wasn't talking
+# to it. Answering in order to say it isn't answering is the opposite of staying quiet.
+_STAYS_OUT = re.compile(
+    r"\b(?:(?:meant|said|aimed|intended) for (?:someone|somebody) else|(?:not|\w+n't|never) (?:\w+ ){0,4}(?:meant |aimed |intended )?(?:for|to) me\b(?! to)|"
+    r"who that was for|chatting (?:away )?to (?:someone|somebody) else|"
+    r"i'?ll (?:just )?(?:stay|keep) (?:quiet|out of it)(?: (?:on|unless|until|then)\b.*)?|i only take orders from|i'?m only taking orders from)", re.I)
+_ABOUT_LISTENING = re.compile(r"\b(?:buddy|quiet|shut up|shush|listen\w*|hear|heard|answer\w*|respond\w*|stop talking|talking to you|speaking to you|for you|to you|"
+                              r"interrupt\w*|butt in|did you|do you|are you|were you|why)\b", re.I)
+
+
+def stays_out(reply: str, heard: str) -> bool:
+    """A reply that only says it won't reply. Not when they were talking about Buddy, or asked it to be quiet."""
+    return bool(_STAYS_OUT.search((reply or "")[:220])) and not _ABOUT_LISTENING.search(heard or "")
+
+
 def drop_narration(text: str) -> str:
     """The answer without its searching commentary. A reply that was only that is kept."""
     parts = [p for p in _SENTENCES.findall(text or "") if p.strip()]

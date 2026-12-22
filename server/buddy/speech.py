@@ -183,6 +183,8 @@ class SpeechStream:
         self.trim_dates = True  # "Friday the 18th" is said as "Friday", unless the date is what they asked for
         self.live_on = False
         self.audio = bytearray()  # the live voice's sound, kept so "say that again" is free
+        self.heard = ""  # what was said to Buddy (to tell "I'll stay quiet" as an answer from staying quiet)
+        self.hushed = False  # the answer was only "that wasn't for me": none of it is said
         self.offer = ""  # an offer ("Want me to...?") waiting to see whether anything follows it
         self.claim_gate = None  # honesty.ClaimGate: "Added it" waits here until a tool really has
         self.dropped_filler = 0  # "What can I do for you?" lines left unsaid
@@ -275,6 +277,9 @@ class SpeechStream:
                 return
             if closers.is_narration(s):  # "let me search deeper": not said, just get on with it
                 self.dropped_filler += 1
+                return
+            if self.hushed or (not self.n_sentences and closers.stays_out(s, self.heard)):
+                self.hushed = True  # "that wasn't for me, I'll stay quiet": then it does
                 return
             if not self._claude_began:  # not every answer opens with their name (Plan S 4c)
                 self._claude_began = True

@@ -2874,6 +2874,9 @@ class Hub:
             timer.text = text
         try:
             await self._respond(s, text, stt_ms, judge)
+        except asyncio.CancelledError:  # stopped before it was done: what he asked for isn't forgotten
+            self.brain.wanted.cut_off(text, set((getattr(s, "turn_ctx", None) or {}).get("tools", [])))
+            raise
         finally:
             if judge is not None and not judge.done():
                 judge.cancel()
@@ -2881,7 +2884,24 @@ class Hub:
             if getattr(s, "tell_missed", False):  # their task is done: now what they missed
                 s.tell_missed = False
                 self._soon(self.reminders.tell(s))
+            want, s.come_back = getattr(s, "come_back", None), None
+            if want is not None:  # they were sidetracked: back to what they wanted
+                self._soon(self._come_back(s, want))
             self.finish_timing(timer)  # if Buddy didn't speak (it's already done if it did)
+
+    async def _come_back(self, s: Session, want) -> None:
+        """"Now, that alarm. What time?", straight after the answer to whatever came up in between."""
+        said = []
+
+        def still():
+            if not self.brain.wanted.still(want):
+                return None  # done or dropped meanwhile
+            said[:] = said or [self.brain.wanted.line(want)]  # (asked for again if someone spoke first: the same words)
+            text = said[0]
+            self.record("came_back", session=s.id, wanted=want.said, said=text)
+            return {"text": text, "pending": want.pending or ({"intent": "wanted", "text": want.said} if not want.asked else None)}
+        await self.announce(s, want.asked or want.said, note="(I came back to this by myself: it's what they asked for before, and it "
+                            "isn't done yet.)", listen=True, ready=still, quiet_s=0.3, give_up_s=45, awake_only=True)
 
     async def _waiting_cues(self, s: Session, work: "asyncio.Task", speech, ctx: dict,
                             judge: "asyncio.Task | None" = None) -> None:
@@ -2933,7 +2953,7 @@ class Hub:
             text = heard
         starting = not self.conv.history or time.time() - self.conv.last_active > CONVERSATION_IDLE_S
         hint_kind, _ = self._trouble_hint()
-        ctx = {**self._turn_ctx(s, speaker), "say": s.interim}
+        ctx = s.turn_ctx = {**self._turn_ctx(s, speaker), "say": s.interim}
         if judge is not None:
             ctx["for_me"] = judge  # thinking goes ahead; doing anything waits for this (brain._mine)
         if s.head is not None:
@@ -2943,6 +2963,7 @@ class Hub:
             # Speak Claude's answer while it's being written (speech.py). Still being checked? Get it ready, but
             # don't say it until that's clear.
             speech = SpeechStream(self, timing.current.get(), live=await s.take_live(), allowed=judge)
+            speech.heard = text
             if LONG_ASK.search(text):
                 speech.cap = 0  # they asked for it at length: don't cut it short
             name = speaker.get("name", "")
@@ -2990,6 +3011,7 @@ class Hub:
                     s.stop_stream(speech)
                 if reply.intent != "not_for_you":  # (then it never went into the conversation)
                     self._undo_turn(text, reply)
+                    self.brain.wanted.undo()
                 said = intents.strip_wake(text).strip() or text
                 again = any(time.time() - t < ASK_IF_FOR_ME_WITHIN_S for t, _ in self.brain.overheard)
                 self.brain.overhear(said)
@@ -3017,6 +3039,8 @@ class Hub:
         self.reminders.talked()
         if ASKED.search(text) and reply.intent.startswith("llm"):
             self.brain.clear_missed()  # they asked, and Claude had the list in front of it: don't say it twice
+        if ctx.get("speaker") != "unknown voice" and not self.music.active and not s.ringing and not self.conv.cooking and not ctx.get("music_act"):
+            s.come_back = self.brain.wanted.due(text, reply.text, reply.intent)
         s.tell_missed = bool(self.brain.missed) and reply.intent not in QUIET_INTENTS and not reply.follow_up
         if ctx.get("hint_used"):
             self.offered[hint_kind] = time.time()

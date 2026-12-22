@@ -142,6 +142,7 @@ class Board:
 class Result:
     def __init__(self, hub, text):
         self.hub, self.text, self.low = hub, text, text.lower().replace("’", "'")
+        self.back = ""  # what it said by itself straight afterwards, to get back to something he wanted
 
     def clock(self, a) -> str:
         return a.time or datetime.fromtimestamp(a.at, UK).strftime("%H:%M")
@@ -244,7 +245,7 @@ async def turn(case, t, hub, s, board, mic, shared) -> dict:
     deadline = ended + (5 if t.quiet else 14)
     await asyncio.sleep(len(clip) / 16000 + 0.3)
     calm = 0
-    while _mono() < deadline and calm < (5 if len(board.starts) > n_starts else 25):
+    while _mono() < deadline and calm < (25 if len(board.starts) == n_starts else 14 if hub.brain.wanted.open and not t.quiet else 5):
         await asyncio.sleep(0.1)
         calm = 0 if busy(hub, s) else calm + 1
     if shared.trace:
@@ -264,6 +265,7 @@ async def turn(case, t, hub, s, board, mic, shared) -> dict:
     if first is None and not t.quiet and turns and not said:
         first = 0.0  # done without a word
     r = Result(hub, said)
+    r.back = " ".join(e.get("said") or "" for e in list(hub.log)[before:] if e.get("event") == "came_back")
     if t.quiet:
         changed = [(a.id, a.at, a.time) for a in hub.alarms.list()] != alarms
         wrong = [f"answered: {said[:60]!r}"] if starts or said else ["did something"] if changed else []
@@ -281,7 +283,7 @@ async def turn(case, t, hub, s, board, mic, shared) -> dict:
     manner = max(0.0, 1 - len(style) / 3) if turns else 0
     timing = next((e for e in reversed(list(hub.log)) if e.get("event") == "timing"), {})
     return {"say": t.say, "heard": heard, "said": said, "s": first, "wrong": wrong, "style": style, "quiet": False,
-            "points": round(50 * right + 30 * fast * (not wrong) + 20 * manner * (right > 0), 1), "interim": len(interim),
+            "back": r.back, "points": round(50 * right + 30 * fast * (not wrong) + 20 * manner * (right > 0), 1), "interim": len(interim),
             "route": (turns[-1].get("intent") or "") + " " + (turns[-1].get("model") or "").replace("claude-", "") if turns else "",
             "parts": {k: timing.get(k) for k in ("wait", "ears", "haiku", "check", "search", "think", "voice", "hold")}}
 
@@ -324,6 +326,7 @@ def report(rows: list[dict], show: bool) -> dict:
             t = "quiet" if r["quiet"] else f"{r['s']}s" if r["s"] is not None else "-"
             print(f"{r['points']:5} {t:6} {r['case']:13} {r['say'][:60]!r} -> {r['said'][:230]!r} [{r['route']}]"
                   + (f"\n        heard: {r['heard'][:90]!r}" if re.sub(r'\W', '', r['heard'].lower()) != re.sub(r'\W', '', r['say'].lower()) else "")
+                  + (f"\n        then: {r['back']!r}" if r.get("back") else "")
                   + "".join(f"\n        WRONG {w}" for w in r["wrong"]) + "".join(f"\n        style: {w}" for w in r["style"])
                   + (f"\n        {r['parts']}" if r.get("parts") and (r["s"] or 0) > GOAL_S else ""))
     print(f"\nSCORE {out['score']} / 100   right {out['right']}/{out['turns']}   first word: median {out['median_s']}s, slowest tenth "
@@ -342,6 +345,8 @@ async def main(a) -> dict:
     from buddy.stt import LocalSTT
     from buddy.voiceid import VoiceID
     from .cases import CASES
+    if a.hard:
+        from .hard import HARD as CASES  # noqa: N811
     import os
     os.environ["ANTHROPIC_API_KEY"] = (Settings(LIVE).secret("ANTHROPIC_API_KEY") or "none") if a.live else "none"
     os.environ["BUDDY_BENCH"] = "1"
@@ -362,7 +367,7 @@ async def main(a) -> dict:
     for c in chosen:
         for t in c.turns:
             await asyncio.to_thread(voices.say, t.by, t.say)
-    tape = Cassette(LIVE / "bench" / "tapes.json", a.live, lambda m, u: spend.cost_usd(m, u) + 0.01 * u.get("web_search_requests", 0))
+    tape = Cassette(LIVE / "bench" / ("tapes-hard.json" if a.hard else "tapes.json"), a.live, lambda m, u: spend.cost_usd(m, u) + 0.01 * u.get("web_search_requests", 0))
     shared = SimpleNamespace(tape=tape, stt=stt, voices=voices, voiceid=voiceid, piper=Voice(), settings=json.loads(a.set), trace=a.trace)
     freeze()
     gate, began, took = asyncio.Semaphore(a.at_once), _mono(), {}
@@ -397,6 +402,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--live", type=float, default=0.0, metavar="USD")
     p.add_argument("--only", default="")
+    p.add_argument("--hard", action="store_true", help="the intelligence test (hard.py) instead of the usual one")
     p.add_argument("--set", default="{}", help='try settings: \'{"end_of_speech_ms": 400}\'')
     p.add_argument("--save", default="")
     p.add_argument("--at-once", type=int, default=4)

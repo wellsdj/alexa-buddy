@@ -277,11 +277,16 @@ _NOT_A_SONG = re.compile(r"^play (?:(?:with )?(?:me|us)\b ?)?(?:at |a (?:quick )
                          r"truth or|twenty questions|20 questions|noughts|the (?:guitar|piano|drums|fool))", re.I)
 
 
+# "Play something by, um, what's her name": he can't think of it. It isn't a title (22 Dec 2026: it was searched for as one).
+_CANT_NAME_IT = re.compile(r"\b(?:what'?s (?:her|his|its|their) (?:name|face)|what was (?:it|that one|she|he) called|whatsit|what'?s it called|"
+                           r"thingy|i can'?t (?:remember|think)|i forget|you know the one)\b", re.I)
+
+
 def told_to(name: str, text: str) -> bool:
     """Is this rule really being asked for, or does the sentence only mention it?"""
     t = _norm(strip_wake(text or ""))
     if name == "music":
-        return not _NOT_A_SONG.search(t)
+        return not _NOT_A_SONG.search(t) and not _CANT_NAME_IT.search(t)
     about = _NOT_A_COMMAND.get(name)
     return not (about and re.search(about, t))
 

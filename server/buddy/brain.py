@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from .dates import asks_the_date, spoken_dates
 from .groq import small_text
-from . import closers, reword, personality, chats, headstart, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing
+from . import closers, reword, personality, chats, headstart, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing, wanted
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -518,6 +518,7 @@ class Brain(Skills):
         self._skillbook = None  # skillbook.Skillbook, made when first needed
         self._board = None  # jobboard.JobBoard (jobs with a watcher), made when first needed
         self.mac_runner = None  # tests put a fake here
+        self.wanted = wanted.Wanted()  # what he asked for and hasn't got yet (never lost to a distraction)
         self.missed: list[str] = []  # alarms and reminders nobody heard, to mention next time ("your 7 AM alarm")
         self.on_missed = None  # the hub: called when that list changes (the desk unit's missed light)
         self.refresh_homework = None  # the hub: read Bromcom's homework page now (for scheduled checks)
@@ -545,6 +546,9 @@ class Brain(Skills):
         if ctx.get("speech") is not None:
             ctx["speech"].trim_dates = not asks_the_date(text)
         reply = await self._pending(text, conv, ctx)
+        if reply is None and self.wanted.open and len(text.split()) <= 5 and wanted.NEVER_MIND.search(text) and "cancel" not in text.lower() and not ctx.get("ringing") \
+                and await self._mine(ctx):
+            reply = Reply(random.choice(["No problem.", "Okay, forgotten.", "Righto."]), intent="never_mind")
         if reply is None and homework.ASKING.search(text):
             reply = self._homework_news()
         if reply is None and (mode := intents.scifi_switch(text)) is not None:  # before "off": it isn't goodnight
@@ -650,6 +654,8 @@ class Brain(Skills):
             return reply
         if reply.text and re.fullmatch(r"\s*\[[^\]]*\]\s*", reply.text):
             reply.text = ""  # a note to itself in brackets ("[No reply: ...]") is never said out loud
+        if reply.intent in ("llm", "llm_deep") and closers.stays_out(reply.text, text):
+            reply.text = ""  # "that's not for me, I'll stay quiet" is not staying quiet
         conv.add("user", text, speaker=ctx.get("speaker", ""))
         if conv.too_long() and not conv.compacting:
             asyncio.get_running_loop().create_task(self.compact(conv))
@@ -711,6 +717,8 @@ class Brain(Skills):
             mode != "off" and self.settings["soft_follow_up"] and reply.text and not reply.follow_up
             and reply.intent not in ("off", "thanks", "not_for_you", "quiet_mode", "stop", "music")
             and not (done and done in MUSIC_DOES) and not LEAVING.search(reply.text) and not signs_off(reply.text))
+        if ctx.get("speaker") != "unknown voice":  # (only what he wants himself)
+            self.wanted.after(text, reply.text, reply.intent, set(ctx.get("tools", [])) | {reply.intent}, conv.pending)
         self._homework_nudge(text, conv, ctx, reply)
         reply.ms = int((time.monotonic() - t0) * 1000)
         selfknow.record_turn(conv, text, reply, ctx, max(0.0, spend.get(self.settings).today() - spent0))
@@ -854,6 +862,10 @@ class Brain(Skills):
             if YES.search(text) and len(text.split()) <= 4:
                 return await self._llm(p["text"], conv, ctx)  # yes: answer what they said before
             return None  # they just said it again, or something new: answer that
+        if p.get("intent") == "wanted":  # "Before that, you said: play some jazz. Still want it?"
+            if YES.search(text) and len(text.split()) <= 6:
+                return await self._llm(p["text"], conv, ctx)
+            return None
         if p.get("intent") == "think":
             if YES.search(text):
                 await say_while(ctx, "think")
@@ -1241,6 +1253,7 @@ class Brain(Skills):
                        + ". If they ask, say yes, you noticed, and what you heard. Now they're talking to you again: "
                        "carry on with anything left open (a question you asked, something half set up). Don't say "
                        "you'll leave them to it.")
+        system += self.wanted.context()
         if conv.dropped:
             system += ("\nTopics the user asked you to drop (don't bring them up again unless they do): "
                        + "; ".join(conv.dropped[-6:]) + ".")
