@@ -20,6 +20,7 @@ def test_the_limit_is_an_hour_and_online_jobs_sit_inside_it():
 
 def test_a_request_over_the_limit_is_stopped(settings, apis, monkeypatch):
     monkeypatch.setattr(hub_mod, "MAX_REQUEST_SECONDS", 0.5)  # an hour, sped up
+    monkeypatch.setattr(hub_mod, "STILL_WORKING_AFTER_S", 0.2)
     app = create_app(settings, apis.client(), None, apis.stt())
     cancelled = []
 
@@ -33,7 +34,7 @@ def test_a_request_over_the_limit_is_stopped(settings, apis, monkeypatch):
     with TestClient(app) as client, client.websocket_connect("/ws?role=ui&name=test") as ws:
         recv_until(ws, lambda m: m.get("type") == "hello_ack")
         ws.send_text(json.dumps({"type": "text", "text": "do something that never ends"}))
-        start, _ = recv_until(ws, lambda m: m.get("type") == "audio_start" and "hour" in m.get("text", ""))
+        start, _ = recv_until(ws, lambda m: m.get("role") == "assistant" and "hour" in (m.get("text") or ""))
         assert "stopped it completely" in start["text"]
     assert cancelled == ["do something that never ends"]  # killed, not left running
 
