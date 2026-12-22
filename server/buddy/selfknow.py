@@ -267,7 +267,7 @@ def ears_line() -> str:
     """Which speech-to-text is really installed and used, read from the models folder (Dec 2026: it couldn't say)."""
     from . import stt
     found = []
-    for d, name in ((stt.PARAKEET_DIR, "NVIDIA Parakeet TDT 0.6B v2"), (stt.EARS_DIR, "Moonshine base (the backup)")):
+    for d, name in ((stt.PARAKEET_DIR, "NVIDIA Parakeet TDT 0.6B v2" if stt.PARAKEET_DIR == stt.PARAKEET_OLD else "NVIDIA Parakeet Unified 0.6B"), (stt.EARS_DIR, "Moonshine base (the backup)")):
         if d.is_dir():
             mb = sum(f.stat().st_size for f in d.rglob("*") if f.is_file()) / 1e6
             found.append(f"{name}, folder {d.name}, {mb:.0f} MB")
@@ -276,7 +276,7 @@ def ears_line() -> str:
         runs = f", run by sherpa-onnx {v('sherpa-onnx')}"
     except Exception:  # noqa: BLE001
         runs = ""
-    return ("; ".join(found) or "NVIDIA Parakeet TDT 0.6B v2 speech-to-text") + runs + (
+    return ("; ".join(found) or "NVIDIA Parakeet Unified 0.6B speech-to-text") + runs + (
         ". The first one listed is in use. On the Mac, free and private. It writes a sentence down at each pause, not word by word.")
 
 

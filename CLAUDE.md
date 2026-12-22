@@ -30,7 +30,7 @@ carry on with Buddy. Older plans are in `~/Buddy plans.md`.
 ## Map of the server (`server/buddy/`)
 - `hub.py`: the main loop: listening, wake, turns, streaming, follow-ups, barge-in, `announce`.
 - `brain.py`: routes a line: built-in rules (`intents.py`) → skills (`skills/*.py`) → Claude (`claude.py`, `llm.py`).
-- Ears: `stt.py` (Parakeet), `wakeword.py`, `wakeguard.py` (wake decisions), `voiceid.py`, `vad.py`.
+- Ears: `stt.py` (Parakeet Unified; `Heard.unsure`: the words it doubted), `unclear.py` (guess a misheard word, or ask for just the missing bit), `wakeword.py`, `wakeguard.py` (wake decisions), `voiceid.py`, `vad.py`.
 - Mouth: `tts.py` (ElevenLabs with a daily credit share, the free Piper voice as backup), `floor.py` (who talks when).
 - Music: `spotify.py` (Web API search/control), `spotify_speaker.py` (taps the Mac Spotify app's sound and pumps it to
   the desk unit), `song_pick.py` (which search result was asked for: the title must match, never just "related"; no network),

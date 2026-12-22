@@ -1103,6 +1103,8 @@ def _alarm(t: str, now: datetime) -> Intent | None:
     if m:
         label = m.group(1).strip()
         digits = digits[:m.start()]
+    if re.search(r"\b(?:minutes?|hours?) (?:before|after|earlier|later)\b", digits):
+        return None  # 22 Dec 2026: "an alarm for one hour before school" was set for one in the morning: Claude works it out
     clock = find_clock(digits)
     if not clock:
         return Intent("alarm_needs_time", {})

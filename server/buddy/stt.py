@@ -1,8 +1,9 @@
-"""Speech-to-text on this computer: Moonshine (base, English) through sherpa-onnx.
+"""Speech-to-text on this computer: NVIDIA's Parakeet Unified (English) through sherpa-onnx.
 
 Free, private (audio never leaves the house) and quick: about a tenth of a second per
 sentence, which is what lets Buddy listen to the whole room without a cloud service.
-setup_models.py downloads the model (about 240 MB) into models/ears/.
+setup_models.py downloads the model (about 500 MB) into models/ears/. 22 Dec 2026: Parakeet Unified took over from Parakeet
+TDT v2: on made-up requests in an echoey room it got 4.2 words in 100 wrong against 7.4, just as fast.
 """
 from __future__ import annotations
 
@@ -16,12 +17,16 @@ import time
 import numpy as np
 
 from .config import MODELS_DIR, Settings
+from .unclear import UNSURE
 
 log = logging.getLogger("buddy.stt")
 
-# Parakeet (NVIDIA, English): the accurate one, ~480 MB. Moonshine: the small backup.
-PARAKEET_DIR = MODELS_DIR / "ears" / "parakeet-tdt-0.6b-v2"
+# Parakeet (NVIDIA, English): the accurate one, ~500 MB to download. Moonshine: the small backup. Parakeet v2 is only used
+# where the new one hasn't been downloaded yet.
+PARAKEET_NEW = MODELS_DIR / "ears" / "parakeet-unified-en-0.6b"
+PARAKEET_OLD = MODELS_DIR / "ears" / "parakeet-tdt-0.6b-v2"
 PARAKEET_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+PARAKEET_DIR = PARAKEET_OLD if (not (PARAKEET_NEW / "tokens.txt").exists() and (PARAKEET_OLD / "tokens.txt").exists()) else PARAKEET_NEW
 EARS_DIR = MODELS_DIR / "ears" / "moonshine-base-en"
 EARS_FILES = ("preprocess.onnx", "encode.int8.onnx", "uncached_decode.int8.onnx",
               "cached_decode.int8.onnx", "tokens.txt")
@@ -42,10 +47,11 @@ class Heard(str):
     """What was heard, as an ordinary string, with how sure the ears were (0 to 1; None when they can't say). Plan S 2c."""
 
     confidence: "float | None" = None
+    unsure: "tuple[str, ...]" = ()  # the words they doubted, lower case (unclear.py)
 
-    def __new__(cls, text: str, confidence: "float | None" = None):
+    def __new__(cls, text: str, confidence: "float | None" = None, unsure: "tuple[str, ...]" = ()):
         self = super().__new__(cls, text)
-        self.confidence = confidence
+        self.confidence, self.unsure = confidence, tuple(unsure)
         return self
 
     @classmethod
@@ -59,6 +65,35 @@ def average_probability(log_probs) -> "float | None":
     if not vals:
         return None
     return float(np.mean([min(1.0, float(np.exp(v))) for v in vals]))
+
+
+def doubted(tokens, log_probs, limit: float = UNSURE) -> "tuple[str, ...]":
+    """The words with a piece the ears gave less than `limit` chance (a word comes in several pieces: " b", "ud", "dy")."""
+    words: list[list] = []
+    for t, lp in zip(tokens or [], log_probs or []):
+        if not words or str(t)[:1] in (" ", "\u2581"):
+            words.append(["", 1.0])
+        if re.search(r"[A-Za-z0-9]", str(t)):  # (doubt about a comma isn't doubt about the word)
+            words[-1][0] += str(t)
+            words[-1][1] = min(words[-1][1], float(np.exp(min(0.0, float(lp)))))
+    out = [re.sub(r"[^a-z0-9':]", "", w.lower()).strip("':") for w, p in words if p < limit]
+    return tuple(dict.fromkeys(w for w in out if w))
+
+
+_ASKING = re.compile(r"^\W*(?:(?:hey |ok |okay )?buddy\W+)?(?:(?:so|and|um|uh|well)\W+)*(?:what|what's|who|who's|when|where|why|how|how's|which|is|are|"
+                     r"was|were|do|does|did|can|could|will|would|have|has|should)\b", re.I)
+
+
+_CLOSES = re.compile(r"(?:\b(?:morning|afternoon|evening|tonight|tomorrow|today|yesterday|please|minutes?|hours?|seconds?|o'?clock|[ap]\.?m|late|"
+                     r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|spotify|music|song|timer|list)|\d[:.]\d\d)$", re.I)
+
+
+def finish(text: str) -> str:
+    """These ears leave the last full stop off three finished sentences in ten, and Buddy waits longer without one. Put back only
+    where the last words plainly close a request: a missing one also means "he hasn't finished", and that must stay true."""
+    if not text or text[-1] in ".?!," or not _CLOSES.search(text) or len(text.split()) < 3:
+        return text
+    return text + ("?" if _ASKING.match(text) else ".")
 
 
 class LocalSTT:
@@ -116,7 +151,8 @@ class LocalSTT:
             stream.accept_waveform(16000, pcm.astype(np.float32) / 32768.0)
             self._recognizer.decode_stream(stream)
             result = stream.result
-            return Heard(result.text.strip(), average_probability(getattr(result, "ys_log_probs", None)))
+            lps = getattr(result, "ys_log_probs", None)
+            return Heard(finish(result.text.strip()), average_probability(lps), doubted(getattr(result, "tokens", None), lps))
 
     def _decode_unless(self, dropped: threading.Event, pcm: np.ndarray) -> str:
         """Dropped while it waited its turn? Then it isn't written down at all: a thread can't be cancelled, so the old

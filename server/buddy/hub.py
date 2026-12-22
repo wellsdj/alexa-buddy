@@ -260,6 +260,7 @@ class Session(Mouth):
         self.silent_replies = 0  # replies in a row that played as all zeros (nothing reached the radio)
         self.mic_seen_at = 0.0  # when the last block of mic sound arrived...
         self.mic_live_at = time.time()  # ...and when one last had any sound in it (all zeros = a wiring problem)
+        self.heard_unsure: tuple = ()  # the words the ears doubted, for the brain (unclear.py)
         self.heard_conf = None  # how sure the ears were of the last turn's words
         self.turn_notes: list[str] = []  # what Buddy quietly changed on the way (for /turns)
         self.barge_buf: list[np.ndarray] = []  # the last 2 s heard while Buddy talks
@@ -636,6 +637,7 @@ class Session(Mouth):
                 or self.begun_n >= self.HEAD_STARTS or not self.hub.settings["head_start"]):
             return
         text, audio = str(t.result()).strip(), early["audio"]
+        doubted = getattr(t.result(), "unsure", ())
         if text[-1:] not in (".", "?", "!"):  # the ears didn't hear it end: give it a little longer, then begin anyway
             if ep.silent_run * ep.chunk_s * 1000 < UNMARKED_AFTER_MS or len(text.split()) < 3:
                 return
@@ -644,7 +646,7 @@ class Session(Mouth):
             return  # not a whole sentence yet
         self.begun_n += 1
         self.drop_begun()
-        self.begun = asyncio.create_task(self.hub.begin_early(self, text, audio, self.silent == "soft", self.follow_up))
+        self.begun = asyncio.create_task(self.hub.begin_early(self, text, audio, self.silent == "soft", self.follow_up, doubted))
 
     def drop_begun(self) -> None:
         """Whatever was begun early isn't wanted."""
@@ -1761,7 +1763,8 @@ class Hub:
         return (self.known_voice(who) is False and float(who.get("score") or 0) > 0 and not who.get("learning")
                 and float(who.get("speech_s", 99)) >= self.STRANGER_MIN_S)
 
-    async def begin_early(self, s: Session, text: str, audio: np.ndarray, soft: bool, follow_up: str) -> dict:
+    async def begin_early(self, s: Session, text: str, audio: np.ndarray, soft: bool, follow_up: str,
+                          unsure: tuple = ()) -> dict:
         """While Buddy waits to be sure they've finished: ask "was that for me?" and start Claude on the words so far."""
         out: dict = {"text": text, "judge": None, "head": None}
         if s.ringing or self.music.active:
@@ -1783,7 +1786,7 @@ class Hub:
             out["judge"] = self._start_judge(text, follow_up)
         try:
             meant, conv = self._would_mean(text)
-            out["head"] = await self.brain.head_start(meant, conv, self._turn_ctx(s, {}))
+            out["head"] = await self.brain.head_start(meant, conv, {**self._turn_ctx(s, {}), "unsure": unsure})
         except Exception:  # noqa: BLE001 - only a head start: the ordinary turn still happens
             log.debug("no head start", exc_info=True)
         return out
@@ -1856,6 +1859,7 @@ class Hub:
         timing.mark("stt_done")
         conf = getattr(text, "confidence", None)  # how sure the ears were of the words (Plan S 2c)
         s.heard_conf = conf
+        s.heard_unsure = getattr(text, "unsure", ())
         s.speaker = await who_task
         s.turn_audio = audio
         if silent != "remote":  # over the music the voice is muddied: don't learn from it
@@ -2960,7 +2964,8 @@ class Hub:
             text = heard
         starting = not self.conv.history or time.time() - self.conv.last_active > CONVERSATION_IDLE_S
         hint_kind, _ = self._trouble_hint()
-        ctx = s.turn_ctx = {**self._turn_ctx(s, speaker), "say": s.interim}
+        ctx = s.turn_ctx = {**self._turn_ctx(s, speaker), "say": s.interim, "unsure": s.heard_unsure}
+        s.heard_unsure = ()
         if judge is not None:
             ctx["for_me"] = judge  # thinking goes ahead; doing anything waits for this (brain._mine)
         if s.head is not None:

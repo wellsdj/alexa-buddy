@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 from .dates import asks_the_date, spoken_dates
 from .groq import small_text
 from . import closers, reword, personality, chats, headstart, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing, wanted
+from . import unclear
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -540,7 +541,7 @@ class Brain(Skills):
         ctx = ctx or {}
         t0 = time.monotonic()
         spent0 = spend.get(self.settings).today()
-        text = intents.fix_heard(intents.strip_wake(text))
+        text = unclear.mend(intents.fix_heard(intents.strip_wake(text)))
         if not text:
             return Reply("", intent="empty")
         ctx["said"] = text
@@ -578,6 +579,13 @@ class Brain(Skills):
         if reply is None and self.online and self.online.busy and CANCEL_JOB.search(text.lower()):
             self.online.stop()
             reply = Reply(random.choice(["Okay, stopped.", "Done, I've stopped that.", "Stopped."]), intent="online")
+        hole = unclear.gap(text, ctx.get("unsure") or (), self.now()) if reply is None and not ctx.get("ringing") else None
+        if hole and not self.wanted.joined(text):  # "an alarm for (mumble)": ask for the time, never make one up
+            if not await self._mine(ctx):
+                return Reply("", intent="not_for_you")
+            conv.pending = {"intent": "gap", "gap": hole}
+            ctx["kept"] = hole.rest
+            reply = Reply(hole.ask, intent="gap", follow_up=True)
         if reply is None:
             intent = intents.match(text, self.now(), {"ringing": ctx.get("ringing"), "pager": conv.pager is not None})
             both = self.wanted.joined(text) if intent is None or intent.name == "alarm_needs_time" else ""
@@ -727,7 +735,7 @@ class Brain(Skills):
             and reply.intent not in ("off", "thanks", "not_for_you", "quiet_mode", "stop", "music")
             and not (done and done in MUSIC_DOES) and not LEAVING.search(reply.text) and not signs_off(reply.text))
         if ctx.get("speaker") != "unknown voice":  # (only what he wants himself)
-            self.wanted.after(text, reply.text, reply.intent, set(ctx.get("tools", [])) | {reply.intent}, conv.pending)
+            self.wanted.after(ctx.get("kept") or text, reply.text, reply.intent, set(ctx.get("tools", [])) | {reply.intent}, conv.pending)
         self._homework_nudge(text, conv, ctx, reply)
         reply.ms = int((time.monotonic() - t0) * 1000)
         selfknow.record_turn(conv, text, reply, ctx, max(0.0, spend.get(self.settings).today() - spent0))
@@ -895,6 +903,12 @@ class Brain(Skills):
                                             f"Done, sound {_WORDS[n]}."]), intent="alarm_sound")
             self.alarms.set_sound(p["id"], int(self.settings["default_alarm_sound"]))
             return None  # something else entirely: keep the usual sound and treat it as a new request
+        if p.get("intent") == "gap":  # "Sorry, I didn't catch what time you said. What time?" "Half seven."
+            whole = unclear.mend(p["gap"].fill(text))
+            it = intents.match(whole, self.now(), {}) if len(text.split()) <= 10 and "?" not in text else None
+            if it and it.name in ("alarm", "alarm_in", "timer", "reminder") and not intents.match(text, self.now(), {}):
+                return await self._intent(it, conv, ctx)
+            return None  # something else: an ordinary line (the request itself is kept in wanted.py)
         if p.get("intent") == "alarm_time":
             digits = words_to_digits(text)
             clock = find_clock(digits)
@@ -1264,6 +1278,7 @@ class Brain(Skills):
                        "carry on with anything left open (a question you asked, something half set up). Don't say "
                        "you'll leave them to it.")
         system += self.wanted.context()
+        system += unclear.note(text, ctx.get("unsure") or ())
         if conv.dropped:
             system += ("\nTopics the user asked you to drop (don't bring them up again unless they do): "
                        + "; ".join(conv.dropped[-6:]) + ".")
@@ -1326,8 +1341,8 @@ class Brain(Skills):
 
     async def head_start(self, text: str, conv: Conversation, ctx: dict):
         """Ask Claude now, on the words so far. A HeadStart for ctx["head"], or None if this line isn't for Claude."""
-        text = intents.fix_heard(intents.strip_wake(text))
-        if not self._for_claude(text, conv) or not getattr(self.llm, "ready", lambda: False)():
+        text = unclear.mend(intents.fix_heard(intents.strip_wake(text)))
+        if not self._for_claude(text, conv) or unclear.gap(text, ctx.get("unsure") or (), self.now()) or not getattr(self.llm, "ready", lambda: False)():
             return None
         messages = await self._messages(text, conv, dict(ctx))
         tools, model = self._offered_tools(), self._answers_with(text, conv)

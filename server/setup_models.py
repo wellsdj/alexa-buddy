@@ -17,13 +17,13 @@ ROOT = Path(__file__).resolve().parent
 VOICES = ROOT / "data" / "voices"
 HF = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alan/medium/"
 FALLBACK = "https://github.com/rhasspy/piper/releases/download/v0.0.2/voice-en-gb-alan-low.tar.gz"
-# Buddy's ears. Parakeet (NVIDIA, English): very accurate, about 480 MB. Moonshine: the older,
+# Buddy's ears. Parakeet Unified (NVIDIA, English): very accurate, about 500 MB. Moonshine: the older,
 # smaller backup (kept if already downloaded).
 EARS_MODELS = {
-    "parakeet": (ROOT / "models" / "ears" / "parakeet-tdt-0.6b-v2",
+    "parakeet": (ROOT / "models" / "ears" / "parakeet-unified-en-0.6b",
                  ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"),
                  "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
-                 "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2", 480),
+                 "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2", 500),
     "moonshine": (ROOT / "models" / "ears" / "moonshine-base-en",
                   ("preprocess.onnx", "encode.int8.onnx", "uncached_decode.int8.onnx", "cached_decode.int8.onnx",
                    "tokens.txt"),

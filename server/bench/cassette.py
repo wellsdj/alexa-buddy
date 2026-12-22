@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import difflib
 import hashlib
 import json
 import re
@@ -44,6 +45,33 @@ def keys(body: dict) -> tuple[str, str]:
 
 
 UNANSWERED_S = 2.5
+NEAR = 0.9
+
+
+def _plain(said: str) -> str:
+    """The same words whichever way the ears spell them: "seven" and "7", "per cent" and "percent"."""
+    from buddy.intents import words_to_digits
+    return re.sub(r"[^a-z0-9|]+", " ", words_to_digits(said.replace("per cent", "percent"))).strip()
+
+
+def nearest(tapes, model: str, said: str) -> "dict | None":
+    """New ears (22 Dec 2026) write a few words differently, and the recording made for the old spelling wasn't found. The same line
+    but for a word or so, to the same model. The numbers must be the same: "15 minutes" is never answered with "50"."""
+    want, best, score = _plain(said), None, NEAR
+    for t in tapes:
+        if t.get("model") != model or not t.get("said"):
+            continue
+        have = _plain(t["said"])
+        n = min(len(want), len(have))
+        a, b = want[-n:], have[-n:]
+        newest_a, newest_b = a.rsplit("|", 1)[-1], b.rsplit("|", 1)[-1]
+        if re.findall(r"\d+", newest_a) != re.findall(r"\d+", newest_b) or abs(len(newest_a) - len(newest_b)) > 12:
+            continue
+        got = min(difflib.SequenceMatcher(None, a, b, autojunk=False).ratio(),
+                  difflib.SequenceMatcher(None, newest_a, newest_b, autojunk=False).ratio())
+        if got > score:
+            best, score = t, got
+    return best
 
 
 class OverBudget(Exception):
@@ -53,7 +81,7 @@ class OverBudget(Exception):
 class Cassette(httpx.AsyncBaseTransport):
     def __init__(self, path: Path, budget_usd: float, price):
         self.path, self.budget, self.price = path, budget_usd, price
-        self.spent, self.live, self.replayed, self.stale, self.missing = 0.0, 0, 0, 0, 0
+        self.spent, self.live, self.replayed, self.stale, self.missing, self.near = 0.0, 0, 0, 0, 0, 0
         self.tapes = json.loads(path.read_text()) if path.exists() else {}
         self.real = httpx.AsyncHTTPTransport(http2=False, retries=1, limits=httpx.Limits(max_connections=20, max_keepalive_connections=20, keepalive_expiry=120))  # (as Buddy keeps them)
         self.draining: set[asyncio.Task] = set()
@@ -73,6 +101,9 @@ class Cassette(httpx.AsyncBaseTransport):
             return await self._record(request, body, exact, loose)
         if tape is None:
             tape = next((t for t in reversed(list(self.tapes.values())) if t["loose"] == loose), None)
+            if tape is None:
+                tape = nearest(self.tapes.values(), body.get("model"), _last_words(body)[-90:])
+                self.near += tape is not None
             self.stale += tape is not None
         if tape is None:
             # Buddy asks two judges at once and hangs up on the slow one when the quick one says yes, so that one was never
