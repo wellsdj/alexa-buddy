@@ -90,3 +90,23 @@ def no_real_buddy_audio(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(spotify_speaker, "computer_name", lambda: "Kitchen Mac")
     monkeypatch.setattr(spotify_speaker, "build_helper", lambda app: None)
     monkeypatch.setattr(spotify_speaker, "launch_helper", lambda app: None)
+
+
+@pytest.fixture(autouse=True)
+def no_internet(monkeypatch):
+    """Tests never go online (22 Dec 2026: two of them fetched the real weather and train times, and failed a release when
+    those sites were slow). Anything not faked fails at once, as it would with the Wi-Fi off."""
+    import importlib
+    for name in ("httpx", "httpx2"):
+        try:
+            lib = importlib.import_module(name)
+        except ImportError:
+            continue
+        for cls, method in ((lib.AsyncHTTPTransport, "handle_async_request"), (lib.HTTPTransport, "handle_request")):
+            real = getattr(cls, method)
+
+            def offline(self, request, _real=real, _lib=lib):
+                if request.url.host in ("localhost", "127.0.0.1", "::1"):
+                    return _real(self, request)
+                raise _lib.ConnectError(f"tests don't go online: {request.url.host}", request=request)
+            monkeypatch.setattr(cls, method, offline)

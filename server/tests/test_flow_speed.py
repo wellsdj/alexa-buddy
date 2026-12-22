@@ -32,7 +32,7 @@ def test_the_changing_part_sits_behind_the_chat():
 def test_the_tools_never_change_from_one_question_to_the_next(settings, apis, claude):
     brain, conv = make_brain(settings, apis, claude), Conversation()
     for line in ("tell me a joke about otters", "what do you make of the shares this week, honestly",
-                 "how long does it take to get to brighton by train do you think"):
+                 "what would you put in a sandwich for a very long walk"):
         run(brain.handle(line, conv))
     lists = [[t["name"] for t in r["tools"]] for r in claude.requests]
     assert len(lists) >= 3 and all(x == lists[0] for x in lists)
