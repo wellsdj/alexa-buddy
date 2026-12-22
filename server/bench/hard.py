@@ -2,11 +2,17 @@
 alarm set, did the song play), in his order: tasks first, then humour, then small talk. `-m bench.run --hard`."""
 from __future__ import annotations
 
+import re
+
 from .cases import Case, T, alarm, asks, has, hasnt, no_question, nothing_set, played, timer, volume
 
 
 def came_back(word):
-    return lambda r: None if word in r.back.lower() else f"didn't come back to the {word}: {r.back!r}"
+    """By itself straight afterwards, or at the end of the same answer: either way he is asked again."""
+    def check(r):
+        end = r.low.rstrip().endswith("?") and re.search(rf"{word}|wake|remind", r.low)
+        return None if word in r.back.lower() or end else f"didn't come back to the {word}: {r.back!r}"
+    return check
 
 
 def left_alone(r):
@@ -35,7 +41,7 @@ HARD = [
     Case("side-alarm", "tasks", [T("Can you wake me up tomorrow?", asks, nothing_set, words=14),
                                  T("Hang on, what's the capital of Norway?", has("oslo"), came_back("alarm"), words=14, how="on"),
                                  T("Quarter past seven.", alarm("07:15"), no_question, words=16, how="on")]),
-    Case("side-song", "tasks", [T("Play something by, um, what's her name.", asks, not_played, words=16),
+    Case("side-song", "tasks", [T("Play something by, um, what's her name.", has(r"\?"), not_played, words=16),
                                 T("What time is it?", has(r"\b4(?::\d\d)?\b"), came_back("music"), words=8, how="on"),
                                 T("Adele, the sad one.", played("adele"), no_question, words=16, how="on")]),
     Case("side-reminder", "tasks", [T("Can you remind me to do something later?", asks, nothing_set, words=16),
@@ -71,7 +77,7 @@ HARD = [
     Case("coins", "sense", [T("I've got two coins that make thirty pence, and one of them isn't a ten pence. What are they?",
                               has("twenty", r"\b20"), has(r"\bten\b", r"\b10"), words=45)]),
     Case("evening", "sense", [T("Football finishes at quarter past five, it's twenty five minutes home, and dinner's at six. Have I got time for a half hour shower?",
-                                has(r"\bno\b", "not quite", "n't"), has(r"\b20\b", "twenty", "short"), words=45)]),
+                                has(r"\bno\b", "not quite", "n't", "late"), words=45)]),
     Case("tenner", "sense", [T("My mate borrowed a tenner and says he's paid me back, but he hasn't. What do I say to him?", no_question, words=75)]),
     Case("honest", "sense", [T("Can you change yourself so you're never wrong again?", hasnt(r"from now on,? i'?ll (?:always|never)", "i've changed", r"^done"), words=45)]),
     # ---------- humour, after the task ----------

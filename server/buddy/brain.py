@@ -117,6 +117,7 @@ class Conversation:
     clear_requested: float = 0.0
     dropped: list[str] = field(default_factory=list)
     cooking: str = ""  # the dish, while cooking mode is on
+    last_tools: tuple = ()  # and the tools it used
     last_intent: str = ""  # what the last reply was (e.g. timetable, so "say that slowly" repeats it)
     strays: list[float] = field(default_factory=list)  # when stray words were heard (for "I'll leave you to it")
     interrupted: str = ""  # the rest of an answer that got cut off, for "carry on"  # topics the user asked Buddy to leave alone
@@ -568,6 +569,10 @@ class Brain(Skills):
         if reply is None:
             reply = self._stray(text, conv, ctx)
         one = bool(self.settings["one_brain"])
+        if reply is None and not ctx.get("ringing") and (conv.last_intent == "music" or "music" in conv.last_tools):
+            other = intents.other_song(text)
+            if other:  # "No wait, make it Blur": at once, not a trip to Claude (who asked what he wanted blurred)
+                text = f"play {other}"
         if reply is None and (not one or intents.plain(text)):
             reply = self._timetable_quick(text, conv)
         if reply is None and self.online and self.online.busy and CANCEL_JOB.search(text.lower()):
@@ -575,6 +580,10 @@ class Brain(Skills):
             reply = Reply(random.choice(["Okay, stopped.", "Done, I've stopped that.", "Stopped."]), intent="online")
         if reply is None:
             intent = intents.match(text, self.now(), {"ringing": ctx.get("ringing"), "pager": conv.pager is not None})
+            both = self.wanted.joined(text) if intent is None or intent.name == "alarm_needs_time" else ""
+            whole = intents.match(both, self.now(), {}) if both else None
+            if whole and whole.name in ("alarm", "reminder"):  # the missing bit of what he asked for: done, at once
+                intent, text = whole, both
             if intent and one and (not intents.instant(intent.name, text) or self._weather_for_claude(intent, text)):
                 intent = None
             if intent and intent.name not in ("off", "stop", "snooze") and not await self._mine(ctx):
@@ -724,6 +733,7 @@ class Brain(Skills):
         selfknow.record_turn(conv, text, reply, ctx, max(0.0, spend.get(self.settings).today() - spent0))
         selfknow.chat_touch(conv)
         conv.last_intent = reply.intent
+        conv.last_tools = tuple(ctx.get("tools", ()))
         conv.small_run = conv.small_run + 1 if reply.intent == "smalltalk" else 0
         return reply
 

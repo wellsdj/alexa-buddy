@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextvars
 import hashlib
 import json
 import logging
@@ -56,6 +57,14 @@ class _Clock(datetime):
 def freeze() -> None:
     """Each conversation has its own clock, and the same ids every time, so recordings stay good."""
     time.time = _bench_time
+    from types import SimpleNamespace as NS
+    from buddy import floor, timing
+
+    def clean():  # the speaking queue starts from an empty context: it still has to know what time it is in here
+        ctx = contextvars.copy_context()
+        ctx.run(timing.current.set, None)
+        return ctx
+    floor.contextvars = NS(ContextVar=contextvars.ContextVar, Context=clean)
     for name, m in list(sys.modules.items()):
         if name.startswith("buddy.") and getattr(m, "datetime", None) is datetime:
             m.datetime = _Clock

@@ -18,6 +18,8 @@ import onnxruntime as ort
 
 from .config import MODELS_DIR
 
+ort.disable_telemetry_events()  # it has its own reporter to Microsoft, which also crashed Python on closing (22 Dec 2026)
+
 SAMPLE_RATE = 16000
 WINDOW = 17280
 STEP = 1920

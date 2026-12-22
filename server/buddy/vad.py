@@ -8,6 +8,8 @@ import onnxruntime as ort
 
 from .config import MODELS_DIR
 
+ort.disable_telemetry_events()  # it has its own reporter to Microsoft, which also crashed Python on closing (22 Dec 2026)
+
 CHUNK = 512  # 32 ms at 16 kHz, the size Silero v4 is tuned for
 
 

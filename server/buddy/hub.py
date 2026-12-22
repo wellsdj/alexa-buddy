@@ -2170,7 +2170,8 @@ class Hub:
         who = (s.speaker or {}).get("name") or ""
         talking_to = self._same_speaker()
         offered = closers.offers(self.conv.last_reply)
-        short_yes = len(rest.split()) <= self.SOFT_SHORT and looks_like_answer(rest) and offered
+        short_yes = len(rest.split()) <= self.SOFT_SHORT and looks_like_answer(rest) and (
+            offered or (known is True and self._answers_wanted(rest)))
 
         if intents.has_wake(text) and known is not False:
             # "Hey buddy" while it was only staying nearby: that's a call like any other, on its own too.
@@ -2387,11 +2388,17 @@ class Hub:
         if follow_up != "after" or self.conv.pending or intents.has_wake(text):
             return False
         rest = text.strip()
+        if self._answers_wanted(rest):
+            return False
         if (not rest or len(rest.split()) >= self.JUDGE_MIN_WORDS or intents.is_off(rest)
                 or intents.match(rest, self.brain.now()) is not None):
             return False
         return not (plainly_a_request(rest) or (rest.endswith("?") and len(rest.split()) <= 8)
                     or (_CORRECTING.match(rest) and len(rest.split()) >= 2))
+
+    def _answers_wanted(self, rest: str) -> bool:
+        """The missing bit of something they asked for ("Quarter past seven", with an alarm still waiting for its time)."""
+        return bool(self.brain.wanted.context()) and len(rest.split()) < self.JUDGE_MIN_WORDS and looks_like_answer(rest)
 
     def _start_judge(self, text: str, follow_up: bool, early: "asyncio.Task | None" = None,
                      stranger: bool = False) -> "asyncio.Task | None":
@@ -2405,7 +2412,7 @@ class Hub:
             return None
         if follow_up and not intents.has_wake(text):
             asked = self.conv.last_reply.rstrip().endswith("?")
-            if asked and looks_like_answer(rest):
+            if (asked and looks_like_answer(rest)) or self._answers_wanted(rest):
                 return None  # plainly the answer to its question ("Yes.", "Half seven.")
             if intents.match(rest, self.brain.now()):
                 return None  # "turn it up", "what's the weather": something Buddy does, so don't wait
@@ -3307,7 +3314,8 @@ class Hub:
                 await s.listen_softly()
             elif follow and s.hands_free and s.state == "idle":
                 await s.start_listening(earcon=False, no_speech_s=5.0)
-                s.follow_up = "after"
+                # (22 Dec 2026: always "after", so "Quarter past seven" to "What time?" was dropped as the room talking)
+                s.follow_up = "question" if (speech.text or reply.text or "").rstrip().endswith("?") else "after"
 
     def _after_streamed(self, speech, reply: Reply) -> None:
         """What was actually said: "say that again" replays the same sound for free, and an answer that was cut

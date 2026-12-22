@@ -164,7 +164,7 @@ class AlarmSkill:
     async def tool_set_reminder(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         if a.get("in_seconds"):
             al = self.alarms.add_reminder_in(int(a["in_seconds"]), a["text"])
-            c = f"Okay, I'll remind you to {self.alarms._to_do(a['text'])} in {human_duration(int(a['in_seconds']))}."
+            c = f"Okay, I'll remind you {self.alarms._to_do(a['text'])} in {human_duration(int(a['in_seconds']))}."
         elif a.get("time"):
             al = self.alarms.add_alarm(a["time"], repeat_of(a, ctx), a["text"], a.get("date") or None,
                                        kind="reminder")
@@ -301,6 +301,6 @@ class AlarmSkill:
         n = it.name
         if "seconds" in a:
             al = self.alarms.add_reminder_in(a["seconds"], a["text"])
-            return Reply(f"Okay, I'll remind you to {self.alarms._to_do(a['text'])} in {human_duration(a['seconds'])}.", intent=n)
+            return Reply(f"Okay, I'll remind you {self.alarms._to_do(a['text'])} in {human_duration(a['seconds'])}.", intent=n)
         al = self.alarms.add_alarm(a["time"], a.get("repeat") or None, a["text"], a.get("date"), kind="reminder")
         return Reply(self.alarms.confirm_text(al), intent=n)

@@ -33,6 +33,11 @@ log = logging.getLogger("buddy.alarms")
 BOARD_LATE_S = 10  # how late the desk unit's own copy of a reminder is
 
 
+_EVENT = re.compile(r"^([a-z]+ )?(?:match|meeting|lesson|appointment|practice|exam|test|class|party|club|training|rehearsal|concert|birthday|trip|game)\b", re.I)
+_DOING = set("book get buy join leave revise study take do have miss attend call cancel move plan start finish watch play win pack check prepare "
+             "arrange reschedule go ring email text make bring see mark sort organise write film record practise test class match party train".split())
+
+
 @dataclass
 class Alarm:
     id: str
@@ -367,9 +372,12 @@ class AlarmStore:
 
     @staticmethod
     def _to_do(label: str) -> str:
-        """The label as it's said in "I'll remind you to ...": "Ring the dentist" -> "ring the dentist"."""
+        """The label as it's said in "I'll remind you ...": "Ring the dentist" -> "to ring the dentist"."""
+        label = re.sub(r"\s+(?:today|tomorrow|tonight)$", "", label.strip(), flags=re.I) or label  # (the time is said right after)
         first = label.split(" ", 1)[0]
-        return label[:1].lower() + label[1:] if first[1:].islower() and "'" not in first else label
+        said = label[:1].lower() + label[1:] if first[1:].islower() and "'" not in first else label
+        m = _EVENT.match(label)  # "tennis match" isn't something to do: "remind you about the tennis match"
+        return f"about the {said}" if m and (m.group(1) or "").strip().lower() not in _DOING else f"to {said}"
 
     def confirm_text(self, a: Alarm, now: float | None = None) -> str:
         now = now if now is not None else _time.time()
@@ -388,7 +396,7 @@ class AlarmStore:
                          " The first one is tomorrow." if d == today + timedelta(days=1) else
                          f" The first one is {DAY_NAMES[d.weekday()]}.")
             if a.kind == "reminder":
-                return f"Okay, I'll remind you to {self._to_do(a.label)} at {t} {describe_days(a.days)}.{first}"
+                return f"Okay, I'll remind you {self._to_do(a.label)} at {t} {describe_days(a.days)}.{first}"
             if a.kind == "check":
                 return f"Okay, I'll check that at {t} {describe_days(a.days)}, and only say something if there's something to tell you.{first}"
             return f"Alarm set for {t} {describe_days(a.days)}.{first}"
@@ -399,7 +407,7 @@ class AlarmStore:
             else f"{DAY_NAMES[when.weekday()]} the {ordinal(when.day)}")
         left = human_duration(a.at - now)
         if a.kind == "reminder":
-            return f"Okay, I'll remind you to {self._to_do(a.label)} at {spoken_time(when)} {day}."
+            return f"Okay, I'll remind you {self._to_do(a.label)} at {spoken_time(when)} {day}."
         if a.kind == "check":
             return f"Okay, I'll check that at {spoken_time(when)} {day}, and tell you if there's anything."
         return f"Alarm set for {spoken_time(when)} {day}."

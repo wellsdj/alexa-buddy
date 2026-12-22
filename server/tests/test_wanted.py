@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -207,3 +209,102 @@ def test_never_mind_is_instant_and_ends_it(settings, apis, claude):
     assert r.text.endswith("?") and brain.wanted.open
     r = run(brain.handle("Actually, never mind.", conv))
     assert r.intent == "never_mind" and not brain.wanted.open and not claude.requests and not brain.alarms.list()
+
+
+# ---------- what the hard test found (22 Dec 2026) ----------
+def test_hang_on_in_front_of_a_question_isnt_wait():
+    w = asked()
+    assert w.due("Hang on, what's the capital of Norway?", "Oslo.", "llm")
+    assert not asked().due("Hang on a sec", "No rush.", "llm")
+
+
+def test_a_question_that_isnt_the_last_sentence_still_leaves_it_open():
+    w = wanted.Wanted()
+    w.after("Play something by um what's her name", "Who's the singer? Give me a hint and I'll find her.", "llm", {"llm"})
+    assert w.open and w.open[0].asked == "Who's the singer?"
+
+
+def test_the_answer_to_an_open_task_is_never_room_talk(settings):
+    hub, s, ws, spoken = soft(settings, "x")
+    hub.conv.last_reply = "Oslo."
+    assert hub._chatter("Quarter past seven", "after")  # nothing asked for: the room talking, as before
+    hub.brain.wanted.after("Wake me up tomorrow", "What time?", "llm", {"llm"})
+    assert not hub._chatter("Quarter past seven", "after") and hub._start_judge("Quarter past seven", True) is None
+    assert hub._chatter("oh look at that", "after")  # and the room still doesn't count
+
+
+@pytest.mark.parametrize("line, song", [
+    ("No wait, make it Blur.", "Blur"), ("Actually, play some Queen instead", "some Queen"), ("no I said Adele", "Adele"),
+    ("No, make it louder", ""), ("Actually make it stop", ""), ("No, make it five", ""), ("Make it Blur", ""), ("no I said a ten minute timer", ""), ("no, I want to go to bed", ""), ("no I said turn it off", "")])
+def test_changing_his_mind_about_the_song(line, song):
+    from buddy.intents import other_song
+    assert other_song(line) == song
+
+
+def test_make_it_blur_is_instant_only_after_music(settings, apis, claude):
+    brain, conv = make_brain(settings, apis, claude), Conversation()
+    got = []
+
+    async def music(a):
+        got.append(a.get("query"))
+        return "Playing."
+    brain._music = music
+    conv.last_intent = "music"
+    run(brain.handle("No wait, make it Blur.", conv))
+    assert got == ["blur"] or got == ["Blur"]
+    assert not claude.requests
+
+
+@pytest.mark.parametrize("label, said", [
+    ("Tennis match", "about the tennis match"), ("Ring the dentist", "to ring the dentist"), ("Book lesson", "to book lesson"),
+    ("Hand in your coursework tomorrow", "to hand in your coursework"), ("feed the cat", "to feed the cat"), ("Meeting", "about the meeting")])
+def test_a_reminder_is_said_in_english(label, said):
+    from buddy.alarms import AlarmStore
+    assert AlarmStore._to_do(label) == said
+
+
+NOW = datetime(2026, 12, 15, 16, 5, tzinfo=ZoneInfo("Europe/London"))
+
+
+@pytest.mark.parametrize("line, time_", [
+    ("remind me tomorrow morning at eight o'clock to ring the dentist", "08:00"),  # was set for 8 in the evening
+    ("remind me to ring the dentist tomorrow at nine", "09:00"), ("remind me at eight tomorrow evening to call Sam", "20:00"),
+    ("remind me to call mum tomorrow at six", "18:00"), ("remind me tomorrow morning at six to feed the cat", "06:00"),
+    ("remind me to water the plants at six", "18:00")])
+def test_morning_means_morning(line, time_):
+    assert intents.match(line, NOW, {}).args["time"] == time_
+
+
+@pytest.mark.parametrize("said, asked_, answer, both", [
+    ("Can you wake me up tomorrow?", "What time?", "Quarter past seven.", "Can you wake me up tomorrow at Quarter past seven"),
+    ("I need you to remind me about something in the morning.", "What, and when?", "Eight o'clock, ring the dentist.",
+     "remind me in the morning at Eight o'clock to ring the dentist"),
+    ("Can you remind me to do something later?", "What, and when?", "Water the plants, at six.", "remind me at six to Water the plants"),
+    ("Can you remind me to do something later?", "What, and when?", "What are the plants at six?", ""),
+    ("Can you remind me to do something later?", "What, and when?", "Six I think", ""),
+    ("Can you remind me to do something later?", "What, and when?", "Six", ""),  # still doesn't say what: Claude asks
+    ("Can you wake me up tomorrow?", "What time?", "I'm so tired", ""), ("Play some music", "What?", "Seven", ""),
+])
+def test_the_two_halves_are_joined(said, asked_, answer, both):
+    w = wanted.Wanted()
+    w.after(said, asked_, "llm", {"llm"})
+    assert w.joined(answer) == both
+    if both:
+        assert intents.match(both, NOW, {}).name in ("alarm", "reminder")
+
+
+def test_the_missing_bit_sets_it_at_once(settings, apis, claude):
+    brain, conv = make_brain(settings, apis, claude), Conversation()
+    brain.wanted.after("I need you to remind me about something in the morning.", "What about, and what time?", "llm", {"llm"})
+    r = run(brain.handle("Eight o'clock, ring the dentist.", conv))
+    got = brain.alarms.list()
+    assert len(got) == 1 and got[0].kind == "reminder" and "dentist" in got[0].label.lower() and not claude.requests
+    assert "8 AM" in r.text and not brain.wanted.open
+
+
+def test_the_voice_library_doesnt_report_to_microsoft():
+    from pathlib import Path
+    for f in Path("buddy").rglob("*.py"):
+        code = f.read_text()
+        if "import onnxruntime as ort" in code:
+            assert "ort.disable_telemetry_events()" in code, f"{f}: its usage reporter is on (and crashes Python on closing)"

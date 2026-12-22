@@ -52,6 +52,11 @@ carry on with Buddy. Older plans are in `~/Buddy plans.md`.
   fixed prompt never change between turns, and anything that does goes in `<context>`: that's what keeps answers fast.
 - Reminders and nights: `reminders.py` (his own sound, every 5 minutes for half an hour, then "you missed the one you set on ..." after
   the next task), `night.py` (the volume climbs back one step every half hour in the morning).
+- Tasks first (22 Dec 2026): `wanted.py` keeps what he asked for and hasn't got (alarms, reminders, Spotify, messages, lists, look-ups):
+  closed only by the tool that really did it or "never mind", brought back after a distraction (`hub._come_back`, twice at most),
+  told to Claude in `<context>` only while open, and `joined()` puts his two halves together so a built-in rule does it at once.
+  `intents.other_song`: "no wait, make it Blur". The hard test: `-m bench.run --hard` (`bench/hard.py`). Sonnet for everything was
+  tried on it: no smarter overall (71 v 69) and 0.4 s slower, so Haiku stays the usual one.
 - "Was that for me?" for a follow-up: a plain command in his voice isn't asked about (`hub._plain_command`); otherwise Haiku and
   Sonnet are asked together, Haiku's yes counts, a no is only ever Sonnet's (`hub._soft_judge`).
 - The benchmark (`server/bench/`): the real Buddy, made-up conversations, a score out of 100 (50 right, 30 speed, 20 manner). Run it

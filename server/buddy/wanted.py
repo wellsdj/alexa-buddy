@@ -61,6 +61,18 @@ def kind_of(text: str) -> str:
     return ""
 
 
+_N = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d{1,2})"
+_TIME = (rf"(?:(?:at|for|about|around) )?(?:(?:quarter|half|five|ten|twenty|twenty[- ]five) (?:past|to) {_N}|{_N}(?::\d\d| thirty| fifteen| forty[- ]five)?)"
+         r"(?: ?[ap]\.?m\b\.?| o'?clock)?(?: (?:in the (?:morning|evening|afternoon)|tonight|tomorrow(?: (?:morning|evening|night))?))?")
+_UM = r"(?:(?:um+|uh+|er+m?|oh|okay|ok|right|yeah|so|let's say|make it|do it|say|please)\b[\s,]*)*"
+_ONLY_TIME = re.compile(rf"^\W*{_UM}(?P<time>{_TIME})(?:,? please)?\W*$", re.I)
+_TIME_THING = re.compile(rf"^\W*{_UM}(?P<time>{_TIME})[,.]? (?:to |and )?(?P<what>.+?)\W*$", re.I)
+_THING_TIME = re.compile(rf"^\W*{_UM}(?:to )?(?P<what>.+?),? (?P<time>at {_TIME[_TIME.index('(?:(?:quarter'):]})\W*$", re.I)
+_NOT_A_THING = re.compile(r"^(?:i|it|that|this|what|when|who|why|how|are|is|was|do|does|did|or|would|maybe|sounds?|no|not|but|because|if|minutes?|hours?|o'?clock)\b", re.I)
+_VAGUE = re.compile(r"\bremind(?:er)?\b(?: me)?(?: (?:to do|about|of|for|to))?(?: (?:something|a thing|some things?|stuff|later|tomorrow|tonight|today|in the (?:morning|evening|"
+                    r"afternoon)|(?:tomorrow )?(?:morning|evening|afternoon))\b)*\W*(?:please)?\W*$", re.I)
+
+
 @dataclass
 class Want:
     said: str               # what he asked, in his words
@@ -89,6 +101,11 @@ class Wanted:
         self._before = [Want(**vars(w)) for w in self.open]  # (in case it turns out it wasn't said to Buddy)
         self._tidy()
         asks = closers.asks(reply_text or "")
+        question = closers.last_sentence(reply_text) if asks else ""
+        if not asks and kind_of(text) and did <= {"llm", "llm_deep"} and "?" in (reply_text or ""):
+            # "Who's the 'her'? Give me a hint and I'll find her.": it asked, just not at the very end
+            question = re.findall(r"[^.!?]+\?", reply_text)[-1].strip()
+            asks = True
         if self.open and (NEVER_MIND.search(text) or (_NO.match(text) and not asks)):
             self.open.pop()
             return
@@ -101,7 +118,6 @@ class Wanted:
             return
         if not asks or intent in _END:
             return
-        question = closers.last_sentence(reply_text)
         same = next((w for w in reversed(self.open) if w.kind == kind), None) if kind else (self.open[-1] if self.open and not _ABOUT.match(text) else None)
         if same is not None:  # still sorting out the same thing: remember the newest question
             same.asked, same.pending = question, pending
@@ -110,6 +126,27 @@ class Wanted:
         elif kind:
             self.open.append(Want(text, question, kind, pending=pending))
         self._tidy()
+
+    def joined(self, text: str) -> str:
+        """Both halves in one line, when this is plainly the missing bit: "remind me about something in the morning" and
+        "eight o'clock, ring the dentist". A built-in rule can then do it at once: no trip to Claude, and no "which day?"."""
+        self._tidy()
+        w = self.open[-1] if self.open else None
+        if w is None or not w.asked or w.kind not in ("alarm", "reminder") or "?" in text or len(text.split()) > 14:
+            return ""
+        said = intents.strip_wake(w.said).strip().rstrip(".!? ")
+        vague = w.kind == "reminder" and _VAGUE.search(said)
+        only = _ONLY_TIME.match(text)
+        if only:
+            time_ = re.sub(r"^(?:at|for|about|around) ", "", only["time"], flags=re.I)
+            return "" if vague else f"{said} at {time_}"
+        m = vague and (_TIME_THING.match(text) or _THING_TIME.match(text))
+        if not m or len(m["what"].split()) < 2 or _NOT_A_THING.match(m["what"]):
+            return ""
+        time_ = re.sub(r"^(?:at|for|about|around) ", "", m["time"], flags=re.I)
+        day = re.search(r"\b(?:tomorrow(?: morning| evening| night| afternoon)?|tonight|(?:in the |this )?(?:morning|evening|afternoon))\b", said, re.I)
+        day = day.group(0) + " " if day and not re.search(r"morning|evening|afternoon|tonight|tomorrow", time_, re.I) else ""
+        return f"remind me {day}at {time_} to {m['what']}"
 
     def cut_off(self, text: str, did: set[str]) -> None:
         """He was asking for something and it was stopped before it was done."""
@@ -126,12 +163,17 @@ class Wanted:
     def due(self, text: str, reply_text: str, intent: str) -> "Want | None":
         """Something else has just been answered: the thing to come back to now, if any."""
         self._tidy()
-        if intent in _END or closers.asks(reply_text or "") or not (reply_text or "").strip() or _LATER.search(text):
+        if intent in _END or closers.asks(reply_text or "") or not (reply_text or "").strip() or self._not_yet(text):
             return None
         for w in reversed(self.open):
             if w.back < TIMES and time.time() - w.back_at > AGAIN_AFTER_S and w.said != text:
                 return w
         return None
+
+    @staticmethod
+    def _not_yet(text: str) -> bool:
+        """"Hang on", "give me a minute": still thinking. Not "Hang on, what's the capital of Norway?"."""
+        return bool(_LATER.search(text)) and len(_LATER.sub("", intents.strip_wake(text)).split()) <= 2
 
     def line(self, w: Want) -> str:
         """The words for it, said once it's really about to be said."""

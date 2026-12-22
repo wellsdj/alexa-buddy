@@ -282,6 +282,20 @@ _CANT_NAME_IT = re.compile(r"\b(?:what'?s (?:her|his|its|their) (?:name|face)|wh
                            r"thingy|i can'?t (?:remember|think)|i forget|you know the one)\b", re.I)
 
 
+_OTHER_SONG = re.compile(r"^(?:(?:oh|um|uh|er|no|nah|wait|actually|sorry|hang on|hold on)\b[\s,.]*)+(?:(?:can you |could you |please )?(?:make it|play|put on|"
+                         r"change it to|switch it to|i meant|i said)) (?P<what>[^?]{2,50}?)(?: instead| please)*[.!]*$", re.I)
+_NOT_ONE = re.compile(r"^(?:it|that|this|them|to|you|a bit|a little|louder|quieter|softer|slower|faster|stop\w*|off|loop|shuffle|repeat|again|"
+                      r"something|anything|nothing|not|turn|set|pause|skip|next|what|who|why|how|when|where|the volume|volume|\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b|"
+                      r"\b(?:timer|alarm|reminder|minutes?|hours?|o'?clock)\b", re.I)
+
+
+def other_song(text: str) -> str:
+    """"No wait, make it Blur", just after some music was put on: what to play instead, or ""."""
+    m = _OTHER_SONG.match(strip_wake(text or "").strip())
+    what = m.group("what").strip(" .,!") if m else ""
+    return "" if not what or _NOT_ONE.search(what) else what
+
+
 def told_to(name: str, text: str) -> bool:
     """Is this rule really being asked for, or does the sentence only mention it?"""
     t = _norm(strip_wake(text or ""))
@@ -1056,9 +1070,14 @@ def _reminder(t: str, now: datetime) -> Intent | None:
     if clock:
         repeat = find_repeat(rest)
         date = None if repeat else find_date(rest, now)
+        part = "am" if re.search(r"\bmorning\b", rest) else "pm" if re.search(r"\b(?:evening|afternoon|tonight|night)\b", rest) else ""
         if clock.meridiem is None and (date or repeat) and 1 <= clock.hour <= 7:
-            clock.hour += 12  # "call mum tomorrow at 6" means the evening
-            clock.meridiem = "pm"
+            clock.hour += 0 if part == "am" else 12  # "call mum tomorrow at 6" means the evening
+            clock.meridiem = "am" if part == "am" else "pm"
+        elif clock.meridiem is None and 1 <= clock.hour <= 11 and (part or date or repeat):
+            # 22 Dec 2026: "tomorrow morning at eight o'clock" was set for 8 PM, because 8 PM was the next eight to come
+            clock.meridiem = part or "am"
+            clock.hour += 12 if part == "pm" else 0
         return Intent("reminder", {
             "time": resolve_clock(clock, now), "text": what, "repeat": repeat or [], "date": date})
     return None
