@@ -33,7 +33,8 @@ log = logging.getLogger("buddy.speech")
 ELEVEN_WS = "wss://api.elevenlabs.io/v1/text-to-speech/{voice}/stream-input"
 # Claude's spoken answers stop after this many sentences, with "Want me to carry on?", unless they were asked for at
 # length (a story, an explanation...). Spoken words cost credits; the rest is kept for "carry on".
-SECOND_SENTENCE_S = 0.5  # how long the first sentence waits for the second one to begin
+SECOND_SENTENCE_S = 0.5  # how long a very short first sentence ("Yes.") waits for the second one to begin
+LONG_ENOUGH = 16  # letters: a first sentence this long takes over a second to say, and the next one is here by then
 MAX_SENTENCES = 4
 SHORT_TAIL = 120  # one short last sentence past the limit is just said
 LONG_ASK = re.compile(r"\b(stor(y|ies)|poem|rhyme|song lyrics|lyrics|essay|in detail|detailed|in depth|explain|"
@@ -308,7 +309,7 @@ class SpeechStream:
                 # doesn't stop after the first sentence and wait. Only for a moment, though: the board has the
                 # whole first sentence to play while the next one arrives.
                 try:
-                    await asyncio.wait_for(self.second.wait(), timeout=SECOND_SENTENCE_S)
+                    await asyncio.wait_for(self.second.wait(), timeout=0.05 if len(self.text) >= LONG_ENOUGH else SECOND_SENTENCE_S)
                 except asyncio.TimeoutError:
                     pass
                 if self.allowed is not None:

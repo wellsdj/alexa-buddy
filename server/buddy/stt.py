@@ -69,6 +69,7 @@ class LocalSTT:
         self._recognizer = None
         self._engine = ""
         self._lock = threading.Lock()
+        self._queue = threading.Lock()  # whose turn it is (checked again when it comes: see _decode_unless)
         self.last_ms = 0
 
     def _which(self) -> str:
@@ -117,14 +118,24 @@ class LocalSTT:
             result = stream.result
             return Heard(result.text.strip(), average_probability(getattr(result, "ys_log_probs", None)))
 
+    def _decode_unless(self, dropped: threading.Event, pcm: np.ndarray) -> str:
+        """Dropped while it waited its turn? Then it isn't written down at all: a thread can't be cancelled, so the old
+        ones used to run first and the words that mattered waited behind them (0.35 s each for a long question)."""
+        with self._queue:
+            return "" if dropped.is_set() else self._decode(pcm)
+
     async def transcribe(self, pcm: np.ndarray, prompt: str = "", speech_seconds: float = 1.0) -> str:
         if not self.available():
             raise STTError(NOT_INSTALLED)
         if len(pcm) < 16000 * 0.2:
             return ""
         t0 = time.monotonic()
+        dropped = threading.Event()  # they carried on talking: these words aren't wanted any more
         try:
-            text = await asyncio.to_thread(self._decode, pcm)
+            text = await asyncio.to_thread(self._decode_unless, dropped, pcm)
+        except asyncio.CancelledError:
+            dropped.set()
+            raise
         except Exception as e:  # noqa: BLE001 - a broken model file shouldn't take Buddy down
             log.exception("speech recognition failed")
             raise STTError(f"speech recognition failed: {e}") from e

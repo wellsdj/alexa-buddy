@@ -1289,7 +1289,9 @@ class Brain(Skills):
         """Will this line go to Claude? (Only looks: the quick rules, the coder's questions and small talk don't need it.)"""
         if (conv.pending or not text or len(text.split()) < 3 or THINK_REQUEST.search(text) or intents.wants_off(text)
                 or intents.scifi_switch(text) is not None or homework.ASKING.search(text) or homework.plain_ask(text)
-                or smalltalk.is_small_talk(text) or intents.halts_music(text)):
+                or (smalltalk.is_small_talk(text) and not smalltalk.in_a_conversation(conv) and self.groq is not None
+                    and self.groq.ready())  # (then Groq answers it)
+                or intents.halts_music(text)):
             return False
         if self.online and self.online.busy and CANCEL_JOB.search(text.lower()):
             return False

@@ -21,6 +21,7 @@ Wire protocol (both directions over one WebSocket):
 from __future__ import annotations
 
 import asyncio
+import copy
 import collections
 import json
 import logging
@@ -98,6 +99,8 @@ INSTANT_AFTER_MS = 250  # a plain built-in command ("louder", "what time is it")
 # On their own these are the start of something ("No, I said...", "Wait, make it nine"), not all of it.
 _OPENER = re.compile(r"^\W*(?:no|nah|wait|actually|well|okay|ok|right|so|um+|uh+|oh|and|but|yeah)\W*$", re.I)
 WORDS_AFTER_MS = 60  # the first hint of quiet: write the words down (on this Mac, free)
+LONG_SPEECH_S = 3.0  # longer than this takes a while to write down, so not in the gaps between words: it'd be in the way
+UNMARKED_AFTER_MS = 250  # the same, for words with no full stop or question mark on the end
 EARLY_AFTER_MS = 125  # still quiet: start Claude on them (it's dropped if they carry on)
 FINISHED_AFTER_MS = 450  # a plainly finished question or command: answer after this much quiet, not the full pause
 A_DAY_S = 24 * 3600  # how long a job's question or result waits for a good moment
@@ -606,7 +609,7 @@ class Session(Mouth):
         if not (ep and ep.started and s["early_transcribe"]) or not self.capture:
             return
         quiet_ms = ep.silent_run * ep.chunk_s * 1000
-        if quiet_ms < WORDS_AFTER_MS:
+        if quiet_ms < (WORDS_AFTER_MS if ep.speech_seconds < LONG_SPEECH_S else EARLY_AFTER_MS):
             return
         if self.early and self.early["speech_chunks"] == ep.speech_chunks:
             if quiet_ms >= EARLY_AFTER_MS and self.early["task"].done():
@@ -632,9 +635,12 @@ class Session(Mouth):
                 or ep.silent_run * ep.chunk_s * 1000 < EARLY_AFTER_MS or t.cancelled() or t.exception() or self.silent not in (None, "soft")
                 or self.begun_n >= self.HEAD_STARTS or not self.hub.settings["head_start"]):
             return
-        early["thought"] = True
         text, audio = str(t.result()).strip(), early["audio"]
-        if text[-1:] not in (".", "?", "!") or trails_off(text):
+        if text[-1:] not in (".", "?", "!"):  # the ears didn't hear it end: give it a little longer, then begin anyway
+            if ep.silent_run * ep.chunk_s * 1000 < UNMARKED_AFTER_MS or len(text.split()) < 3:
+                return
+        early["thought"] = True
+        if trails_off(text):
             return  # not a whole sentence yet
         self.begun_n += 1
         self.drop_begun()
@@ -1776,7 +1782,8 @@ class Hub:
         else:
             out["judge"] = self._start_judge(text, follow_up)
         try:
-            out["head"] = await self.brain.head_start(text, self.conv, self._turn_ctx(s, {}))
+            meant, conv = self._would_mean(text)
+            out["head"] = await self.brain.head_start(meant, conv, self._turn_ctx(s, {}))
         except Exception:  # noqa: BLE001 - only a head start: the ordinary turn still happens
             log.debug("no head start", exc_info=True)
         return out
@@ -2105,6 +2112,20 @@ class Hub:
             return h[-2]["content"], h[-1]["content"]
         return None
 
+    def _would_mean(self, text: str) -> "tuple[str, object]":
+        """What `_understood` will make of these words, without changing anything: the head start has to ask Claude the
+        very same thing, or it's thrown away ("No, I said Austria" and every put-right word used to start again)."""
+        meant = misheard.parse_correction(text)
+        last = self._last_turn() if meant else None
+        if meant and last:
+            new, _ = misheard.redo_text(last[0], meant)
+            if new:
+                conv = copy.copy(self.conv)
+                conv.history = self.conv.history[:-2]
+                return new, conv
+        fixed, _ = self.misheard.apply(text)
+        return self.vocab.correct(fixed)[0], self.conv
+
     async def _understood(self, s: Session, text: str) -> str:
         """Plan S phase 3: what Buddy takes the words to mean. (3c) "No, I said Epic" takes the last turn back and does
         the corrected request; (3b) pairs he has corrected before are put right; (3a) a word nearly one of his own (an
@@ -2403,6 +2424,7 @@ class Hub:
             follow_up and not intents.has_wake(text) and not self.conv.last_reply.rstrip().endswith("?"))
 
         async def check() -> "bool | None":
+            # (Sonnet alone: a quick yes from Haiku has only been checked on follow-ups, not on "hey buddy" said to a friend)
             verdict = await self.judge.addressed(text, self.conv.last_reply, since)
             return False if verdict is None and quiet_if_unsure else verdict
         return asyncio.create_task(check())

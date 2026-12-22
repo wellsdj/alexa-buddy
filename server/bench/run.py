@@ -112,7 +112,7 @@ class Voice:
 
     async def stream(self, text):
         await asyncio.sleep(0.16)
-        n = int(16000 * max(0.3, len(text) / 60))
+        n = int(16000 * max(0.5, len(text) / 60))  # (no real voice says even "Yes." quicker than half a second)
         tone = (np.sin(np.arange(n) * 0.17) * 3000).astype(np.int16).tobytes()
         for i in range(0, len(tone), 6400):
             yield tone[i:i + 6400]

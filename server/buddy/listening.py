@@ -141,13 +141,17 @@ _TRAILING = re.compile(r"\b(and|but|or|so|because|if|the|a|an|um+|uh+|er+m?)\W*$
 _DANGLING = re.compile(r"\b(?:to|the|a|an|my|your|and|or|but|so|of|for|with|in|at|because|if|um+|uh+|er+m?)\W*$", re.I)
 
 
+# "Make it quarter to" is all of it: he was kept waiting 1.8 s for an hour that wasn't coming (22 Dec 2026).
+_CLOCK_TO = re.compile(r"\bquarter to$|\b(?:make it|at) (?:five|ten|twenty(?:[ -]five)?) to$", re.I)
+
+
 def trails_off(text: str) -> bool:
     """Words that stop on a word no sentence ends on ("remind me to call my"). The ears put a full stop or question mark
     on a sentence that sounds finished, so a trailing joining word with no mark means there's more coming (Plan S 2e)."""
     t = intents.strip_wake((text or "").strip()).strip()
     if not t or t[-1] in ".?!" or len(t.split()) < 2 or intents.is_off(t):
         return False
-    return bool(_DANGLING.search(t))
+    return bool(_DANGLING.search(t)) and not _CLOCK_TO.search(t)
 
 
 # "...so what's that each?", "My mate says X. Is he right?": the asking comes at the end.

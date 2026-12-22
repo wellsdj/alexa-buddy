@@ -243,7 +243,7 @@ def whole_way(settings, early_words, final_words, silent=None):
         s.early = {"task": done, "speech_chunks": 1, "audio": np.zeros(16000, np.int16), "thought": False}
         s.endpointer = SimpleNamespace(speech_chunks=1, silent_run=4, chunk_s=0.032)  # an eighth of a second of quiet
         s._think_early(s.early)
-        for _ in range(100):  # until Claude has been asked, before the final words are in
+        for _ in range(400):  # until Claude has been asked, before the final words are in
             await asyncio.sleep(0.01)
             if c.requests:
                 break

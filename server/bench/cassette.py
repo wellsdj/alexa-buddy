@@ -43,6 +43,9 @@ def keys(body: dict) -> tuple[str, str]:
     return h(who + _norm(small) + _norm(body.get("messages")) + said), h(who + re.sub(r"\d+", "#", said))
 
 
+UNANSWERED_S = 2.5
+
+
 class OverBudget(Exception):
     pass
 
@@ -58,6 +61,10 @@ class Cassette(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         raw = await request.aread()
         if request.method != "POST" or not raw:
+            if self.spent < self.budget:  # recording: open the connections for real, as Buddy does, so replies aren't timed cold
+                res = await self.real.handle_async_request(request)
+                await res.aread()
+                await res.aclose()
             return httpx.Response(200, json={})  # (the connection warm-up)
         body = json.loads(raw)
         exact, loose = keys(body)
@@ -68,6 +75,9 @@ class Cassette(httpx.AsyncBaseTransport):
             tape = next((t for t in reversed(list(self.tapes.values())) if t["loose"] == loose), None)
             self.stale += tape is not None
         if tape is None:
+            # Buddy asks two judges at once and hangs up on the slow one when the quick one says yes, so that one was never
+            # recorded. It only counts as missing if Buddy is still waiting for it later than any real reply takes.
+            await asyncio.sleep(UNANSWERED_S)
             self.missing += 1
             case.get().setdefault("missing", []).append(_last_words(body)[-80:])
             return httpx.Response(529, json={"type": "error", "error": {"type": "overloaded_error", "message": "not recorded"}})

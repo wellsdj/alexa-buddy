@@ -11,6 +11,7 @@ sent: current models only accept their defaults.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -293,7 +294,9 @@ class ClaudeLLM:
             return
         self._warmed_at = time.monotonic()
         try:
-            await self._api().models.list(limit=1)
+            # Three at once, because an answer needs three at once (the answer and two "was that for me?" checks): with one
+            # kept open the others had to shake hands first.
+            await asyncio.gather(*(self._api().models.list(limit=1) for _ in range(3)))
         except Exception as e:  # noqa: BLE001 - only a head start; the real request still works without it
             log.debug("warming the Claude connection failed: %s", e)
 
