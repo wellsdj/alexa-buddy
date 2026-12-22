@@ -557,8 +557,8 @@ class Brain(Skills):
         if reply is None and intents.wants_off(text) and not ctx.get("ringing"):
             reply = Reply("", [{"type": "stop"}, {"type": "sleep"}], intent="off")  # "no, I said off": off
             self._music_off()  # with music on, "off" means the music too (the hub pauses it as well)
-        if (reply is None and not ctx.get("ringing") and self.music is not None and self.music.active
-                and intents.halts_music(text)
+        if (reply is None and not ctx.get("ringing") and self.music is not None
+                and getattr(self.music, "stoppable", self.music.active) and intents.halts_music(text)
                 and (intents.match(text, self.now()) or intents.Intent("")).name not in ("music", "stop", "off")):
             # Music playing and "turn the jazz off", "kill it", "cut it": that's the music, at once. ("Stop" and
             # "pause" already were, and "pause" keeps listening for "play".)

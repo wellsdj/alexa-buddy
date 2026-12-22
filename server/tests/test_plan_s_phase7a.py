@@ -44,7 +44,7 @@ def test_play_next_queues_by_name_or_the_current_song():
 def test_liking_the_song_on_and_the_old_link_is_explained():
     f = Fake()
     assert run(f.like_current()) == "Liked."
-    assert ("PUT", "/me/tracks?ids=t1", None) in [(m, p, None) for m, p, _ in f.calls]
+    assert ("PUT", "/me/library?uris=spotify:track:t1", None) in [(m, p, None) for m, p, _ in f.calls]
 
     class Old(Fake):
         async def _api(self, method, path, **kw):

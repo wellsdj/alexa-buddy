@@ -3445,7 +3445,7 @@ class Hub:
         kind = act.get("type")
         if kind == "sleep":
             self.set_awake(False)
-            if self.music is not None and self.music.active:
+            if self.music is not None and getattr(self.music, "stoppable", self.music.active):
                 self.music.pause()  # "off" means off: the music stops too (it can be resumed by asking)
         elif kind == "volume":
             await self.broadcast({"type": "volume", "level": act["level"]})

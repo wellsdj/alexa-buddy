@@ -118,13 +118,13 @@ def test_a_real_match_still_plays(settings, monkeypatch):
     assert played(calls) == [{"uris": ["spotify:track:halo"]}]
 
 
-def test_an_artist_they_listen_to_plays_even_with_other_words(settings, monkeypatch):
+def test_an_artist_they_listen_to_isnt_an_excuse_for_a_random_song(settings, monkeypatch):
     calls = []
     found = {"tracks": {"items": [{"name": "Says", "uri": "spotify:track:says2", "artists": [{"name": "Lynnic"}]}]},
              "artists": {"items": []}, "playlists": {"items": []}}
     s = sp(settings, api(calls, found), monkeypatch)
-    asyncio.run(s.play("that tune from the summer"))
-    assert "says2" in str(played(calls))
+    assert "haven't played it" in asyncio.run(s.play("that tune from the summer"))  # (22 Dec 2026: it used to play it)
+    assert played(calls) == []
 
 
 # ---------- "my favourite artist(s)" ----------

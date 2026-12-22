@@ -39,6 +39,8 @@ SPOTIFY_APP = Path("/Applications/Spotify.app")
 GAP_S = 1.5  # this long without sound: Spotify's paused (or between songs), so the stream to the board ends
 PREROLL_S = 0.4  # sound gathered before a stream starts, so a Wi-Fi hiccup doesn't make a gap
 TICK_S = 0.25  # with no sound from the tap, Buddy still checks this often (to carry on after speaking, end streams)
+START_S = 12.0  # a song asked for this recently may not have made a sound yet
+BETWEEN_S = 6.0  # quiet for less than this is a gap between songs, not stopped
 STOP_HOLD_S = 3.0  # after stop/off, sound still arriving is the song's tail: not music (it never makes Spotify "on")
 DUCK_TO = 0.10  # (music.DUCK is the same number) while they talk to Buddy the music sits at this much of its level...
 DOWN_S = 0.15  # ...reached over this long
@@ -135,6 +137,8 @@ class SpotifySpeaker:
         self.server = None
         self.error = ""
         self.in_rate, self.channels = 48000, 2
+        self._started_at = -1e9  # when music was last asked for (its sound takes a second or two to arrive)
+        self._unheeded = 0  # "off" was said and the sound hasn't stopped once since: how many times it's been asked again
         self._cut = False  # "off": the sound already waiting on the board goes too
         self.playing = False
         self.rate = 0
@@ -207,6 +211,11 @@ class SpotifySpeaker:
         """Spotify is playing through Buddy (even while Buddy's voice has the speaker: it carries on underneath)."""
         return self.state.spotify_on
 
+    @property
+    def starting(self) -> bool:
+        """Asked for a moment ago, its sound not here yet: "stop" means this too."""
+        return time.monotonic() - self._started_at < START_S and self.state.paused_by != "user"
+
     def heard_within(self, seconds: float) -> bool:
         """Spotify's sound reached Buddy in the last few seconds."""
         return self.last_sound > 0 and time.monotonic() - self.last_sound < seconds
@@ -265,18 +274,23 @@ class SpotifySpeaker:
 
     def pause(self, by_user: bool = True) -> None:
         """"Stop" / "off" / "pause" while Spotify plays through Buddy (by_user=False: the music folder took over)."""
-        was_on = self.active  # (the record's "off" below ends it at once)
+        # (the record's "off" below ends it at once). A song that's only just been asked for counts, or is between two
+        # songs: before 22 Dec 2026 "stop" said right after "play X" did nothing, and the song began anyway.
+        was_on = self.active or self.starting or (self.connected and self.state.source == "spotify"
+                                                  and self.heard_within(BETWEEN_S))
+        self._started_at = -1e9
         if by_user:
             self.state.user_stopped()
         self.stopped_at = time.monotonic()  # even if it looks quiet: whatever arrives next mustn't restart it
         if not was_on:
             return
         self.last_sound, self.playing, self._cut = 0.0, False, True
+        self._unheeded = 1
         self._spawn(self._control("pause"))
 
     def note_start(self) -> None:
         """They asked for music: an explicit start ends the hold after "off" at once."""
-        self.stopped_at = -1e9
+        self.stopped_at, self._started_at, self._unheeded = -1e9, time.monotonic(), 0
         self.state.started("spotify")
 
     def _spawn(self, coro) -> None:
@@ -289,13 +303,16 @@ class SpotifySpeaker:
         ctl = self.control
         if ctl is None or not ctl.connected:
             return
-        try:
-            if what == "pause":
-                await ctl.pause()
-            else:
-                await ctl.resume()
-        except Exception as e:  # noqa: BLE001 - Spotify not answering: nothing to do but log it
-            log.info("spotify: couldn't %s: %s", what, e)
+        for attempt in range(2):
+            try:
+                await (ctl.pause() if what == "pause" else ctl.resume())
+                return
+            except Exception as e:  # noqa: BLE001 - Spotify not answering: once more, then the sound itself is watched
+                log.info("spotify: couldn't %s: %s", what, e)
+                if attempt == 0:
+                    await asyncio.sleep(0.5)
+                    if what == "pause" and not self._unheeded:
+                        return  # they've asked for music again since
 
     # ---------- the sound, from the helper ----------
     def _targets(self) -> list:
@@ -341,6 +358,17 @@ class SpotifySpeaker:
             # "paused for Buddy" and Spotify was started again).
             rms = float(np.sqrt(np.mean(mono * mono))) if mono.size else 0.0
             loud = rms > SILENT and now - self.stopped_at > STOP_HOLD_S
+            if self._unheeded:
+                if rms <= SILENT:
+                    self._unheeded = 0  # it stopped: any sound from here on is music somebody started
+                elif loud:  # 3 seconds after "off" and it never paused: ask again rather than let it carry on
+                    loud = self._unheeded > 3
+                    if loud:
+                        self._unheeded = 0
+                    else:
+                        self._unheeded += 1
+                        self.stopped_at = now
+                        self._spawn(self._control("pause"))
             if self._cut:  # "off": what the board still holds goes too
                 self._cut = False
                 if stream:

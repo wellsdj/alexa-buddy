@@ -443,6 +443,11 @@ class MusicPlayer:
         """Music is on: the folder, or Spotify (the Mac's app, through the radio). Asked of the one record."""
         return self.state.on
 
+    @property
+    def stoppable(self) -> bool:
+        """On, or asked for a moment ago and about to be: what "stop" and "off" act on."""
+        return self.active or bool(getattr(self.spotify, "starting", False))
+
     def status(self) -> dict:
         lib = self.library
         return {"folder": str(lib.folder), "tracks": len(lib.tracks), "playlists": lib.playlists(),

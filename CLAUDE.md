@@ -33,7 +33,8 @@ carry on with Buddy. Older plans are in `~/Buddy plans.md`.
 - Ears: `stt.py` (Parakeet), `wakeword.py`, `wakeguard.py` (wake decisions), `voiceid.py`, `vad.py`.
 - Mouth: `tts.py` (ElevenLabs with a daily credit share, the free Piper voice as backup), `floor.py` (who talks when).
 - Music: `spotify.py` (Web API search/control), `spotify_speaker.py` (taps the Mac Spotify app's sound and pumps it to
-  the desk unit), `music.py` (music folder), `free_music.py`.
+  the desk unit), `song_pick.py` (which search result was asked for: the title must match, never just "related"; no network),
+  `music.py` (music folder), `free_music.py`.
 - Knowing itself: `selfknow.py`, `version.py`. Memory: `memory.py`. Replay of real lines: `replay.py`.
 - The running copy is `~/Buddy` (made by `install.sh`); its live data (chats, timings, wake log, settings, secrets) is
   in `~/Buddy/server/data/`. Never print secrets or commit anything from there.

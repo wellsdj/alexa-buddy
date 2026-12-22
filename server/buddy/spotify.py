@@ -21,6 +21,7 @@ import urllib.parse
 
 import httpx
 
+from . import song_pick
 from .taste_rank import Plays, choose
 from .config import Settings
 
@@ -66,6 +67,7 @@ class Spotify:
         self._device, self._device_at = None, 0.0  # the Mac's Spotify, remembered for DEVICE_KEEP_S
         self.last_error = ""
         self.plays = Plays(settings.data_dir / "spotify_plays.json")  # how often Buddy has played each song
+        self.refused = False  # Spotify's last "no" was the harmless kind (nothing to skip to, already playing)
         self.start_over_at = 0.0  # a song was just asked for: if its first seconds were lost under Buddy's voice, restart it
 
     # ---------- saved login ----------
@@ -180,6 +182,7 @@ class Spotify:
                 # Spotify refusing a command because it's already so ("play" while it plays): nothing's wrong, and the
                 # callers check what really happened. Never read out (20 Dec 2026: "Spotify error 403 ... Restriction
                 # violated").
+                self.refused = True
                 log.info("spotify: harmless refusal on %s: %s", path, msg or reason)
                 return None
             log.warning("spotify: %s %s -> %s", method, path, self.last_error)
@@ -263,11 +266,13 @@ class Spotify:
             raise SpotifyError(f"Spotify on {d.get('name', 'that device')} isn't answering. Give the app a tap "
                                "to wake it up, then ask me again.") from e
 
-    async def _is_playing(self, tries: int = 12, want: str = "", context: str = "") -> bool:
+    async def _is_playing(self, tries: int = 12, want: str | list = "", context: str = "",
+                          item: dict | None = None) -> bool:
         """Spotify says it's playing (and, when told what was asked for, that it's THAT: `want` is a track's uri,
         `context` a playlist's, album's or artist's). What Spotify itself reports is kept in self.playing_item
         and written to the one record of what's playing, so "Playing X" is never said before Spotify has X."""
-        self.playing_item = None
+        self.playing_item, asked = None, item
+        wants = [want] if isinstance(want, str) and want else list(want or [])
         for _ in range(tries):
             await asyncio.sleep(0.25)
             try:
@@ -276,11 +281,11 @@ class Spotify:
                 continue
             if st and st.get("is_playing"):
                 item = st.get("item") or None
-                if item and want and not _is_item(item, want):
+                if item and wants and not any(_is_item(item, w) for w in wants) and not _same_song(item, asked):
                     continue  # still the last song: Spotify hasn't moved to the new one yet
                 ctx_uri = (st.get("context") or {}).get("uri", "")
-                if context and ctx_uri and ctx_uri != context:
-                    continue
+                if context and (item or ctx_uri) and ctx_uri.rsplit(":", 1)[-1] != context.rsplit(":", 1)[-1]:
+                    continue  # still the last song, or the last playlist
                 if st.get("currently_playing_type") == "ad":
                     item = None
                 await self._check_heard()
@@ -349,71 +354,103 @@ class Spotify:
             return said.replace(f"Playing {top[0]}", f"Playing {top[0]}, your top artist", 1)
         if _is_dj(query):  # Spotify's own DJ, not a search for the words "the dj mode" (20 Dec 2026)
             return await self._play_dj()
-        own = await self._own_playlist(query) if kind in ("", "playlist") else None
+        own = await self._own_playlist(query, kind) if kind in ("", "playlist") else None
         if own:  # one of their own playlists comes first ("play my jazz playlist")
-            await self._with_device("PUT", "/me/player/play", json={"context_uri": own["uri"]})
-            return f"Playing your {own['name']} playlist." if await self._is_playing(context=own["uri"]) \
-                else self._not_started()
+            return await self._start("playlist", own, f"Playing your {own['name']} playlist.")
         self.refresh_taste_soon()
         known = self.known_track(query) if kind in ("", "track") else None
         if known:  # a song they love, by its name ("play Gravity"): theirs, not a stranger's cover
-            await self._with_device("PUT", "/me/player/play", json={"uris": [known["uri"]]})
-            if await self._is_playing(want=known["uri"]):
-                return f"Playing {self._said(known['name'], known['artist'])} on Spotify."
-            return self._not_started()
-        kinds = [kind] if kind in ("track", "artist", "album", "playlist") else ["track", "artist", "playlist"]
-        search = re.sub(r"^(some|a bit of|a little|a few|me)\s+", "", query.lower()) or query
-        found = await self._api("GET", "/search", params={"q": search, "type": ",".join(kinds), "limit": 10})
-        ranked = self._known_first(found or {})
-        pick = _best(ranked, query, kinds)
-        if pick and pick[0] == "track":
-            chosen, other = await self._choose_track(ranked, query)
+            return await self._start("track", known)
+        kinds = [kind] if kind in ("track", "artist", "album", "playlist") else ["track", "artist", "album", "playlist"]
+        wanted = song_pick.ask(query)
+        found = await self._search(wanted.search, kinds)
+        pick = song_pick.best(found, query, kinds, self._is_known)
+        if pick is None:
+            pick = await self._look_again(wanted, query, kinds)
+        if pick is None:
+            return self._not_that(query, found)
+        item_kind, items = pick
+        item = items[0]
+        if item_kind == "track":
+            item, other = await self._choose_track(items, found, wanted)
             if other:
-                return f"Do you mean {self._title(chosen)}, or {self._title(other)}?"
-            if chosen:
-                pick = ("track", chosen)
-        if not pick:
-            return f"I couldn't find {query} on Spotify."
-        if not _vague(query) and not _fits(pick[1], query) and not self._is_known(pick[1]):
-            # Nothing found has their words in it ("the dj mode" -> "Django"; "a mech" -> an unrelated song):
-            # say what it was instead of playing something random (20 Dec 2026).
-            item = pick[1]
-            by = ", ".join(a["name"] for a in item.get("artists", [])[:1])
-            closest = f"{item.get('name', '')}" + (f" by {by}" if by else "")
-            return (f"I couldn't find anything called {query} on Spotify. The closest was {closest}, which didn't "
-                    f"sound right, so I haven't played it. Say \"play {item.get('name', '')}\" if you want it, or "
-                    "tell me another way.")
-        item_kind, item = pick
-        body = {"uris": [item["uri"]]} if item_kind == "track" else {"context_uri": item["uri"]}
-        try:
-            await self._with_device("PUT", "/me/player/play", json=body)
-            started = await self._is_playing(want=item["uri"] if item_kind == "track" else "",
-                                             context=item["uri"] if item_kind != "track" else "")
-        except SpotifyError as e:
-            if item_kind == "track" or "anywhere" in str(e) or "answering" in str(e):
-                raise
-            started = False
-        if not started and item_kind != "track":
-            # Some playlists (Spotify's own, for example) won't play for apps like Buddy:
-            # play the top songs for the same search instead.
-            uris = []
-            for offset in (0, 10):  # Spotify allows 10 search results at a time (since Feb 2026)
-                tracks = await self._api("GET", "/search", params={"q": search, "type": "track", "limit": 10,
-                                                                   "offset": offset})
-                uris += [t["uri"] for t in ((tracks or {}).get("tracks") or {}).get("items") or [] if t and t.get("uri")]
-            if uris:
-                await self._with_device("PUT", "/me/player/play", json={"uris": uris})
-                started = await self._is_playing()
-                item_kind, item = "mix", {"name": query}
-        if not started:
+                plain = [{**i, "name": song_pick.core(i["name"])} for i in (item, other)]
+                return f"Do you mean {self._title(plain[0])}, or {self._title(plain[1])}?"
+        said = await self._start(item_kind, item)
+        if said != self._not_started() or item_kind == "track":
+            return said
+        # Some playlists (Spotify's own, for example) won't play for apps like Buddy: play songs from the same search
+        # instead. For an artist or an album, only songs that really are theirs or on it.
+        uris = [t["uri"] for t in await self._songs_for(item_kind, item, wanted.search)]
+        if not uris:
+            return said
+        await self._with_device("PUT", "/me/player/play", json={"uris": uris})
+        if not await self._is_playing(want=uris):
             return self._not_started()
         self.start_over_at = time.monotonic()
-        where = " on Spotify"
-        if item_kind == "track":
-            return f"Playing {self._said(item['name'], _artists(item))}{where}."
-        if item_kind == "mix":
-            return f"Here's some {item['name']}{where}."
-        return f"Playing {item['name']}{where}."
+        return f"Here's some {query if item_kind == 'playlist' else item['name']} on Spotify."
+
+    async def _look_again(self, wanted: song_pick.Ask, query: str, kinds: list[str]):
+        """A plain search can bury it: that title by that artist exactly, and the title alone (the artist's name may be
+        the part that was misheard: "Space and Time by Linux" is Lynnic's). The same rules decide."""
+        if wanted.artist and "track" in kinds:
+            tries = [(f'track:"{wanted.title}" artist:"{wanted.artist}"', ["track"]), (wanted.title, ["track"])]
+        else:
+            tries = [(t, kinds) for t, by in wanted.ways if not by and t != wanted.search][:1]
+        for found in await asyncio.gather(*(self._search(w, k) for w, k in tries)):
+            pick = song_pick.best(found, query, kinds, self._is_known)
+            if pick:
+                return pick
+        return None
+
+    async def _search(self, words: str, kinds: list[str], offset: int = 0) -> dict:
+        params = {"q": words, "type": ",".join(kinds), "limit": 10}  # (10 is the most Spotify gives since Feb 2026)
+        if offset:
+            params["offset"] = offset
+        return await self._api("GET", "/search", params=params) or {}
+
+    async def _songs_for(self, kind: str, item: dict, words: str) -> list[dict]:
+        if kind == "artist":
+            words = f'artist:"{item["name"]}"'
+        elif kind == "album":
+            words = f'album:"{item["name"]}"'
+        out = []
+        for offset in (0, 10):
+            found = await self._search(words, ["track"], offset)
+            out += [t for t in (found.get("tracks") or {}).get("items") or [] if t and t.get("uri")]
+        if kind == "artist":
+            out = [t for t in out if song_pick.artist_match(item["name"], t)]
+        elif kind == "album":
+            out = [t for t in out if song_pick.title_match(item["name"], (t.get("album") or {}).get("name") or "") == 1.0]
+        return list({t["uri"]: t for t in out}.values())
+
+    async def _start(self, kind: str, item: dict, said: str = "") -> str:
+        """Play this song, artist, album or playlist, and say so only once Spotify has it."""
+        track = kind == "track"
+        body = {"uris": [item["uri"]]} if track else {"context_uri": item["uri"]}
+        try:
+            await self._with_device("PUT", "/me/player/play", json=body)
+            started = await self._is_playing(want=item["uri"] if track else "", context="" if track else item["uri"],
+                                             item=item if track else None)
+        except SpotifyError as e:
+            if track or said or "anywhere" in str(e) or "answering" in str(e) or str(e) == NO_PERMISSION:
+                raise
+            started = False
+        if not started:
+            return self._not_started()
+        self.start_over_at = time.monotonic()  # (if Buddy's voice covers its start, it's played from the top)
+        if said:
+            return said
+        name = self._said(item["name"], item["artist"] if "artist" in item else _artists(item)) if track else item["name"]
+        return f"Playing {name} on Spotify."
+
+    def _not_that(self, query: str, found: dict) -> str:
+        """Nothing found is what they asked for: say so, and what the nearest was, instead of playing it."""
+        near = next((i for k in ("tracks", "albums", "artists") for i in (found.get(k) or {}).get("items") or [] if i), None)
+        if near is None:
+            return f"I couldn't find {query} on Spotify."
+        return (f"I couldn't find anything called {query} on Spotify. The closest was {self._title(near)}, which didn't "
+                "sound right, so I haven't played it.")
 
     async def my_playlists(self) -> list[dict]:
         """Their own (and followed) playlists, kept for five minutes."""
@@ -429,7 +466,9 @@ class Spotify:
         self._lists, self._lists_at = found, time.time()
         return found
 
-    async def _own_playlist(self, query: str) -> dict | None:
+    async def _own_playlist(self, query: str, kind: str = "") -> dict | None:
+        """One of their playlists, if they named it. Part of its name is enough only when they said "playlist" or "my",
+        or a style ("some jazz"): "play Hello" is never their "Hello Summer" playlist."""
         q = _norm(re.sub(r"\b(my|the|playlist|play ?list)\b", " ", query.lower()))
         if not q:
             return None
@@ -440,7 +479,11 @@ class Spotify:
         for p in lists:
             if _norm(p["name"]) == q:
                 return p
-        return next((p for p in lists if len(q) >= 3 and q in _norm(p["name"])), None)
+        if not (kind == "playlist" or re.search(r"\b(my|play ?list)\b", query, re.I) or song_pick.vague(query)):
+            return None
+        q = _norm(re.sub(r"\b(my|the|playlist|play ?list|some|music|songs)\b", " ", query.lower()))
+        return next((p for p in lists if len(q) >= 3 and (q in _norm(p["name"]) or song_pick.alike(q, p["name"]) >= 0.86)),
+                    None)
 
     # ---------- what they like (top artists and songs, liked songs), so Buddy knows their music ----------
     def refresh_taste_soon(self) -> None:
@@ -493,14 +536,12 @@ class Spotify:
 
     def known_track(self, query: str) -> dict | None:
         """One of their own top or liked songs, named ("Gravity", "Gravity by Lincoln", "the song Gravity")."""
-        q = re.sub(r"^(the (song|track|tune)|my (song|track))\s+", "", (query or "").lower().strip())
-        q = re.sub(r"\s+(song|track)$", "", q)
-        nq = _norm(q)
-        if len(nq) < 3:
+        wanted = song_pick.ask(query)
+        if len(_norm(wanted.query)) < 3 or song_pick.said_version(wanted.query):
             return None
         for s in self._songs():
-            n, a = _norm(s["name"]), _norm(s["artist"])
-            if nq in (n, n + a, n + "by" + a) or (nq.startswith(n) and len(n) >= 4 and a and a[:4] in nq[len(n):]):
+            as_item = {"name": s["name"], "artists": [{"name": a} for a in s["artist"].split(", ")]}
+            if song_pick.match_song(wanted, as_item) >= 0.95:
                 return s
         return None
 
@@ -510,6 +551,8 @@ class Spotify:
         artists = {_norm(a) for a in self.taste.get("artists") or []} | {_norm(x["artist"].split(",")[0])
                                                                            for x in self._songs()}
         names = [_norm(a.get("name", "")) for a in item.get("artists") or []]
+        if str(item.get("uri", "")).startswith("spotify:artist:"):
+            names.append(_norm(item.get("name", "")))
         return item.get("uri") in uris or any(n and n in artists for n in names)
 
     async def _play_dj(self) -> str:
@@ -517,7 +560,7 @@ class Spotify:
         apps like Buddy: then say so and how to start it, never play something else instead."""
         try:
             await self._with_device("PUT", "/me/player/play", json={"context_uri": DJ_URI})
-            if await self._is_playing(tries=8):
+            if await self._is_playing(tries=8, context=DJ_URI):
                 return "Here's your Spotify DJ."
         except SpotifyError as e:
             if "anywhere" in str(e) or "answering" in str(e):
@@ -531,24 +574,25 @@ class Spotify:
         by = _artists(item)
         return f"{item.get('name', '')} by {by}" if by else item.get("name", "")
 
-    async def _choose_track(self, found: dict, query: str) -> tuple[dict | None, dict | None]:
-        """Of the songs that match what they said, the one they most likely mean (and a second, if it's too close to call)."""
-        items = [i for i in (found.get("tracks") or {}).get("items") or [] if i and i.get("uri") and _fits(i, query)]
-        exact = [i for i in items if _norm(i.get("name")) == _norm(re.sub(r"\s+by\s+.*$", "", query, flags=re.I))]
-        items = exact or items
-        if len(items) < 2:
-            return (items[0] if items else None), None
+    async def _choose_track(self, items: list[dict], found: dict, wanted: song_pick.Ask) -> tuple[dict, dict | None]:
+        """Of the songs that ARE what they said, the one they most likely mean (and a second, if it's too close to call)."""
+        if len({_norm(_artists(i)) for i in items}) < 2:
+            return items[0], None  # one artist's: Spotify's first is the usual version
         liked: set[str] = set()
         if self.can("user-library-read"):
             try:
-                ids = ",".join(i["uri"].rsplit(":", 1)[-1] for i in items[:50])
-                flags = await self._api("GET", "/me/tracks/contains", params={"ids": ids}) or []
-                liked = {i["uri"] for i, f in zip(items, flags) if f}
+                flags = await self._api("GET", "/me/library/contains",
+                                        params={"uris": ",".join(i["uri"] for i in items[:40])}) or []
+                liked = {i["uri"] for i, f in zip(items, flags) if f is True}
             except (SpotifyError, KeyError):
                 pass
         artists = {_norm(a) for a in self.taste.get("artists") or []} | {_norm(s["artist"].split(",")[0])
                                                                            for s in self._songs()}
-        return choose(items, self.taste.get("ranks") or {}, liked, self.plays, artists)
+        chosen, other = choose(items, self.taste.get("ranks") or {}, liked, self.plays, artists)
+        if any(i.get("popularity") for i in items):
+            return chosen, None if wanted.artist else other
+        theirs = self._is_known(chosen) or chosen["uri"] in liked or self.plays.count(chosen["uri"])
+        return chosen, None if theirs or wanted.artist else song_pick.second(chosen, items, found)
 
     async def rewind_if_late(self) -> None:
         """A song asked for a moment ago has been playing under Buddy's voice ("Playing ..."), so the radio missed its
@@ -563,22 +607,6 @@ class Spotify:
                 await self._with_device("PUT", "/me/player/seek?position_ms=0")
         except SpotifyError:
             pass
-
-    def _known_first(self, found: dict) -> dict:
-        """Search results with their own songs and favourite artists moved to the front."""
-        uris = {s["uri"] for s in self._songs()}
-        artists = {_norm(a) for a in self.taste.get("artists") or []} | {_norm(s["artist"].split(",")[0])
-                                                                           for s in self._songs()}
-
-        def known(item: dict) -> bool:
-            names = [_norm(a.get("name", "")) for a in item.get("artists") or []] + [_norm(item.get("name", ""))]
-            return item.get("uri") in uris or any(n and n in artists for n in names)
-        out = dict(found)
-        for k in ("tracks", "artists", "albums"):
-            items = ((found.get(k) or {}).get("items")) or []
-            if items:
-                out[k] = {**found[k], "items": sorted([i for i in items if i], key=lambda i: not known(i))}
-        return out
 
     def taste_line(self) -> str:
         """For Claude: their music, in one line."""
@@ -616,7 +644,7 @@ class Spotify:
         import random
         random.shuffle(uris)
         await self._with_device("PUT", "/me/player/play", json={"uris": uris})
-        return "Here are your liked songs." if await self._is_playing() else self._not_started()
+        return "Here are your liked songs." if await self._is_playing(want=uris) else self._not_started()
 
     async def _play_my_music(self) -> str:
         """"Play some music", "play a mix": their own songs, shuffled, straight from what Buddy already knows of their
@@ -655,7 +683,7 @@ class Spotify:
                 uris = []
         if uris:
             await self._with_device("PUT", "/me/player/play", json={"uris": uris[:100]})
-            if await self._is_playing():
+            if await self._is_playing(want=uris[:100]):
                 return "Here's a mix of your favourites on Spotify."
             return self._not_started()
         await self._with_device("PUT", "/me/player/play")
@@ -686,10 +714,11 @@ class Spotify:
             raise
 
     async def find_track(self, query: str) -> dict | None:
-        found = await self._api("GET", "/search", params={"q": query, "type": "track", "limit": 5}) or {}
-        items = [i for i in (found.get("tracks") or {}).get("items") or [] if i and i.get("uri")]
-        known = [i for i in items if self._is_known(i)]
-        return (known or items or [None])[0]
+        """The song they named, by the same rules as play(): never one that's only related."""
+        wanted = song_pick.ask(query)
+        found = await self._search(wanted.search, ["track"])
+        pick = song_pick.best(found, query, ["track"], self._is_known)
+        return (await self._choose_track(pick[1], found, wanted))[0] if pick else None
 
     async def play_next(self, query: str = "") -> str:
         """Put a song next in the queue ("play X next"); with no name, the one that's playing now again."""
@@ -706,7 +735,7 @@ class Spotify:
             item = self.playing_item
         if not (item and item.get("id")):
             return "I'm not sure what's playing, so I can't like it."
-        await self._needs_relink(lambda: self._api("DELETE" if remove else "PUT", f"/me/tracks?ids={item['id']}"),
+        await self._needs_relink(lambda: self._api("DELETE" if remove else "PUT", f"/me/library?uris={item['uri']}"),
                                  "user-library-modify")
         what = self._said(item["name"], _artists(item))
         return "Unliked." if remove else "Liked."
@@ -736,7 +765,13 @@ class Spotify:
         return ""
 
     async def skip(self, back: bool = False) -> str:
+        """Also starts the music again if it was paused (that's what Spotify does), so the hold after "off" ends."""
+        if self.speaker is not None:
+            self.speaker.note_start()
+        self.refused = False
         await self._with_device("POST", "/me/player/previous" if back else "/me/player/next")
+        if self.refused:  # (the last song, or the first: Spotify says no and nothing changes)
+            return "There's nothing before this one." if back else "That was the last one."
         return ""
 
     async def shuffle(self, on: bool) -> str:
@@ -784,6 +819,15 @@ def _friendly(status: int) -> str:
 
 def _artists(item: dict) -> str:
     return ", ".join(a["name"] for a in (item.get("artists") or [])[:2] if a and a.get("name"))
+
+
+def _same_song(item: dict, asked: dict | None) -> bool:
+    """Spotify often plays another copy of the same recording (the album's for the single's), with its own uri."""
+    if not asked:
+        return False
+    artists = asked["artist"] if "artist" in asked else _artists(asked)
+    return _norm(item.get("name")) == _norm(asked.get("name")) and \
+        _norm(_artists(item).split(",")[0]) == _norm(artists.split(",")[0])
 
 
 def _is_item(item: dict, uri: str) -> bool:
@@ -840,54 +884,7 @@ def _is_dj(query: str) -> bool:
 
 
 DJ_URI = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq"  # Spotify's DJ, as its own app starts it
-FILLER = {"the", "a", "an", "some", "me", "my", "for", "on", "of", "to", "please", "um", "uh", "erm", "like", "bit",
-          "little", "play", "put", "can", "you", "i", "it", "this", "that", "song", "songs", "music", "track", "by",
-          "and", "in", "with", "just", "something", "spotify", "c", "um", "mode"}
-VAGUE = ("bangers", "vibes", "mix", "playlist", "chill", "hits", "music", "songs", "something", "anything")
-
-
-def _words(text: str) -> list[str]:
-    import unicodedata
-    t = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
-    return re.findall(r"[a-z0-9]+", t)
-
-
-def _vague(query: str) -> bool:
-    return any(w in (query or "").lower() for w in VAGUE)
-
-
-def _fits(item: dict, query: str) -> bool:
-    """Does what Spotify found have any of their (real) words in it: its name, its artists or its album?"""
-    want = [w for w in _words(query) if w not in FILLER and len(w) > 1]
-    if not want:
-        return True
-    have = set(_words(item.get("name", "")))
-    for a in item.get("artists") or []:
-        have |= set(_words(a.get("name", "")))
-    have |= set(_words((item.get("album") or {}).get("name", "")))
-    have |= set(_words((item.get("owner") or {}).get("display_name", "")))
-    squashed = "".join(_words(item.get("name", ""))) + "".join(_words(" ".join(a.get("name", "") for a in item.get("artists") or [])))
-    return any(w in have or (len(w) >= 4 and w in squashed) for w in want)
 
 
 def _norm(s: str) -> str:
     return "".join(ch for ch in (s or "").lower() if ch.isalnum())
-
-
-def _best(found: dict, query: str, kinds: list[str]) -> tuple[str, dict] | None:
-    """Pick what to play. A name that matches exactly wins (so "Fred again" finds the artist
-    "Fred again.."); otherwise the top song, or the top playlist for vague asks like "some bangers"."""
-    q = query.lower()
-    vague = any(w in q for w in ("some ", "bangers", "music", "songs", "vibes", "mix", "playlist", "chill", "hits"))
-    exact = [k for k in ("artist", "track", "album", "playlist") if k in kinds]
-    fallback = [k for k in (["playlist", "track", "artist", "album"] if vague else ["track", "artist", "album", "playlist"])
-                if k in kinds]
-    for k in exact:
-        for item in ((found.get(k + "s") or {}).get("items") or []):
-            if item and item.get("uri") and _norm(item.get("name")) == _norm(query):
-                return k, item
-    for k in fallback:
-        items = [i for i in ((found.get(k + "s") or {}).get("items") or []) if i and i.get("uri")]
-        if items:
-            return k, items[0]
-    return None

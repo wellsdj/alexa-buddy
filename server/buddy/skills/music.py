@@ -50,7 +50,7 @@ class MusicSkill:
     def _music_off(self) -> None:
         if self.online is not None:
             self.online.hush()
-        if self.music is not None and self.music.active:
+        if self.music is not None and getattr(self.music, "stoppable", self.music.active):
             self.music.pause()
 
     async def _music(self, a: dict) -> str:
@@ -76,7 +76,10 @@ class MusicSkill:
             spotify = asked or (not folder and ready and self.settings.get("music_source", "spotify") == "spotify")
             if spotify and sp is not None and act in ("play", "resume", "playlists"):
                 return await self._spotify(act, plain, a.get("kind", ""), shuffle=bool(a.get("shuffle")))
-            if sp is not None and sp.active and ready and act in ("next", "previous", "shuffle", "unshuffle", "seek",
+            # Spotify's, even when it's paused or between two songs ("nothing's playing" was wrong then)
+            on_spotify = sp is not None and (sp.active or (getattr(mu, "last_source", "") == "spotify"
+                                                            and not mu.folder_active))
+            if on_spotify and ready and act in ("next", "previous", "shuffle", "unshuffle", "seek",
                                                                     "loop"):
                 return await self._spotify_control(ctl, act, a)  # Spotify's on: these act on Spotify
             if sp is not None and sp.active and act in ("next", "previous"):
@@ -195,7 +198,9 @@ class MusicSkill:
         title, _, artist = said.strip(" .\"'").partition(" - ")
         if not title or title.lower().startswith("unknown"):
             return "I don't recognise those words, sorry."
-        got = await self._spotify("play", f"{title} {artist}".strip(), "track")
+        got = await self._spotify("play", f"{title} by {artist}" if artist else title, "track")
+        if quick_failed(got):
+            return f"That sounds like {title}" + (f" by {artist}" if artist else "") + ", but Spotify hasn't got it."
         return f"That sounds like {title}" + (f" by {artist}" if artist else "") + f". {got}"
 
     async def _spotify_control(self, ctl, act: str, a: dict) -> str:
@@ -250,6 +255,10 @@ class MusicSkill:
         if a.get("action") == "list":
             return said, "", []
         if quick_failed(said):
+            if "Spotify" in said:
+                return said + (" (Nothing was played. If you're sure which real song or artist they mean, call music again "
+                               "with its real name, \"<title> by <artist>\". If not, ask them. Never play the closest "
+                               "one just because it's close.)"), "", []
             return said + (" (Maybe it was misheard: call music with action list to see what's there and play "
                            "the closest match. If nothing's close, say it isn't in the folder.)"), "", []
         return said or "done", said, []
