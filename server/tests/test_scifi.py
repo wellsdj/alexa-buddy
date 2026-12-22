@@ -212,8 +212,9 @@ def test_texting_is_off_and_buddy_is_not_told_it_could(settings, apis, claude):
     body = claude.requests[-1]
     tool = next(t for t in body["tools"] if t["name"] == "contact_someone")
     assert tool["input_schema"]["properties"]["how"]["enum"] == ["email", "call"]
-    told = json.dumps(body["system"]) + tool["description"]
-    assert "email or call" in told and "text or call" not in told and "text or phone" not in told
+    from tests.fakes import told
+    words = told(body) + tool["description"]
+    assert "email or call" in words and "text or call" not in words and "text or phone" not in words
     said, _, _ = asyncio.run(brain._contact({"how": "text", "who": "Sam", "message": "hi"}, Conversation()))
     assert said.startswith("error: you can't send that")
 

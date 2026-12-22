@@ -172,3 +172,17 @@ class FakeClaude:
         import anthropic
         import httpx2
         return anthropic.DefaultAsyncHttpxClient(transport=httpx2.MockTransport(self.handler))
+
+
+def told(body: dict) -> str:
+    """Everything Claude was told besides the chat: the fixed rules, and the <context> that comes with the newest line."""
+    system = body["system"] if isinstance(body["system"], str) else "\n".join(b["text"] for b in body["system"])
+    context = [b["text"] for m in body["messages"] if m["role"] == "user" and isinstance(m["content"], list)
+               for b in m["content"] if b.get("type") == "text" and b["text"].startswith("<context>")]
+    return "\n".join([system, *context])
+
+
+def asked(body: dict) -> str:
+    """The newest thing they said, as Claude got it."""
+    last = [m for m in body["messages"] if m["role"] == "user"][-1]["content"]
+    return last if isinstance(last, str) else [b["text"] for b in last if b.get("type") == "text"][-1]

@@ -71,7 +71,8 @@ def test_a_harder_question_gets_one_sec_and_sonnet(settings, apis, claude):
     deep = claude.requests[1]
     assert deep["model"] == "claude-sonnet-5-5" and deep["output_config"]["effort"] == "medium"
     assert "think_harder" not in {t["name"] for t in deep["tools"]}
-    assert deep["messages"][-1] == {"role": "user", "content": "plan my whole week of meals and workouts"}
+    from tests.fakes import asked
+    assert asked(deep) == "plan my whole week of meals and workouts"
 
 
 def test_asking_to_think_hard_skips_the_question(settings, apis, claude):
@@ -163,8 +164,12 @@ def test_quick_prompt_is_short_and_split_for_caching(settings, apis, claude):
     run(brain.handle("tell me a joke", Conversation()))
     system = claude.requests[0]["system"]
     assert system[0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"} and "Now:" not in system[0]["text"]
-    assert "Now:" in system[1]["text"] and "#1 Allergic to peanuts." in system[1]["text"]
+    from tests.fakes import told
+    # What changes every turn (the clock, what's remembered) comes with the newest line, behind the chat, so the tools,
+    # the rules and the chat before it can all be reused.
+    assert len(system) == 1 and "Now:" in told(claude.requests[0]) and "#1 Allergic to peanuts." in told(claude.requests[0])
     # The unchanging part is cached, so a list of skills is cheap. 6500 since Dec 2026: rules for using the whole
     # conversation (never re-asking, guessing past mishearings) were worth the extra. 6900: guessing harder at misheard
     # words, and knowing there's no Spotify. 7600: being properly funny (asked for). 7700: Buddy owns its alarms (never "was never set").
-    assert len(system[0]["text"]) < 7700
+    # 7900 (22 Dec): what the <context> block is.
+    assert len(system[0]["text"]) < 7900

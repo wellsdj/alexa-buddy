@@ -75,8 +75,8 @@ def test_use_sonnet_for_that_answers_the_last_question_again_with_sonnet(setting
     r = run(brain.handle("Use Sonnet for that.", conv))
     assert claude.requests[0]["model"] == "claude-haiku-5-5" and claude.requests[1]["model"] == "claude-sonnet-5-5"
     assert r.text == "A fuller answer from Sonnet."
-    last = claude.requests[1]["messages"][-1]["content"]
-    assert "biggest jellyfish" in (last if isinstance(last, str) else last[0]["text"])
+    from tests.fakes import asked
+    assert "biggest jellyfish" in asked(claude.requests[1])
     assert conv.model_choice is None  # just that once
     r = run(brain.handle("what model did you use for that?", conv))
     assert "Claude Sonnet 5.5" in r.text and "you asked for it" in r.text

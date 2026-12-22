@@ -18,6 +18,7 @@ import json
 import logging
 import random
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -298,9 +299,15 @@ class Decoder:
                                                                      f"sample_rates={rate}"),
                      g.add("abuffersink")).configure()
         self.ended = False
+        self._using = threading.Lock()  # closing the file while another thread is reading it crashes the whole of Buddy
+        self._closed = False
 
     def read(self) -> bytes:
-        """The next bit (about a tenth of a second or more), or b"" at the end."""
+        """The next bit (about a tenth of a second or more), or b"" at the end (or once it's closed)."""
+        with self._using:
+            return b"" if self._closed else self._read()
+
+    def _read(self) -> bytes:
         import av
         out: list[np.ndarray] = []
         got = 0
@@ -327,7 +334,19 @@ class Decoder:
         return np.concatenate(out).astype("<i2").tobytes() if out else b""
 
     def close(self) -> None:
-        self.file.close()
+        """Never waits: if a read is going on, a helper closes the file as soon as that's done."""
+        self._closed = True
+        if self._using.acquire(blocking=False):
+            try:
+                self.file.close()
+            finally:
+                self._using.release()
+        else:
+            threading.Thread(target=self._close_after, name="music-close", daemon=True).start()
+
+    def _close_after(self) -> None:
+        with self._using:
+            self.file.close()
 
 
 class MusicPlayer:

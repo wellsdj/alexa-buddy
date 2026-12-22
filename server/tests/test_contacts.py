@@ -120,7 +120,8 @@ def test_saying_it_called_without_calling_is_caught(settings, apis, claude, tmp_
                      claude_message(claude_tool("contact_someone", {"how": "text", "who": "dad", "message": "hi"}))]
     r = run(brain.handle("let dad know I said hi", Conversation()))
     assert r.text.endswith("Send it?")
-    assert "nothing was called or sent" in str(claude.requests[1]["system"])
+    from tests.fakes import told
+    assert "nothing was called or sent" in told(claude.requests[1])
 
 
 def test_the_prompt_lists_who_without_numbers(settings, apis, claude, tmp_path):

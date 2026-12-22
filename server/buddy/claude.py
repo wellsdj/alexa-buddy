@@ -70,6 +70,7 @@ def convert_messages(messages: list[dict]) -> tuple[str | list[dict], list[dict]
     system: list[str] = []
     cached: set[int] = set()
     out: list[dict] = []
+    turn = -1  # where in `out` the newest thing they said is (brain._llm marks it)
     for m in messages:
         role = m.get("role")
         if role == "system":
@@ -105,9 +106,24 @@ def convert_messages(messages: list[dict]) -> tuple[str | list[dict], list[dict]
             elif m.get("content"):
                 out.append({"role": "assistant", "content": m["content"]})
         elif m.get("content"):
+            if m.get("turn"):
+                turn = len(out)
             out.append({"role": "user", "content": m["content"]})
     while out and out[0]["role"] == "assistant":
         out.pop(0)  # the conversation has to start with the user
+        turn -= 1
+    if cached and turn >= 0:
+        # The clock, weather and memories change every turn. In front of the chat they stopped any of it being reused
+        # (Dec 2026: about 5,700 tokens re-read on every answer); next to the newest line, everything before is reused.
+        now = "\n\n".join(t for i, t in enumerate(system) if t and i not in cached)
+        system = [t for i, t in enumerate(system) if i in cached]
+        cached = set(range(len(system)))
+        if now:
+            out[turn] = {"role": "user", "content": [
+                {"type": "text", "text": f"<context>\n{now}\n</context>"},
+                {"type": "text", "text": out[turn]["content"]}]}
+        if turn > 0:
+            out[turn - 1] = cache_last([out[turn - 1]])[0]
     if cached:
         return [{"type": "text", "text": t, **({"cache_control": dict(FIXED_CACHE)} if i in cached else {})}
                 for i, t in enumerate(system) if t], out

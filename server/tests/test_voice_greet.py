@@ -70,7 +70,7 @@ def test_not_a_name_carries_on_as_a_normal_request(known):
 
 def test_saying_your_own_name_teaches_it_your_voice_better(known):
     hub, s, spoken = known
-    hub.settings.update({"voice_id_threshold": 1.01})  # pretend it didn't recognise Wells this time
+    hub.settings.update({"voice_id_threshold": 1.3})  # pretend it didn't recognise Wells this time
     turn(hub, s, "what time is it", voice(200, 3, seed=10))
     assert spoken[-1] == "Oh, hello! Who's this?"
     turn(hub, s, "it's wells", voice(200, 3, seed=11))

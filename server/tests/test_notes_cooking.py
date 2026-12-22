@@ -28,4 +28,4 @@ def test_cooking_mode_guides_and_keeps_listening(settings, apis, claude):
     assert conv.cooking == "pasta" and r.follow_up
     claude.script = [claude_message(claude_text("Boil the water first."))]
     r = asyncio.run(brain.handle("two people", conv))
-    assert r.follow_up and "Cooking mode is on" in json.dumps(claude.requests[-1]["system"])
+    assert r.follow_up and "Cooking mode is on" in json.dumps(claude.requests[-1]["messages"])

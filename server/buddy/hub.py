@@ -183,6 +183,20 @@ def homework_day_skip(day, calendar) -> str:
 
 
 
+def said_no(judge: "asyncio.Task | None") -> bool:
+    """The "was that said to me?" check is in, and it said no."""
+    return bool(judge is not None and judge.done() and not judge.cancelled() and not judge.exception()
+                and judge.result() is False)
+
+
+def drop_early(begun: dict) -> None:
+    """Thrown away: what was begun on words that turned out not to be the final ones."""
+    if begun.get("head") is not None:
+        begun["head"].drop()
+    if begun.get("judge") is not None:
+        begun["judge"].cancel()
+
+
 class Session(Mouth):
     def __init__(self, hub: "Hub", ws: WebSocket, role: str, name: str):
         self.hub = hub
@@ -223,6 +237,10 @@ class Session(Mouth):
         self.enroll_mode = ""  # "name": they're saying their own name over and over (name prints)
         self.speaker: dict = {}  # who said the sentence being answered
         self.early: dict | None = None  # words being written down at the first pause (before the end)
+        self.begun: asyncio.Task | None = None  # what was begun on the early words (Hub.begin_early)
+        self.begun_n = 0  # ... how many times in this listen
+        self.head = None  # Claude's head start on this turn, if the words didn't change (headstart.py)
+        self.early_judge: asyncio.Task | None = None  # "was that for me?", asked early, the same way
         self.reply_task: asyncio.Task | None = None  # the answer being worked out (cancelled if cut off)
         self.sound_until = 0.0  # a sound effect is playing until then
         self.woken = False  # this listen started with "hey buddy" (not a follow-up)
@@ -583,6 +601,36 @@ class Session(Mouth):
         audio = np.concatenate(self.capture)
         self.early = {"speech_chunks": ep.speech_chunks, "samples": len(audio),
                       "task": asyncio.create_task(self.hub.stt.transcribe(audio, "", ep.speech_seconds))}
+        early = self.early
+        early["task"].add_done_callback(lambda t: self._think_early(early, audio))
+
+    HEAD_STARTS = 2  # per listen: someone who pauses a lot doesn't send Claude off again at every pause
+
+    def _think_early(self, early: dict, audio: np.ndarray) -> None:
+        """The words so far are written down and they're still quiet: begin on the answer while making sure they've
+        finished. It's only used if the final words are the same."""
+        t = early["task"]
+        if (early is not self.early or t.cancelled() or t.exception() or self.silent not in (None, "soft")
+                or self.begun_n >= self.HEAD_STARTS or not self.hub.settings["head_start"]):
+            return
+        text = str(t.result()).strip()
+        if text[-1:] not in (".", "?", "!") or trails_off(text):
+            return  # not a whole sentence yet
+        self.begun_n += 1
+        self.drop_begun()
+        self.begun = asyncio.create_task(self.hub.begin_early(self, text, audio, self.silent == "soft", self.follow_up))
+
+    def drop_begun(self) -> None:
+        """Whatever was begun early isn't wanted."""
+        task, self.begun = self.begun, None
+        head, self.head = self.head, None
+        judge, self.early_judge = self.early_judge, None
+        if task is not None:
+            task.add_done_callback(lambda t: None if t.cancelled() or t.exception() else drop_early(t.result()))
+        if head is not None:
+            head.drop()
+        if judge is not None:
+            judge.cancel()
 
     HALF_SENTENCE_S = 1.2  # Plan S 2e: extra wait when the words so far stop on "my", "to", "the"...
 
@@ -590,7 +638,7 @@ class Session(Mouth):
         """They've gone quiet, but the words so far stop on a joining word ("remind me to call my"): wait a little longer
         (once per stretch of talking) before deciding they've finished. The thinking light stays off meanwhile."""
         ep, early = self.endpointer, self.early
-        if (self.silent or not early or not early["task"].done() or early["task"].cancelled()
+        if (self.silent not in (None, "soft") or not early or not early["task"].done() or early["task"].cancelled()
                 or early["task"].exception() or early["speech_chunks"] != ep.speech_chunks
                 or ep.speech_chunks == self.held_at or not trails_off(early["task"].result())):
             return False
@@ -602,7 +650,7 @@ class Session(Mouth):
         """The words so far are a whole question or command and they've gone quiet: no need to wait any longer. A plain
         built-in command (one the rules answer by themselves) needs less quiet than a question for Claude."""
         ep, early = self.endpointer, self.early
-        if (self.silent or self.hub.conv.pending or not early or not early["task"].done()
+        if (self.silent not in (None, "soft") or self.hub.conv.pending or not early or not early["task"].done()
                 or early["task"].cancelled() or early["task"].exception()
                 or early["speech_chunks"] != ep.speech_chunks):
             return False
@@ -766,6 +814,8 @@ class Session(Mouth):
         self.woken = False  # set right after, if "hey buddy" started this listen
         self.cut_in = False
         self.follow_up = ""  # this listen is Buddy waiting for a reply ("question" or just "after" it spoke)
+        self.begun_n = 0
+        self.drop_begun()
         self.held_at = -1  # speech_chunks when the pause was last stretched for a half-sentence (2e)
         if self.early:
             self.early["task"].cancel()
@@ -977,6 +1027,7 @@ class Hub:
         self.memory_mgr.contacts = self.contacts
         self.brain = Brain(settings, self.llm, self.alarms, self.memory, self.memory_mgr, self.weather)
         self.brain.ainews = self.ainews
+        self.brain.people_known = lambda: len(self.voiceid.people)
         self.brain.groq = self.groq
         self.brain.tts = self.tts
         self.inbox = Inbox(settings)
@@ -1630,6 +1681,74 @@ class Hub:
         """Voice ID is on and knows at least one voice (so "only your voice" can be checked)."""
         return bool(self.settings["voice_id_on"] and self.voiceid.people and self.voiceid.installed())
 
+    MAYBE_BAND = 0.10  # this far under the threshold is "probably them", not a stranger
+    STRANGER_MIN_S = 1.5  # less talking than this can't tell anyone apart, so nobody's called a stranger over it
+
+    def known_voice(self, who: "dict | None") -> "bool | None":
+        """True: a voice Buddy knows. False: clearly someone else. None: can't tell (voice ID is off, too few words, or
+        close but not sure). Dec 2026: anything short of sure was treated as a stranger, so he was ignored, or asked who
+        he was, in his own room."""
+        if not who:
+            return None
+        if who.get("name"):
+            return True
+        score = float(who.get("score") or 0)
+        if who.get("best") and score >= float(self.settings["voice_id_threshold"]) - self.MAYBE_BAND:
+            return None
+        return False
+
+    def stranger(self, who: "dict | None") -> bool:
+        """Clearly a different voice, with enough talking to be sure of it."""
+        return (self.known_voice(who) is False and float(who.get("score") or 0) > 0 and not who.get("learning")
+                and float(who.get("speech_s", 99)) >= self.STRANGER_MIN_S)
+
+    async def begin_early(self, s: Session, text: str, audio: np.ndarray, soft: bool, follow_up: str) -> dict:
+        """While Buddy waits to be sure they've finished: ask "was that for me?" and start Claude on the words so far."""
+        out: dict = {"text": text, "judge": None, "head": None}
+        if self.brain.missed or s.ringing or self.music.active:
+            return out
+        if soft:
+            if self.voiceid_knows_someone():
+                who = await asyncio.to_thread(self.voiceid.identify, audio, float(self.settings["voice_id_threshold"]),
+                                              float(self.settings["voice_trust_seconds"]))
+                if self.known_voice(who) is False:
+                    return out  # someone else talking: nothing is begun for them
+            out["judge"] = self._soft_judge(text)
+            if not plainly_a_request(text) and not looks_like_answer(text):
+                return out
+        else:
+            out["judge"] = self._start_judge(text, follow_up)
+        try:
+            out["head"] = await self.brain.head_start(text, self.conv, self._turn_ctx(s, {}))
+        except Exception:  # noqa: BLE001 - only a head start: the ordinary turn still happens
+            log.debug("no head start", exc_info=True)
+        return out
+
+    async def _take_begun(self, s: Session, text: str) -> None:
+        """What was begun early, if these are still the words."""
+        task, s.begun = s.begun, None
+        if task is None:
+            return
+        try:
+            got = await asyncio.wait_for(asyncio.shield(task), timeout=0.5)
+        except Exception:  # noqa: BLE001
+            task.add_done_callback(lambda t: None if t.cancelled() or t.exception() else drop_early(t.result()))
+            return
+        if got["text"] != text.strip():
+            drop_early(got)
+            return
+        s.head, s.early_judge = got["head"], got["judge"]
+
+    def _turn_ctx(self, s: Session, speaker: dict) -> dict:
+        """What the brain is told about this turn besides the words."""
+        _, hint = self._trouble_hint()
+        return {"ringing": s.ringing or next((d.ringing for d in self.devices() if d.ringing), None),
+                "present": self.present(), "hint": hint,
+                "woken": bool(getattr(s, "woken", False)),  # this listen began with "hey buddy"
+                # Who's talking: their name, or "unknown voice" when it's clearly someone Buddy doesn't know.
+                "speaker": speaker.get("name") or self._same_speaker() or (
+                    "unknown voice" if self.stranger(speaker) else "")}
+
     async def who_spoke(self, audio: np.ndarray) -> dict:
         """{"name": ..., "score": ...} for whoever said this ("" if unknown); {} when voice ID is off."""
         if not self.settings["voice_id_on"] or not self.voiceid.people or not self.voiceid.installed():
@@ -1678,7 +1797,9 @@ class Hub:
         if silent != "remote":  # over the music the voice is muddied: don't learn from it
             await self._learn_voice(s.speaker)
         wid, s.wake_id = s.wake_id, ""
-        known = bool(s.speaker.get("name")) if s.speaker else None  # None: voice ID is off or knows nobody yet
+        known = self.known_voice(s.speaker)
+        if silent in (None, "soft"):
+            await self._take_begun(s, str(text))
         mood = self.guard.mood()
         asked = getattr(s, "asked_text", "")
         if asked and time.time() - getattr(s, "asked_at", 0) < 30 and text.strip():
@@ -1910,7 +2031,8 @@ class Hub:
                 self.wakes.add(kind="follow-up", decision="follow-up", words=text, answered=True, why=why,
                                known_voice=known, strict=mood.strict, mood=mood.why)
         self.guard.answering("follow-up" if follow_up else "wake")
-        await self.respond(s, text, stt_ms=stt_ms, judge=self._start_judge(text, follow_up))
+        early, s.early_judge = s.early_judge, None
+        await self.respond(s, text, stt_ms=stt_ms, judge=self._start_judge(text, follow_up, early))
 
     REDO_WITHIN_S = 180  # "No, I said Epic": the line it corrects was this recent
 
@@ -1980,30 +2102,52 @@ class Hub:
             await self.note(s, f'Heard "{text}", but it was a different voice, so it was for someone else.')
             await s.set_state("idle")
             return
-        if not short_yes and self._chatter(text, "after"):
+        if not short_yes and known is not True and self._chatter(text, "after"):
             skip("it sounded like talk in the room")
             self.brain.overhear(text)
             await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
             await s.set_state("idle")
             return
-        for_buddy = short_yes or intents.has_wake(text)
-        if not for_buddy:
-            self.judge.hear(text)
-            verdict = await self.judge.addressed(text, self.conv.last_reply, 0)
-            # Not sure: answer a plain request or an answer to its offer, stay quiet about the rest.
-            for_buddy = verdict is True or (verdict is None and (plainly_a_request(rest) or
-                                                                  (offered and looks_like_answer(rest))))
-        if not for_buddy:
-            skip("it didn't sound like it was for me")
-            await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
-            await s.set_state("idle")
+        judge = None
+        if not (short_yes or intents.has_wake(text)):
+            # Checked while the answer is being worked out, not before (22 Dec 2026: waiting for this first was 1 to 1.7 s
+            # of nothing on every line of a conversation). Until it says yes: no light, no sound, and nothing is done.
+            judge, s.early_judge = s.early_judge or self._soft_judge(text), None
+        lit = asyncio.create_task(self._light_when_sure(s, judge))
+        try:
+            await self.respond(s, text, stt_ms=stt_ms, judge=judge)
+        finally:
+            lit.cancel()
+        if said_no(judge):
+            self.wakes.add(kind="soft", decision="soft", words=text, answered=False, known_voice=known,
+                           why="it didn't sound like it was for me")
             return
         self.wakes.add(kind="soft", decision="soft", words=text, answered=True, known_voice=known,
                        why="you carried on talking to me just after my answer")
+
+    def _soft_judge(self, text: str) -> asyncio.Task:
+        """"Was that for me?", for words said just after an answer. Can't tell: yes to a plain request or to an answer
+        to its offer, no to the rest."""
+        self.judge.hear(text)
+        rest = intents.strip_wake(text).strip()
+        offered = closers.offers(self.conv.last_reply)
+
+        async def check() -> bool:
+            verdict = await self.judge.addressed(text, self.conv.last_reply, 0)
+            return verdict is True or (verdict is None and (plainly_a_request(rest) or
+                                                            (offered and looks_like_answer(rest))))
+        return asyncio.create_task(check())
+
+    async def _light_when_sure(self, s: Session, judge: "asyncio.Task | None") -> None:
+        """The thinking light, as soon as it's known that the words were for Buddy."""
+        if judge is not None:
+            await asyncio.wait({judge}, timeout=4.0)
+            if said_no(judge):
+                return
         self.set_awake(True)
-        await s.set_state("thinking")
         self.guard.answering("follow-up")
-        await self.respond(s, text, stt_ms=stt_ms)
+        if s.state == "thinking":
+            await s.set_state("thinking", force=True)  # (it already was, quietly: the light has to be told)
 
     async def _mac_video_loop(self) -> None:
         """Every 15 s: is the Mac playing a video? Then Buddy is careful, as when the room sounds like the TV."""
@@ -2133,7 +2277,7 @@ class Hub:
         return not (plainly_a_request(rest) or (rest.endswith("?") and len(rest.split()) <= 8)
                     or (_CORRECTING.match(rest) and len(rest.split()) >= 2))
 
-    def _start_judge(self, text: str, follow_up: bool) -> "asyncio.Task | None":
+    def _start_judge(self, text: str, follow_up: bool, early: "asyncio.Task | None" = None) -> "asyncio.Task | None":
         """Was this said to Buddy, or to someone else? Checked (by Sonnet) at the same time as the answer is worked
         out, so it costs no extra wait; the answer is dropped if it wasn't. Dec 2026: "Hey buddy. Oh my god, you went
         to Barcelona?" (to a friend) got answered, and "maybe a bit less, like..." (to Buddy) got ignored."""
@@ -2152,6 +2296,8 @@ class Hub:
             # "What's up?" (said to their mum) both got answered.
         elif not intents.about_buddy(text) and (len(rest.split()) < self.JUDGE_MIN_WORDS or plainly_a_request(rest)):
             return None  # "hey buddy" and then a question or an instruction: that's for Buddy
+        if early is not None:
+            return early  # already asked, on the same words
         self.judge.hear(text)
         since = 0 if follow_up else (time.time() - self.last_spoke_at if self.last_spoke_at else 1e9)
         quiet_if_unsure = intents.about_buddy(text) or (
@@ -2201,7 +2347,7 @@ class Hub:
     async def _accept(self, s: Session, text: str, stt_ms: int = 0) -> None:
         """Something heard silently turned out to be for Buddy: light up and answer it."""
         self.set_awake(True)
-        await s.set_state("thinking")
+        await s.set_state("thinking", force=True)  # (it already was, quietly: the light has to be told)
         if not intents.strip_wake(text):  # just "hey buddy": now it's sure, so the noise says "go on"
             await s.wake_sound()
             await s.start_listening(earcon=True, no_speech_s=6.0)
@@ -2593,7 +2739,8 @@ class Hub:
             s.turn_running -= 1
             self.finish_timing(timer)  # if Buddy didn't speak (it's already done if it did)
 
-    async def _waiting_cues(self, s: Session, work: "asyncio.Task", speech, ctx: dict) -> None:
+    async def _waiting_cues(self, s: Session, work: "asyncio.Task", speech, ctx: dict,
+                            judge: "asyncio.Task | None" = None) -> None:
         """While the answer isn't ready: a soft tick after ACK_AFTER_S ("heard you"), then a quiet hum, until it is ready or
         Buddy starts to speak. A quick answer gets none of it."""
         if s.cue_pcm("got_it") == b"":
@@ -2603,7 +2750,9 @@ class Hub:
             return not work.done() and not (speech and speech.started) and not ctx.get("said_while") \
                 and s.state == "thinking"
         await asyncio.wait({work}, timeout=ACK_AFTER_S)
-        if not waiting():
+        if judge is not None:
+            await asyncio.wait({judge}, timeout=4.0)
+        if not waiting() or said_no(judge):
             return
         await s.cue("got_it")
         await asyncio.wait({work}, timeout=max(0.0, HUM_AFTER_S - ACK_AFTER_S))
@@ -2632,13 +2781,12 @@ class Hub:
             return
         text = await self._understood(s, text)
         starting = not self.conv.history or time.time() - self.conv.last_active > CONVERSATION_IDLE_S
-        hint_kind, hint = self._trouble_hint()
-        ctx = {"ringing": s.ringing or next((d.ringing for d in self.devices() if d.ringing), None),
-               "say": s.interim, "present": self.present(), "hint": hint,
-               "woken": bool(getattr(s, "woken", False)),  # this listen began with "hey buddy"
-               # Who's talking: their name, or "unknown voice" when it heard someone it doesn't know yet.
-               "speaker": speaker.get("name") or self._same_speaker() or (
-                   "unknown voice" if speaker.get("score", 0) > 0 else "")}
+        hint_kind, _ = self._trouble_hint()
+        ctx = {**self._turn_ctx(s, speaker), "say": s.interim}
+        if judge is not None:
+            ctx["for_me"] = judge  # thinking goes ahead; doing anything waits for this (brain._mine)
+        if s.head is not None:
+            ctx["head"], s.head = s.head, None
         speech, speaking = None, None
         if self._can_stream(s, starting, speaker):
             # Speak Claude's answer while it's being written (speech.py). Still being checked? Get it ready, but
@@ -2656,11 +2804,12 @@ class Hub:
             speaking = asyncio.create_task(s.speak_stream(speech))
         work = asyncio.create_task(self.brain.handle(text, self.conv, ctx))
         s.reply_task = work
-        cues = asyncio.create_task(self._waiting_cues(s, work, speech, ctx))
+        cues = asyncio.create_task(self._waiting_cues(s, work, speech, ctx, judge))
         try:
             # Only a properly long wait gets a "one sec" (see STILL_WORKING_AFTER_S).
             done, _ = await asyncio.wait({work}, timeout=STILL_WORKING_AFTER_S)
-            if not done and not ctx.get("said_while") and not (speech and speech.started):
+            if (not done and not ctx.get("said_while") and not (speech and speech.started)
+                    and (judge is None or judge.done() and not said_no(judge))):
                 ctx["said_while"] = True
                 await s.interim(heard_you(text))
             reply: Reply = await asyncio.wait_for(work, timeout=MAX_REQUEST_SECONDS)
@@ -2673,6 +2822,8 @@ class Hub:
             reply = Reply("Ah, sorry, something went a bit wrong on my end. Give it another go?", intent="error")
             self.record("error", where="brain", error=str(e))
         cues.cancel()
+        if ctx.get("head") is not None:
+            ctx.pop("head").drop()  # begun early, but a quick rule answered it
         if reply.intent in ("error", "llm_error"):
             await s.cue("error")  # the falling pair, then the apology (a no-op until a sound set is chosen)
         if speech is not None and reply.streamed:
@@ -2686,7 +2837,8 @@ class Hub:
                 if speaking is not None:
                     speaking.cancel()
                     s.stop_stream(speech)
-                self._undo_turn(text, reply)
+                if reply.intent != "not_for_you":  # (then it never went into the conversation)
+                    self._undo_turn(text, reply)
                 said = intents.strip_wake(text).strip() or text
                 again = any(time.time() - t < ASK_IF_FOR_ME_WITHIN_S for t, _ in self.brain.overheard)
                 self.brain.overhear(said)
@@ -2911,8 +3063,7 @@ class Hub:
         if (not self.settings["stream_replies"] or self.settings.get("speak_mode", "whole") == "whole"
                 or s.ringing or s.paused is not None or self.brain.missed):
             return False
-        unknown = (speaker and not speaker.get("name") and not speaker.get("learning")
-                   and speaker.get("score", 0) > 0)
+        unknown = self.stranger(speaker)
         return not (starting and unknown and self.settings["greet_by_voice"])
 
     async def _finish_streamed(self, s: Session, text: str, reply: Reply, speech, speaking, ctx: dict,
@@ -3003,7 +3154,7 @@ class Hub:
                 reply.text = random.choice([f"Hey {name}!", f"Hi {name}!", f"Alright {name}?"]) + " " + reply.text
             return
         # Only ask when it really heard a voice (score > 0) and it wasn't close to anyone saved.
-        if speaker and speaker.get("score", 0) > 0 and audio is not None:
+        if self.stranger(speaker) and audio is not None:
             self.asked_who = {"text": reply.text, "follow_up": reply.follow_up, "audio": audio, "at": time.time(),
                               "best": speaker.get("best", ""), "score": speaker.get("score", 0)}
             reply.text, reply.follow_up = "Oh, hello! Who's this?", True

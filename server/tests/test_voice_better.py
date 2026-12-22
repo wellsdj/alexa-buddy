@@ -73,7 +73,7 @@ def test_your_name_by_how_you_say_it(known):
                                             np.zeros(int(0.5 * 16000), np.int16)]) for i in range(20)])
     assert len(utterances(names)) == 20
     assert hub.voiceid.add_name_audio("Wells", names)["name_samples"] == 20
-    hub.settings.update({"voice_id_threshold": 1.01})  # it doesn't recognise the voice this time
+    hub.settings.update({"voice_id_threshold": 1.3})  # it doesn't recognise the voice this time
     turn(hub, s, "what time is it", voice(200, 3, seed=10))
     assert spoken[-1] == "Oh, hello! Who's this?"
     turn(hub, s, "it's wales", voice(450, 0.8, seed=30, gaps=False))  # the ears heard "Wales"

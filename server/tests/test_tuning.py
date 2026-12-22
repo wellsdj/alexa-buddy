@@ -59,7 +59,8 @@ def test_after_trouble_hearing_it_offers_help_once(settings, claude):
     c.script = [claude_message(claude_text("Paris.")), claude_message(claude_text("Rome."))]
     apis.transcripts = ["what's the capital of France", "and Italy"]
     asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.0))
-    system = json.dumps(c.requests[0]["system"])
+    from tests.fakes import told
+    system = told(c.requests[0])
     assert "Worth offering once" in system and "listen more carefully" in system
     asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.0))
     assert "Worth offering once" not in json.dumps(c.requests[1]["system"])  # not again

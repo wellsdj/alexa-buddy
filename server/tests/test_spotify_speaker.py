@@ -256,7 +256,8 @@ def test_claude_is_told_their_taste_and_that_music_is_spotify(settings, apis, cl
         active=False)
     claude.script = [claude_message(claude_text("Sure."))]
     run(brain.handle("what kind of music do i like", Conversation()))
-    system = " ".join(" ".join(b["text"] for b in claude.requests[-1]["system"]).split())
+    from tests.fakes import told
+    system = " ".join(told(claude.requests[-1]).split())
     assert "top artists Lincoln" in system and "Music comes from their Spotify" in system
 
 

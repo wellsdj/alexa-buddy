@@ -59,6 +59,8 @@ class ContextJudge:
         self.last_how = ""
 
     def hear(self, text: str) -> None:
+        if self.heard and self.heard[-1][1] == text and time.time() - self.heard[-1][0] < 10:
+            return  # (checked early and again at the end: the same line, once)
         self.heard.append((time.time(), text))
 
     def recent(self, now: float, window_s: float = 90.0) -> list[str]:

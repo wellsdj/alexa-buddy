@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from .dates import spoken_dates
 from .groq import small_text
-from . import closers, reword, personality, chats, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing, toolkit
+from . import closers, reword, personality, chats, headstart, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -114,7 +114,6 @@ class Conversation:
     path: object = None  # where it's saved (data/conversation.json), set by the hub
     compacting: bool = False
     small_run: int = 0  # small-talk replies in a row (smalltalk.py): after two, Claude takes over
-    loaded_tools: list[str] = field(default_factory=list)  # tool groups already shown this conversation (toolkit.py)
     turns: list[dict] = field(default_factory=list)  # how each answer was made: model, why, cost (selfknow.py)
     model_choice: dict | None = None  # "use Sonnet for the rest of this chat": {"model": ..., "t": ...}
     repeat_of: str = ""  # the answer "say that again" is counting repeats of (skills/repeat.py)
@@ -281,6 +280,20 @@ web search for the right name, thinking it through) before giving up. Simple thi
 you to drop one subject ("enough about that") means drop_topic, then carry on normally."""
 
 
+# Tools that only look something up. Anything else changes something, so it waits until Buddy is sure it was asked.
+READ_ONLY = frozenset({"get_weather", "list_alarms", "web_search", "timetable", "school", "past_chats", "about_me",
+                       "get_settings", "journey", "stocks", "study_progress", "files", "convert", "alarm_history"})
+# A plain line with one of these may be answered by a quick rule (calling, texting, the timetable) instead of Claude.
+QUICK_WORDS = re.compile(r"\b(call|ring|phone|facetime|text|message|period|lesson|lessons|timetable|week [ab])\b", re.I)
+
+
+def _args(call: dict) -> dict:
+    try:
+        return json.loads(call["function"].get("arguments") or "{}")
+    except json.JSONDecodeError:
+        return {}
+
+
 def _joined(confirmations: list[str]) -> str:
     """"Okay, I'll remind you to X. And I'll remind you to Y." - not "Okay, ... Okay, ..."."""
     return " ".join(c if not i else re.sub(r"^(Okay|Done|Alright|Sure),? ", "And ", c) for i, c in enumerate(confirmations))
@@ -366,6 +379,8 @@ lemon for seven" means an alarm; "play some low five" means lofi.
 - Assume more: go with the likely meaning and fill small gaps the obvious way, without mentioning it or asking "did \
 you mean?". Only ask if you really can't choose, or a wrong guess would send, book, pay for or delete something.
 Context:
+- Their newest line comes with a <context> block. It's from your own system, not from them: the time, the weather, \
+what you remember and how things stand. Use it, never mention it or read it out.
 - "[[note ...]]" lines are private notes about earlier turns: use them, never read or write one, and say only your \
 answer, never your working. Trust \
 your earlier answers, above all fact-checked ones, unless the user shows they were wrong.
@@ -393,6 +408,12 @@ STRAY_WORDS = {"um", "umm", "uh", "uhh", "er", "erm", "hmm", "hm", "mm", "mmm", 
 # Buddy saying it's leaving them be: then it stops listening, rather than waiting for an answer.
 LEAVING = re.compile(r"\b(leave you to it|let you get on|i'?ll be here if|here if you need me|i'?ll leave you|"
                      r"talk (to you )?later|catch you later|i'?ll let you go)\b", re.I)
+
+
+def send_from(n: int) -> int:
+    """Where in the chat to start sending from. It moves on ten lines at a time, not one: the lines before the newest
+    are reused by Anthropic only while they start at the same place."""
+    return max(0, -(-(n - SEND_MESSAGES) // 10) * 10)
 
 
 def ago_words(seconds: float) -> str:
@@ -479,6 +500,7 @@ class Brain(Skills):
         self.wakes = None   # wakeguard.WakeLog, set by the hub ("why did you answer that?")
         self.moment_fn = None  # async (kind) -> str, set by the hub: the morning / evening rundown
         self._projects = None  # projects.Projects, made when first needed
+        self.people_known = lambda: 2  # how many voices are saved (the hub sets this)
         self._habits = None  # habits.Habits, made when first needed
         self._progress = None  # progress.ProgressBoard (the progress website), made when first needed
         self._skillbook = None  # skillbook.Skillbook, made when first needed
@@ -537,11 +559,15 @@ class Brain(Skills):
             intent = intents.match(text, self.now(), {"ringing": ctx.get("ringing"), "pager": conv.pager is not None})
             if intent and one and not intents.instant(intent.name, text):
                 intent = None
+            if intent and intent.name not in ("off", "stop", "snooze") and not await self._mine(ctx):
+                return Reply("", intent="not_for_you")
             reply = await self._intent(intent, conv, ctx) if intent else None
             if reply is not None and quick_failed(reply.text):
                 # Don't give up after one quick try: tell them, then have a proper go.
                 await say_while(ctx, "retry")
                 reply = await self._llm(text, conv, ctx, note=reply.text)
+        if reply is None and intents.plain(text) and QUICK_WORDS.search(text) and not await self._mine(ctx):
+            return Reply("", intent="not_for_you")
         if reply is None and (not one or intents.plain(text)):
             reply = await self._call_quick(text, conv, ctx)
         if reply is None and (not one or intents.plain(text)):
@@ -553,6 +579,8 @@ class Brain(Skills):
                 reply = Reply(said, intent="smalltalk", model="groq/" + str(self.settings["groq_model"]))
         if reply is None:
             reply = await self._llm(text, conv, ctx)
+            if reply.intent == "not_for_you":
+                return reply
             if (reply.text and SEND_CLAIM.search(reply.text) and "contact_someone" not in ctx.get("tools", [])
                     and getattr(self, "contacts", None) is not None and self.contacts.list()):
                 # Dec 2026: "Calling Nokia now." was said without the call ever being made (no tool used).
@@ -1164,6 +1192,28 @@ class Brain(Skills):
         if tier == "smart":
             ctx["thought"] = True
             await say_while(ctx, "think")
+        messages = await self._messages(text, conv, ctx, note, force_search)
+        tools = self._offered_tools(allow_think)
+        try:
+            return await self._tool_loop(messages, conv, ctx, tier, tools, text)
+        except LLMError as e:
+            log.warning("LLM failed: %s", e)
+            err = str(e)
+            if "No Claude API key" in err:
+                return Reply("I need a Claude API key before I can answer that. You can add one in the web page "
+                             "settings.", intent="llm_error")
+            if "no credit" in err:
+                return Reply("My Claude account has run out of credit. You can top it up at console dot "
+                             "anthropic dot com. Alarms, timers and the weather still work.", intent="llm_error")
+            if "didn't accept" in err:
+                return Reply("Claude didn't accept my key. Have a look at the key in the web page settings.",
+                             intent="llm_error")
+            return Reply("Ah, my brain's having a little wobble right now. Give it a minute and ask me again. "
+                         "Alarms, timers and the weather still work fine though.", intent="llm_error")
+
+    async def _messages(self, text: str, conv: Conversation, ctx: dict, note: str = "",
+                        force_search: bool = False) -> list[dict]:
+        """Everything Claude is sent for this line: the rules, how things stand, the chat, and the line itself."""
         fast = bool(self.settings["fast_haiku"])
         if fast:
             static, system = await self.system_parts()
@@ -1193,7 +1243,11 @@ class Brain(Skills):
             # Something Buddy noticed (e.g. trouble hearing): offered once, gently, never pushed.
             system += f"\nWorth offering once, briefly, after you answer: {ctx['hint']} Only change anything if they say yes."
             ctx["hint_used"] = True
-        if ctx.get("speaker") or ctx.get("present"):
+        several = self.people_known() != 1
+        speaker = ctx.get("speaker") or ""
+        if not several and speaker != "unknown voice":
+            speaker = ""  # one person lives here: a name on every line told Claude nothing
+        if speaker or (several and ctx.get("present")):
             system += ("\nSeveral people can talk to you; you know them by voice. Their lines start with their name "
                        "in brackets, or [unknown voice]. Keep track of who said what, answer the person talking now "
                        "(an unknown voice too: always reply normally), and use what each person told you for them, "
@@ -1221,9 +1275,9 @@ class Brain(Skills):
         messages = ([{"role": "system", "content": static, "cache": True}] if static else []) + \
             [{"role": "system", "content": system}]
         prev_t = None
-        for m in conv.history[-SEND_MESSAGES:]:
+        for m in conv.history[send_from(len(conv.history)):]:
             content = m["content"]
-            if m.get("speaker"):
+            if m.get("speaker") and (several or m["speaker"] == "unknown voice"):
                 content = f"[{m['speaker']}] {content}"
             if m.get("note"):
                 content = f"[[note, not spoken: {m['note'].replace(']]', '] ]')}]]\n{content}"
@@ -1242,43 +1296,55 @@ class Brain(Skills):
                 f"\nTiming: the last line before this new message was said {ago_words(gap)} ago. \"Just now\" or "
                 "\"what I just said\" means the last half minute or so: nothing was said then, so say so honestly "
                 "(e.g. \"Not just now, but about ten minutes ago you said ...\").")
-        messages.append({"role": "user", "content": f"[{ctx['speaker']}] {text}" if ctx.get("speaker") else text})
-        tools = self._offered_tools(text, conv, allow_think)
-        try:
-            return await self._tool_loop(messages, conv, ctx, tier, tools, text)
-        except LLMError as e:
-            log.warning("LLM failed: %s", e)
-            err = str(e)
-            if "No Claude API key" in err:
-                return Reply("I need a Claude API key before I can answer that. You can add one in the web page "
-                             "settings.", intent="llm_error")
-            if "no credit" in err:
-                return Reply("My Claude account has run out of credit. You can top it up at console dot "
-                             "anthropic dot com. Alarms, timers and the weather still work.", intent="llm_error")
-            if "didn't accept" in err:
-                return Reply("Claude didn't accept my key. Have a look at the key in the web page settings.",
-                             intent="llm_error")
-            return Reply("Ah, my brain's having a little wobble right now. Give it a minute and ask me again. "
-                         "Alarms, timers and the weather still work fine though.", intent="llm_error")
+        messages.append({"role": "user", "turn": True,
+                         "content": f"[{speaker}] {text}" if speaker else text})
+        return messages
 
-    def _offered_tools(self, request: str, conv: Conversation, allow_think: bool) -> list[dict]:
-        """The tools Claude sees for this request (toolkit.py: the everyday ones, plus the groups it points at)."""
+    # ---------- a head start (headstart.py) ----------
+    def _for_claude(self, text: str, conv: Conversation) -> bool:
+        """Will this line go to Claude? (Only looks: the quick rules, the coder's questions and small talk don't need it.)"""
+        if (conv.pending or not text or len(text.split()) < 3 or THINK_REQUEST.search(text) or intents.wants_off(text)
+                or intents.scifi_switch(text) is not None or homework.ASKING.search(text) or homework.plain_ask(text)
+                or smalltalk.is_small_talk(text) or intents.halts_music(text)):
+            return False
+        if self.online and self.online.busy and CANCEL_JOB.search(text.lower()):
+            return False
+        intent = intents.match(text, self.now(), {"pager": conv.pager is not None})
+        if intent and (not self.settings["one_brain"] or intents.instant(intent.name, text)):
+            return False
+        return not (intents.plain(text) and QUICK_WORDS.search(text))
+
+    async def head_start(self, text: str, conv: Conversation, ctx: dict):
+        """Ask Claude now, on the words so far. A HeadStart for ctx["head"], or None if this line isn't for Claude."""
+        text = intents.fix_heard(intents.strip_wake(text))
+        if not self._for_claude(text, conv) or not getattr(self.llm, "ready", lambda: False)():
+            return None
+        messages = await self._messages(text, conv, dict(ctx))
+        tools, model = self._offered_tools(), selfknow.choice_for(conv, self.settings) or ""
+        return headstart.HeadStart(
+            headstart.fingerprint(messages, tools, "fast", model),
+            lambda on_text: self.llm.chat(messages, tier="fast", tools=tools, max_tokens=LONGEST_ANSWER, on_text=on_text,
+                                          **({"model": model} if model else {})))
+
+    async def _mine(self, ctx: dict) -> bool:
+        """Before anything really happens (an alarm, a text, the music): has the "was that said to me?" check, which runs
+        alongside, said yes? Thinking needn't wait for it; doing must. Can't tell in time: yes, as when speaking."""
+        check = ctx.get("for_me")
+        if check is None:
+            return True
+        await asyncio.wait({check}, timeout=4.0)
+        return not (check.done() and not check.cancelled() and not check.exception() and check.result() is False)
+
+    def _offered_tools(self, allow_think: bool = True) -> list[dict]:
+        """The tools Claude sees: all of them, always in the same order, with the reuse marker on the last one. (They
+        used to come and go in groups. Every change threw away Anthropic's saved copy of the whole prompt, and a tool
+        that wasn't showing cost an extra round to fetch. Read from the saved copy, all of them cost less than that.)"""
         base = TOOLS if allow_think else [t for t in TOOLS if t["function"]["name"] != "think_harder"]
         if not self.settings["sci_fi"]:
             base = [t for t in base if t["function"]["name"] not in SCIFI_TOOLS]
         if not self.settings["texting_on"]:
             base = [without_texting(t) if t["function"]["name"] == "contact_someone" else t for t in base]
-        if not self.settings["lean_tools"]:
-            return base
-        tools, shown = toolkit.select(base, request, conv.loaded_tools,
-                                      always=(SCIFI_TOOLS if self.settings["sci_fi"] else ())
-                                      + (("skill",) if self.skillbook.mentioned(request) else ()))
-        for g in shown:
-            if g not in conv.loaded_tools:
-                conv.loaded_tools.append(g)  # once shown, it stays for the rest of this conversation
-        log.info("tools shown: %d (about %d tokens, groups: %s)", len(tools), toolkit.tokens(tools),
-                 ", ".join(shown) or "none")
-        return tools
+        return [*base[:-1], {**base[-1], "cache": True}]
 
     async def _tool_loop(self, messages: list[dict], conv: Conversation, ctx: dict, tier: str,
                          tools: list[dict], request: str) -> Reply:
@@ -1309,9 +1375,20 @@ class Brain(Skills):
             if chosen and not ctx.get("model"):
                 ctx["model_chosen"] = True  # "use Sonnet for the rest of this chat"
             with timing.span("haiku"):
-                res = await self.llm.chat(messages, tier=tier, tools=tools,
-                                          max_tokens=LONGEST_ANSWER, **({"model": chosen} if chosen else {}),
-                                          **({"on_text": tap} if on_text else {}))
+                head, res = ctx.pop("head", None), None
+                if head is not None:  # begun while waiting to be sure they'd finished: use it if it's the same question
+                    begun = head.take(headstart.fingerprint(messages, tools, tier, chosen or ""), tap if on_text else None)
+                    timing.note("head_start", "used" if begun is not None else "not used")
+                    if begun is not None:
+                        try:
+                            res = await begun
+                        except LLMError:
+                            if heard:
+                                raise
+                if res is None:
+                    res = await self.llm.chat(messages, tier=tier, tools=tools,
+                                              max_tokens=LONGEST_ANSWER, **({"model": chosen} if chosen else {}),
+                                              **({"on_text": tap} if on_text else {}))
             model = res.model
             if gate is not None:
                 speech.round_written()  # the round's last sentence goes past the gate now, not at the very end
@@ -1341,28 +1418,17 @@ class Brain(Skills):
             if "think_harder" in names and tier != "smart":
                 # A harder one: "one sec", then the smarter model answers it (no asking first, since Dec 2026).
                 return await self._llm(request, conv, ctx, tier="smart", allow_think=False)
+            if not READ_ONLY.issuperset(names) and not await self._mine(ctx):
+                return Reply("", intent="not_for_you")  # it was said to someone else: nothing is done
             messages.append(res.assistant_message)
             info_needed = False
-            for call in res.tool_calls:
+            ready: dict[int, tuple] = {}
+            if len(names) > 1 and READ_ONLY.issuperset(names):  # several look-ups: all at once, not one after another
+                ready = dict(enumerate(await asyncio.gather(*(
+                    self._run_tool(c["function"]["name"], _args(c), conv, ctx) for c in res.tool_calls))))
+            for i, call in enumerate(res.tool_calls):
                 name = call["function"]["name"]
-                try:
-                    args = json.loads(call["function"].get("arguments") or "{}")
-                except json.JSONDecodeError:
-                    args = {}
-                if name == toolkit.MORE:  # Claude asks for a group of tools it can't see
-                    group = str(args.get("group", "")).strip().lower()
-                    if group in toolkit.GROUPS:
-                        if group not in conv.loaded_tools:
-                            conv.loaded_tools.append(group)
-                        tools = self._offered_tools(request, conv,
-                                                    any(t["function"]["name"] == "think_harder" for t in tools))
-                        result = "Now available: " + ", ".join(toolkit.GROUPS[group][1]) + ". Use them now."
-                    else:
-                        result = "No such group. Groups: " + ", ".join(toolkit.GROUPS) + "."
-                    info_needed = True
-                    messages.append({"role": "tool", "tool_call_id": call.get("id", name), "content": result})
-                    ctx.setdefault("tool_log", []).append(f"more_tools({group}) -> {result[:100]}")
-                    continue
+                args = _args(call)
                 if name == "go_quiet":  # turn off without a word, like "off"
                     self._music_off()
                     return Reply("", actions + [{"type": "stop"}, {"type": "sleep"}], model=model, intent="off")
@@ -1370,7 +1436,8 @@ class Brain(Skills):
                     topic = str(args.get("topic", "")).strip()[:80]
                     if topic and topic not in conv.dropped:
                         conv.dropped.append(topic)
-                result, confirm, acts = await self._run_tool(name, args, conv, ctx) if name != "drop_topic" else (
+                result, confirm, acts = ready[i] if i in ready else await self._run_tool(
+                    name, args, conv, ctx) if name != "drop_topic" else (
                     f"Noted: leave '{args.get('topic', '')}' alone from now on. Acknowledge in a few words and move on.",
                     "", [])
                 actions += acts

@@ -183,7 +183,8 @@ def test_buddy_knows_someone_else_is_there_when_asked(settings, apis, claude):
     brain.overhear("What's up?")
     claude.script = [claude_message(claude_text("Yes, I heard you chatting. What time for that daily alarm?"))]
     run(brain.handle("Sorry, I was speaking to my mum, did you notice that?", Conversation()))
-    system = " ".join(b["text"] for b in claude.requests[0]["system"])
+    from tests.fakes import told
+    system = told(claude.requests[0])
     assert "Someone else is with them" in system and '"What\'s up?"' in system
     assert "Don't say you'll leave them to it" in system
     assert "Watch for another person in the room" in __import__("buddy.listening").listening.ADDRESSED_PROMPT

@@ -38,6 +38,7 @@ class TurnTimer:
         self.n = TurnTimer._count
         self.marks: dict[str, float] = {"speech_end": speech_end, "endpoint": endpoint}
         self.spans: list[tuple[str, float, float]] = []
+        self.running: dict[str, float] = {}  # spans not over yet (a streamed answer is still being written when it starts to be said)
         self.info: dict = {}
         self.text = ""
         self.done = False
@@ -51,7 +52,13 @@ class TurnTimer:
         out = {"wait": ms("speech_end", "endpoint"), "ears": ms("endpoint", "stt_done")}
         sums: dict[str, float] = {}
         counts: dict[str, int] = {}
-        for label, a, b in self.spans:
+        sent = m.get("tts_sent")
+        spans = list(self.spans)
+        if sent is not None:
+            # Only what came before the first words went to the voice kept anyone waiting.
+            spans += [(label, a, sent) for label, a in self.running.items()]
+            spans = [(label, a, min(b, sent)) for label, a, b in spans if a < sent]
+        for label, a, b in spans:
             sums[label] = sums.get(label, 0.0) + (b - a)
             counts[label] = counts.get(label, 0) + 1
         for k in ("haiku", "check", "reword", "search"):
@@ -119,13 +126,16 @@ def note(key: str, value) -> None:
 def span(label: str):
     t = current.get()
     start = time.monotonic()
-    if t and label == "haiku":
-        t.mark("haiku_sent", start)
+    if t:
+        t.running[label] = start
+        if label == "haiku":
+            t.mark("haiku_sent", start)
     try:
         yield
     finally:
         if t:
             end = time.monotonic()
+            t.running.pop(label, None)
             t.spans.append((label, start, end))
             if label == "haiku":
                 # Not streamed yet: the first word only arrives with the whole answer.

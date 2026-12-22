@@ -64,7 +64,7 @@ SETTABLE: dict[str, tuple[str, Any, str]] = {
                                                                               "fact-checks answers"),
     "groq_enabled": ("bool", None, "use Groq (free) for small, non-personal text jobs"),
     "groq_daily_calls": ("int", (0, 2000), "most Groq calls a day before Buddy stops using it"),
-    "lean_tools": ("bool", None, "show Claude only the tools a request needs (cheaper); it asks for the rest"),
+    "head_start": ("bool", None, "begin thinking while making sure they've finished talking (faster, a little dearer)"),
     "play_hold_ms": ("int", (100, 1000), "sound collected before you start talking, in ms (raise if you stutter)"),
     "strip_brightness": ("int", (0, 255), "light strip brightness"),
     "strip_leds": ("int", (1, 60), "how many lights are on the strip"),

@@ -163,7 +163,8 @@ def test_ten_minutes_ago_is_not_just_now(settings, apis, claude):
         m["t"] -= 600
     run(brain.handle("do you know what I just said?", conv))
     req = claude.requests[-1]
-    system = json.dumps(req["system"])
+    from tests.fakes import told
+    system = told(req)
     assert "about 10 minutes ago" in system and "Just now" in system
     assert "(about 10 minutes later) do you know what I just said?" in json.dumps(req["messages"])
 

@@ -151,8 +151,10 @@ def soft_setup(settings, heard, who):
     hub.conv.last_reply = "They're very dense. Want me to go into the details?"
     answered = []
 
-    async def respond(sess, text, **kw):
-        answered.append(text)
+    async def respond(sess, text, judge=None, **kw):
+        # (the real one drops the answer, unsaid, when the "was that for me?" check running alongside says no)
+        if judge is None or await judge:
+            answered.append(text)
     hub.respond = respond
     return hub, s, answered
 

@@ -107,12 +107,12 @@ def test_a_known_skill_is_run_by_claude_with_the_tool_and_marked_used(settings, 
     assert brain.skillbook.find("bedtime story")["uses"] == 1
 
 
-def test_the_skill_tool_is_hidden_unless_skills_come_up_and_the_catalog_is_in_the_prompt(settings, apis, claude):
+def test_the_catalog_of_skills_is_in_the_prompt_but_not_their_words(settings, apis, claude):
     brain = make_brain(settings, apis, claude)
     run(brain.handle("tell me a joke", Conversation()))
-    assert "skill" not in [t["name"] for t in claude.requests[0].get("tools", [])]
-    assert "bedtime story" in claude.requests[0]["system"][1]["text"]        # names only, in the changing part
-    assert "gentle story" not in str(claude.requests[0]["system"])           # the full text is not
+    from tests.fakes import told
+    assert "bedtime story" in told(claude.requests[0])                       # names only, in the changing part
+    assert "gentle story" not in told(claude.requests[0])                    # the full text is not
 
 
 def test_skills_never_carry_power_of_their_own(tmp_path):
