@@ -57,8 +57,21 @@ BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 [ "$BRANCH" != "main" ] || stop "you're on main: work on a branch, then run this"
 git diff --quiet && git diff --cached --quiet || stop "there are uncommitted changes in tracked files: commit them first"
 
-say "2. every test (about 3.5 minutes)"
-( cd server && "$PY" -m pytest -q -p no:cacheprovider ) || stop "tests failed: nothing was released"
+say "2. every test, in four parts at once (about 2 minutes)"
+all_tests() {
+  local out pids="" ok=0 i pid
+  out="$(mktemp -d)"
+  for i in 0 1 2 3; do
+    # shellcheck disable=SC2046
+    "$PY" -m pytest -q -p no:cacheprovider $(ls tests/test_*.py | awk "NR%4==$i") >"$out/$i.txt" 2>&1 &
+    pids="$pids $!"
+  done
+  for pid in $pids; do wait "$pid" || ok=1; done  # a part that fails, or crashes, fails the lot
+  grep -h '^FAILED\|^ERROR\|^Fatal' "$out"/*.txt
+  for i in 0 1 2 3; do tail -n 1 "$out/$i.txt"; done
+  return $ok
+}
+( cd server && all_tests ) || stop "tests failed: nothing was released"
 
 say "3. replay of your real lines"
 ( cd server && BUDDY_DATA_DIR="$BUDDY_HOME/server/data" "$PY" -m buddy.replay )

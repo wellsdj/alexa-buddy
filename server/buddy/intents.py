@@ -252,8 +252,38 @@ def plain(text: str) -> bool:
             and len([s for s in re.split(r"[.?!]+(?:\s|$)", t) if len(s.split()) > 1]) <= 1)
 
 
+# 22 Dec 2026: the rules caught sentences that only mention their word. "Did my alarm go off?" got "What time should I set it
+# for?", and "0.9 recurring is less than one, is he right?" set an alarm for midnight. A rule may only act when it's
+# plainly being told to; anything that asks or tells about the thing is Claude's, who does it a second later if it
+# was a command after all. Family of rules -> what shows it isn't one.
+_ABOUT = r"^(?:did|does|do|who|whose|why|how|when|what|what's|which|is|isn't|was|were|has|had|he|she|they|his|her|it|the|" \
+         r"my \w+(?:'s)?|i(?:'ve| have)? (?:woke|timed|had|was|heard|like|slept|got up|missed))\b|" \
+         r"\b(?:says?|said|thinks?|reckons?|told|went|rang|recurring|invented|(?:is|are) (?:he|she|it|that|they) right)\b"
+_NOT_A_COMMAND = {
+    "alarm": _ABOUT, "alarm_needs_time": _ABOUT, "alarm_in": _ABOUT, "timer": _ABOUT, "reminder": _ABOUT,
+    "time": r"\b(?:difference|zones?|of|machine|travel|signature|between)\b",
+    "date": r"\b(?:of|for|between|night|idea)\b",
+    "weather": r"\b(?:mars|moon|venus|jupiter|saturn|sun|space|planets?|films?|movies?|songs?|games?|fake|forecasters?|worst|"
+               r"ever|cause[sd]?|history)\b",
+    "journey": r"\bget to (?:be|sleep|know|do|see|meet|play|work out|the (?:bottom|point|end|top|next))\b",
+}
+_NOT_A_SONG = re.compile(r"^play (?:(?:with )?(?:me|us)\b ?)?(?:at |a (?:quick )?game|games?\b|chess|cards|cat and|i[- ]spy|"
+                         r"truth or|twenty questions|20 questions|noughts|the (?:guitar|piano|drums|fool))", re.I)
+
+
+def told_to(name: str, text: str) -> bool:
+    """Is this rule really being asked for, or does the sentence only mention it?"""
+    t = _norm(strip_wake(text or ""))
+    if name == "music":
+        return not _NOT_A_SONG.search(t)
+    about = _NOT_A_COMMAND.get(name)
+    return not (about and re.search(about, t))
+
+
 def instant(name: str, text: str) -> bool:
     """May this quick rule answer without Claude? Stopping always does; "help" is better answered properly."""
+    if not told_to(name, text):
+        return False
     return (name in ("off", "stop", "snooze", "quiet_mode", "quiet_end", "not_for_you", "wake_why", "quiet_status",
                      "model_last", "model_setup", "model_choose")
             or (name == "music" and stops_music(text))

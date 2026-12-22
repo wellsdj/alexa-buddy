@@ -151,6 +151,8 @@ def _why(reply, ctx: dict) -> str:
         return "you chose it for this chat"
     if ctx.get("thought") or reply.intent == "llm_deep":
         return "it needed more thought, so it went to my bigger model"
+    if reply.model.startswith("claude-sonnet"):
+        return "it was something to work out, so my smarter model answered"
     return "it's my everyday model for quick answers"
 
 
@@ -261,6 +263,23 @@ def clean_note(text: str) -> str:
 
 # ---------- the fact sheet (the about_me tool) ----------
 
+def ears_line() -> str:
+    """Which speech-to-text is really installed and used, read from the models folder (Dec 2026: it couldn't say)."""
+    from . import stt
+    found = []
+    for d, name in ((stt.PARAKEET_DIR, "NVIDIA Parakeet TDT 0.6B v2"), (stt.EARS_DIR, "Moonshine base (the backup)")):
+        if d.is_dir():
+            mb = sum(f.stat().st_size for f in d.rglob("*") if f.is_file()) / 1e6
+            found.append(f"{name}, folder {d.name}, {mb:.0f} MB")
+    try:
+        from importlib.metadata import version as v
+        runs = f", run by sherpa-onnx {v('sherpa-onnx')}"
+    except Exception:  # noqa: BLE001
+        runs = ""
+    return ("; ".join(found) or "NVIDIA Parakeet TDT 0.6B v2 speech-to-text") + runs + (
+        ". The first one listed is in use. On the Mac, free and private. It writes a sentence down at each pause, not word by word.")
+
+
 def fact_sheet(brain, conv, topic: str = "all") -> str:
     """Everything Buddy knows about itself, for Claude to answer from (said in its own words)."""
     s = brain.settings
@@ -281,7 +300,7 @@ def fact_sheet(brain, conv, topic: str = "all") -> str:
         f"- Web searches: {spoken_name(smart)} with Anthropic's web search.",
         f"- {groq_line}",
         "- Quick commands (alarms, timers, volume, stop, the timetable...): no AI model at all, built-in rules.",
-        "- Hearing: NVIDIA Parakeet TDT 0.6B v2 speech-to-text, on the Mac, free and private.",
+        "- Hearing: " + ears_line(),
         "- \"Hey buddy\": the hey-buddy wake word model (openWakeWord based), on the Mac. Speech detection: Silero VAD.",
         "- Knowing voices: NVIDIA TitaNet small (about 40 MB), on the Mac; voiceprints never leave it.",
         f"- Your voice: ElevenLabs ({tts.eleven_voice_name(s)}); the free Piper voice ({tts.free_voice_name(s)}) "

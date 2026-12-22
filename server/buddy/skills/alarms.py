@@ -9,6 +9,27 @@ from ..alarms import human_duration
 from .base import Reply, _WORDS, _number_pick
 
 
+_EVERY = re.compile(r"\b(?:every|each)\s+(single\s+)?(day|morning|evening|night|weekday|school day|weekend|"
+                    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b|\b(daily|on weekdays|on school days)\b", re.I)
+
+
+def repeat_of(a: dict, ctx: dict) -> str | None:
+    """The repeat Claude gave, or, if it left it out, the one they plainly asked for ("every morning at ten past seven"
+    was set for one day only, Dec 2026)."""
+    given = str(a.get("repeat") or "").strip()
+    if given and given.lower() != "none":
+        return given
+    m = _EVERY.search(str(ctx.get("said") or ""))
+    if not m or a.get("date"):
+        return None
+    word = (m.group(2) or m.group(3)).lower()
+    if "weekday" in word or "school" in word:
+        return "weekdays"
+    if word == "weekend":
+        return "weekends"
+    return word[:3] if word.endswith("day") and word != "day" else "daily"
+
+
 class AlarmSkill:
     TOOLS = [
         {"type": "function", "function": {
@@ -52,8 +73,11 @@ class AlarmSkill:
                 "date": {"type": "string", "description": "YYYY-MM-DD, only for a one-off on a specific day"}},
                 "required": ["task", "time"]}}},
         {"type": "function", "function": {
-            "name": "list_alarms", "description": "List alarms, timers, reminders and smart reminders (checks) with their ids.",
-            "parameters": {"type": "object", "properties": {}}}},
+            "name": "list_alarms", "description": "List alarms, timers, reminders and smart reminders (checks) with their ids. history: also "
+            "what happened to them in the last few days (set, changed, went off, cancelled, missed): read it before saying anything about "
+            "a past alarm.",
+            "parameters": {"type": "object", "properties": {
+                "history": {"type": "boolean"}, "days": {"type": "integer", "description": "how far back, default 3"}}}}},
         {"type": "function", "function": {
             "name": "change_alarm", "description": "Change an alarm, reminder or smart reminder that is already set (move "
             "its time, rename it, change its days) and keep everything else about it. Use the id from the 'Set right now' "
@@ -109,7 +133,7 @@ class AlarmSkill:
         return head + body + "." + more
 
     async def tool_set_alarm(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
-        al = self.alarms.add_alarm(a["time"], a.get("repeat") or None, a.get("label", ""), a.get("date") or None)
+        al = self.alarms.add_alarm(a["time"], repeat_of(a, ctx), a.get("label", ""), a.get("date") or None)
         c = self.alarms.confirm_text(al)
         if a.get("then"):
             self.alarms.set_then(al.id, a["then"])
@@ -129,7 +153,7 @@ class AlarmSkill:
             al = self.alarms.add_reminder_in(int(a["in_seconds"]), a["text"])
             c = f"Okay, I'll remind you to {a['text']} in {human_duration(int(a['in_seconds']))}."
         elif a.get("time"):
-            al = self.alarms.add_alarm(a["time"], a.get("repeat") or None, a["text"], a.get("date") or None,
+            al = self.alarms.add_alarm(a["time"], repeat_of(a, ctx), a["text"], a.get("date") or None,
                                        kind="reminder")
             c = self.alarms.confirm_text(al)
         else:
@@ -147,7 +171,11 @@ class AlarmSkill:
     async def tool_list_alarms(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         now = time.time()
         rows = [f"{x.id}: {self.alarms.describe(x, now)}" for x in self.alarms.list()]
-        return "\n".join(rows) or "none", "", []
+        out = "\n".join(rows) or "none"
+        if a.get("history"):
+            out = (f"Set now: {out}\nWhat happened, oldest first: "
+                   + self.alarms.history_text(max(1, min(60, int(a.get("days") or 3)))))
+        return out, "", []
 
     async def tool_change_alarm(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         try:
@@ -159,7 +187,8 @@ class AlarmSkill:
             now = time.time()
             rows = "; ".join(f"{x.id}: {self.alarms.describe(x, now)}" for x in self.alarms.list()) or "nothing is set"
             return f"error: no alarm with that id. What is set: {rows}", "", []
-        c = f"Done, {self.alarms.confirm_text(al)}"
+        said = self.alarms.confirm_text(al)
+        c = f"Done, {said[:1].lower()}{said[1:]}"
         return f"ok id={al.id}: {c}", c, []
 
     async def tool_cancel_alarm(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:

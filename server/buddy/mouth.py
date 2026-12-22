@@ -497,13 +497,35 @@ class Mouth:
         else:
             await self.set_state(after)  # "thinking" after a "one sec" line: the answer is on its way
 
-    SOFT_LISTEN_S = 5.0
+    SOFT_LISTEN_S = 12.0   # after an answer: this long for them to carry on
+    NEARBY_S = 180.0       # then this long nearby, for a voice Buddy knows only
 
     async def listen_softly(self) -> None:
         """After an answer that asked nothing: a few seconds of listening with no light and no noise. Only the voice
         Buddy was talking to, saying something to Buddy, gets an answer (hub._soft_heard); anything else is let go."""
         if self.state != "idle" and self.state != "speaking":
             return
+        self.soft_from = time.time()
+        await self._soft_listen()
+
+    async def stay_nearby(self) -> bool:
+        """The quiet listen ran out (or it was only the TV). Carry on, for a voice Buddy knows, up to NEARBY_S after the
+        answer. False: that's the end of it."""
+        hub = self.hub
+        if (not self.soft_from or time.time() - self.soft_from > self.NEARBY_S or self.state != "idle"
+                or not hub.settings["conversation_mode"] or not hub.voiceid_knows_someone() or not hub.awake
+                or hub.music.active or hub.guard.mood().strict or self.ringing or self.call is not None):
+            self.soft_from = 0.0
+            return False
+        await self._soft_listen()
+        return True
+
+    @property
+    def nearby(self) -> bool:
+        """Past the first few seconds after an answer: only a voice Buddy is sure of counts now."""
+        return time.time() - (self.soft_from or 0.0) > self.SOFT_LISTEN_S + 3
+
+    async def _soft_listen(self) -> None:
         await self.start_listening(silent="soft", earcon=False, no_speech_s=self.SOFT_LISTEN_S, ignore_s=0.35)
         self.follow_up = "soft"
         await self.send_json({"type": "state", "state": "idle"})  # the light stays off

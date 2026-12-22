@@ -57,6 +57,37 @@ NUDGE_UNSAID = ("[System note, not from the user: your reply said you did someth
 FALLBACK = "Sorry, I haven't actually done that yet. Could you say it again?"
 
 
+# "I'm checking that now." with nothing running (Dec 2026: he had to ask again to get it done). A promise about later
+# ("I'll check at five", "I'll look when it's done") is not one of these.
+_PROMISE = re.compile(
+    r"\b(?:i'?m|i am|i'?ll|i will|let me|just|going to|i'?m going to)\s+(?:just\s+|now\s+|quickly\s+|go(?:ing)?\s+(?:and\s+)?)*"
+    r"(?:check(?:ing)?|look(?:ing)?\s+(?:(?:that|it|this|them)\s+up|into|for|that|it)|search(?:ing)?|find(?:ing)?\s+(?:out|that|it)|"
+    r"working on|on it|get(?:ting)?\s+(?:that|it|the)|pull(?:ing)?\s+(?:that|it|up)|fetch(?:ing)?|have a (?:quick )?look|do that now|"
+    r"do(?:ing)? (?:it|that) now)\b|"
+    r"^\W*(?:on it|checking(?: (?:that|it|now))*|looking(?: (?:that|it|now|up))*|searching(?: (?:that|it|now))*|give me a (?:sec|second|moment|minute))\b", re.I)
+_LATER = re.compile(r"\b(when|if|once|after|before|every|tomorrow|later|tonight|at (?:\d|one|two|three|four|five|six|seven|eight|nine|ten|"
+                    r"eleven|twelve|noon|midnight)|in (?:the morning|\w+ (?:minutes|hours|days)))\b", re.I)
+# These carry on after the answer, so "I'm checking" is true once one of them has started.
+BACKGROUND = {"go_online", "online_job", "job", "in_background", "code", "school", "plan_day", "schedule_check"}
+
+NUDGE_PROMISE = ("[System note, not from the user: you said you'd check or do it, but nothing is running, so nothing will "
+                 "happen. Do it now, in this turn, with the right tool, and give the answer itself. Don't say you're "
+                 "checking and don't ask whether to. If no tool can do it, say so plainly.]")
+
+
+def promise(text: str, tool_log: list[str]) -> bool:
+    """Does it end by saying it's doing something, with nothing done or running this turn?"""
+    if tool_log:
+        return False
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", (text or "").strip()) if p.strip()]
+    return bool(parts) and is_promise(parts[-1])
+
+
+def is_promise(sentence: str) -> bool:
+    s = (sentence or "").strip()
+    return len(s.split()) <= 14 and not s.endswith("?") and bool(_PROMISE.search(s)) and not _LATER.search(s)
+
+
 def claims(sentence: str) -> bool:
     """Does this sentence say something was saved, set or removed?"""
     return any(p.search(sentence or "") for p, _, _ in CLAIMS)
@@ -78,7 +109,7 @@ class ClaimGate:
         self.say = None             # set by the speech stream: how a released sentence is spoken
 
     def hold(self, sentence: str) -> bool:
-        if self.held or (claims(sentence) and unbacked_claim(sentence, self.tool_log(), self.request)):
+        if self.held or (is_promise(sentence) and not self.tool_log()) or (claims(sentence) and unbacked_claim(sentence, self.tool_log(), self.request)):
             self.held.append(sentence)  # (everything after a held claim waits too, to keep the order)
             return True
         return False
@@ -86,7 +117,10 @@ class ClaimGate:
     def release(self) -> None:
         """Tools have run: say what was held if it's true now (what still isn't stays held)."""
         held, self.held = self.held, []
+        ran = backed_tools(self.tool_log())
         for i, sentence in enumerate(held):
+            if is_promise(sentence) and ran and not ran & BACKGROUND:
+                continue  # it has been checked by now: the answer is next, not "I'm checking"
             if claims(sentence) and unbacked_claim(sentence, self.tool_log(), self.request):
                 self.held = held[i:]
                 return

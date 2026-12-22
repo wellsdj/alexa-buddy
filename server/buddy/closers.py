@@ -81,6 +81,31 @@ def drop_filler(text: str) -> str:
     return " ".join(p.strip() for p in kept)
 
 
+_TRAILING_OFFER = re.compile(
+    r"^\W*(?:(?:so|and|or|anyway|if you (?:like|want))\b,?\s+)*(?:(?:do you |d'?you )?want (?:me to|a|an|another|some|more|the)\b|"
+    r"(?:shall|should) i\b|would you like (?:me to|a|an|another|some|more|to hear)\b|like me to\b|fancy (?:a|an|another|some|hearing)\b|"
+    r"let me know (?:if|when|what)\b|(?:just )?(?:say|shout|give me a shout) if\b|(?:i'?m )?happy to\b|"
+    r"i can (?:also )?[^.?!]{3,80}\bif you(?:'d)? (?:want|like|fancy)\b)", re.I)
+# Asked before something that can't be undone, or that reaches someone else: that question is needed.
+_NEEDS_YES = re.compile(r"\b(delete|clear|wipe|forget|cancel|remove|send|text|email|call|ring|book|buy|pay|order|post|reset|"
+                        r"restart|commit|push|switch off|turn off|carry on|keep going|change)\b", re.I)
+
+
+def is_offer(sentence: str) -> bool:
+    """"Want me to look into that?": an offer nobody asked for. (He asked for these to stop, Dec 2026.)"""
+    s = (sentence or "").strip()
+    return bool(_TRAILING_OFFER.match(s)) and not _NEEDS_YES.search(s)
+
+
+def drop_offers(text: str) -> str:
+    """The answer without the offers on its end. An answer that is only an offer is kept."""
+    parts = [p.strip() for p in _SENTENCES.findall(text or "") if p.strip()]
+    n = len(parts)
+    while n > 1 and is_offer(parts[n - 1]):
+        n -= 1
+    return text if n == len(parts) else " ".join(parts[:n])
+
+
 def last_sentence(text: str) -> str:
     parts = [p.strip() for p in _SENTENCES.findall(text or "") if p.strip()]
     return parts[-1] if parts else ""

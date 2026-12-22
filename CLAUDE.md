@@ -22,7 +22,8 @@ Then, for every change:
 or "the check-up", read it first, tick off (`- [x]`) what you finish, and never copy it into the repo.
 
 ## The current plan
-`~/Buddy plan S.md` (private, in the home folder, never copied into the repo) is the working plan: who Buddy is, the
+`~/Buddy master plan.md` (private, in the home folder, never copied into the repo) is the working plan ("Flow", five
+phases, 22 Dec 2026: take away before adding). `~/Buddy plan S.md` (private too) is the one before it: who Buddy is, the
 rules, what's going wrong in the real chats, and Plan S ("Smooth Buddy") phase by phase. Read it first when asked to
 carry on with Buddy. Older plans are in `~/Buddy plans.md`.
 
@@ -44,6 +45,11 @@ carry on with Buddy. Older plans are in `~/Buddy plans.md`.
   `/api/scorecard` (this week vs last), `/api/selfcheck` (the 3am look-over: `selfcheck.py`), `/sounds` and `/misheard`.
 - Plan S 7: `night.py` (quieter at night, put back in the morning), `listening_days.py` ("what did we listen to yesterday"), Spotify
   extras in `spotify.py` / `skills/music.py` (play next, likes, history, a song by its words: likes and history need a Spotify re-link).
+- Flow (22 Dec 2026): `headstart.py` (Claude begins on the early words, used only if the question is the same), `brain._mine`
+  (nothing is done until "was that for me?" says yes), `mouth.stay_nearby` (3 minutes without "hey buddy" for a known voice),
+  `earshot.py` ("did you hear that?", memory only), `intents.told_to` (a rule acts only on a real command),
+  `brain.HARD` (what Sonnet answers), `honesty.promise` ("I'm checking" must be true), `skills/convert.py`. The tools and the
+  fixed prompt never change between turns, and anything that does goes in `<context>`: that's what keeps answers fast.
 - Also: `echo.py` (takes Buddy's own sound out of the mic), `forbuddy.py` (is it for Buddy?), `vocab.py` / `misheard.py`
   (his own words and fixes), `soundset.py` (the cue sounds), `reword.py` (Groq varies simple replies, facts checked).
 

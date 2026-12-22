@@ -223,3 +223,42 @@ def test_closing_a_song_while_its_being_read_doesnt_crash():
             break
         time.sleep(0.01)
     assert events == ["read", "closed"] and d.read() == b""
+
+
+# ---------- the whole way through: pause, head start, final words, one answer ----------
+def whole_way(settings, early_words, final_words, silent=None):
+    from tests.test_streaming import streamed_hub
+    from tests.fakes import FakeSTT
+    c = StreamingClaude()
+    hub, s, board, apis = streamed_hub(settings, c)
+    hub.voiceid_knows_someone = lambda: False
+    c.script = [sse(["It scatters ", "blue light most."]), sse(["A different answer."])]
+    apis.transcripts = [final_words]
+    s.silent, s.follow_up, s.begun_n = silent, "", 0
+
+    async def go():
+        done = asyncio.get_running_loop().create_future()
+        done.set_result(early_words)
+        s.early = {"task": done, "speech_chunks": 1}
+        s._think_early(s.early, np.zeros(16000, np.int16))
+        for _ in range(100):  # until Claude has been asked, before the final words are in
+            await asyncio.sleep(0.01)
+            if c.requests:
+                break
+        assert c.requests, "the head start never asked"
+        s.early = None
+        await hub.process_audio(s, np.zeros(32000, np.int16), 1.5, silent=silent)
+        await asyncio.sleep(0.05)
+    run(go())
+    return hub, c
+
+
+def test_the_same_words_get_the_answer_that_was_begun(settings):
+    hub, c = whole_way(settings, "Tell me about the colour of the sky.", "Tell me about the colour of the sky.")
+    assert len(c.requests) == 1 and hub.conv.last_reply == "It scatters blue light most."
+
+
+def test_more_words_get_a_fresh_answer_and_the_early_one_is_never_heard(settings):
+    hub, c = whole_way(settings, "Tell me about the colour of the sky.", "Tell me about the colour of the sky on Mars at sunset.")
+    assert asked(c.requests[-1]).startswith("Tell me about the colour of the sky on Mars")
+    assert hub.conv.last_reply == "A different answer." and len([m for m in hub.conv.history if m["role"] == "user"]) == 1

@@ -77,22 +77,6 @@ class SkillbookSkill:
             return Reply(f"Okay, I've forgotten {s['name']}. I kept a backup in case.", intent="skill")
         return None
 
-    async def habit_pending(self, text: str, conv, p: dict) -> Reply | None:
-        """They were asked "want me to save that as a skill?" after asking the same thing three times."""
-        from ..habits import skill_name
-        conv.pending = None
-        if YES.search(text):
-            name = skill_name(p["example"])
-            s = self.skillbook.teach(name, "Something you ask for often",
-                                     f'When they ask something like "{p["example"]}", do it the way you did before: '
-                                     "short, spoken, and use your tools if it needs them.", taught_by="a habit")
-            self.habits.saved(p["key"])
-            return Reply(f"Saved as {s['name']}. Say \"change skill {s['name']}\" to tell me how it should go.", intent="skill")
-        if NO.search(text):
-            self.habits.declined(p["key"])
-            return Reply("Okay, I won't ask about that one again.", intent="skill")
-        return None            # something else was said: carry on as normal (it was asked once, so it won't repeat)
-
     async def teach_pending(self, text: str, conv, p: dict) -> Reply | None:
         """They answered "want to teach me?": the next thing they say is what the skill does."""
         conv.pending = None

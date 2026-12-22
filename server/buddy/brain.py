@@ -42,6 +42,15 @@ THINK_REQUEST = re.compile(
     r"have a (proper |good |real )?think|take your time|use your big brain|really think)\b", re.I)
 
 
+# Questions with something to work out. Haiku answers first and fastest, but got the reasoning wrong on these when the two
+# were put side by side (22 Dec 2026); Sonnet takes about a second longer and is right. Everything else stays with Haiku.
+HARD = re.compile(
+    r"\bwhy (?:do|does|did|is|are|isn't|don't|doesn't|can't|would|was|were)\b|\bhow come\b|\bexplain\b|\bprove\b|\bwhat (?:would|will) happen\b|"
+    r"\bwhat happens (?:if|when)\b|\bwhat if\b|\bhow (?:do|does|did|can|would) \w+(?: \w+){0,5} (?:work|happen|know|decide|compare)\b|"
+    r"\bdifference between\b|\bcompare\b|\bwhich (?:is|one is|one's|would be) (?:better|best|faster|safer)\b|"
+    r"\bhelp me (?:plan|decide|understand|work|revise|write|think)\b|\bbest way to\b|\bwhat order\b|\bpros and cons\b|"
+    r"\b(?:is|are) (?:he|she|it|that|they) (?:right|true|wrong)\b|\bwork out\b|\bmake sense\b|\b(?:solve|equation|proof|argue)\b", re.I)
+
 ASKS_TOO = re.compile(r"\b(tell me|let me know|do i|have i|am i|is there|are there|what'?s?|how|when)\b", re.I)
 
 # Ready-made replies that get reworded by Claude so they don't always sound the same. Not:
@@ -223,7 +232,7 @@ def signs_off(text: str) -> bool:
 
 CHECK_TOOLS = {"school", "timetable", "get_weather", "web_search", "set_reminder", "list_alarms", "notes",
                "study_progress"}  # what a scheduled check may use
-ACTION_TOOLS = {"contact_someone", "set_alarm", "set_timer", "set_reminder", "schedule_check", "change_alarm", "cancel_alarm", "remember", "forget",
+ACTION_TOOLS = {"convert", "contact_someone", "set_alarm", "set_timer", "set_reminder", "schedule_check", "change_alarm", "cancel_alarm", "remember", "forget",
                 "update_memory", "clear_memory", "set_volume", "switch_voice", "music", "go_online", "save_account", "notes"}
 
 SYSTEM = """You are {name}, {user_ref} voice assistant. You live in {user_ref} bedroom and you've known \
@@ -232,7 +241,7 @@ How to be:
 - Talk like a good mate who knows {user_obj}: warm, relaxed British English. No formal assistant phrases \
 ("How may I assist you", "Certainly!", "Great question").
 - Be really funny, British-funny: dry wit, understatement, teasing, mock drama, proper excitement. Chat \
-gets a quip that would make them smirk, then the useful bit. Commands, \
+gets the useful bit first, then a quip that would make them smirk. Commands, \
 alarms, music, lights and plain answers get none. \
 Riff on obvious or odd remarks: "The radiator's hot? Well done, genius." Keep it clean (no innuendo), no cracker puns or AI jokes, British words only, and no jokes \
 when they're upset, worried or it's serious.
@@ -282,7 +291,7 @@ you to drop one subject ("enough about that") means drop_topic, then carry on no
 
 # Tools that only look something up. Anything else changes something, so it waits until Buddy is sure it was asked.
 READ_ONLY = frozenset({"get_weather", "list_alarms", "web_search", "timetable", "school", "past_chats", "about_me",
-                       "get_settings", "journey", "stocks", "study_progress", "files", "convert", "alarm_history"})
+                       "get_settings", "journey", "stocks", "study_progress", "files", "convert"})
 # A plain line with one of these may be answered by a quick rule (calling, texting, the timetable) instead of Claude.
 QUICK_WORDS = re.compile(r"\b(call|ring|phone|facetime|text|message|period|lesson|lessons|timetable|week [ab])\b", re.I)
 
@@ -314,20 +323,12 @@ set for 7." No follow-up offers.
 else?": they feel they must reply). Never call yourself a device or a speaker.
 - Say times like "7:30 AM" and temperatures like "12 degrees".
 What you can do (you really can do all of these, so do them confidently; never say you can't):
-- Alarms, timers and reminders (with their own sounds); weather anywhere; remembering things about people.
-- Volume (0-10), playing the music in their music folder, switching between your saved voices.
-- Music comes from their Spotify, on your own speaker (the music tool); their music folder on the Mac only if \
-they say folder or files (music, folder = true).
-- Search the web for anything current (web_search).
-- Go online and do jobs on real websites: open pages, click through, fill in forms, find things, book (go_online). \
-It runs in the background and asks before anything final.
-- Change the Wi-Fi of your desk unit, with the password spelt out (wifi).
-- Look at and change your own settings, and say how fast you're answering (get_settings, change_setting).
-- Study Buddy: how their revising is going (study_progress).
-- Save things for them (an ingredients list, a number, an idea) and read them back later (notes).
-- Cooking mode: guide them through cooking a dish step by step, with timers (cooking).
-- Remember their accounts for signing in to sites ("my school email is ...", with the password if they say it): \
-save_account. Then going online signs in with them by itself.
+- Alarms, timers, reminders; weather anywhere; remembering things; volume (0-10); your saved voices; web search; notes \
+and lists; guiding them through a recipe (cooking); how revising is going (study_progress); your own settings and speed; \
+the desk unit's Wi-Fi.
+- Music comes from their Spotify, on your own speaker (music); their music folder only if they say folder or files (folder = true).
+- Jobs on real websites: open pages, fill in forms, book (go_online). It runs in the background and asks \
+before anything final. Accounts they tell you (save_account) sign you in by themselves.
 - Their school timetable, Week A and Week B (timetable): instant and always right (never say you made it up \
 or doubt it). Never search the web about their lessons, use it for "what's my day" and "what have I \
 got tomorrow". Say it just as it comes back (form, then period one to five, subjects only): no times, rooms or \
@@ -351,7 +352,7 @@ saying you couldn't, and then say what you tried.
 Tools:
 - Use them for alarms, timers, reminders, weather, memory, volume, music and changing your voice. Times are 24h \
 HH:MM local.
-- Alarms are yours: you set them with tools, so never say one "was never set". A gone one went off or was cancelled: say so and offer to set it again. To change one, list_alarms, cancel, set anew.
+- Alarms are yours: never say one "was never set". To change one: change_alarm, with its id from the "Set right now" list.
 - Earlier chats: every conversation is saved. If they mention something you can't see here or in your memories, call past_chats before saying you don't remember.
 - Going online: call go_online straight away with what they said. They don't need to give an exact address: a \
 name like "ClubSpark" or "a tennis court booking site near me" is enough, it finds the site itself.
@@ -364,6 +365,13 @@ say "Got it"; never ask "shall I save that?". Forget/update_memory use the memor
 call it with confirmed=true only after a yes.
 - News, sport, prices, opening hours or anything recent: web_search (you've already said "one sec, I'll check").
 - Advice, planning, tricky explanations, longer writing: think_harder (you say "one sec" first).
+- When a look-up is clearly what they want, do it in this turn and give the answer: never "I'm checking", never "want me \
+to check?". If they say yes to something you offered, do that thing now.
+- Money in another currency, and sums: convert. One number, not a range. Asked again, say it another way.
+- "Every day", "each Monday", "on school days": set the repeat. "Did my alarm go off?", "why is there an 8 PM alarm?": \
+list_alarms with history, then say only what it shows.
+- Comparing things: look each one up in the same step (several web_search calls at once), give the winner first and why, \
+and name any figure you couldn't get.
 - About yourself: speed, settings, voice credits: get_settings; which model answered, what you're made of, costs: \
 about_me (never guess). change_setting only when asked or after a yes; say what changed in plain words. To use \
 another model: choose_model.
@@ -501,7 +509,6 @@ class Brain(Skills):
         self.moment_fn = None  # async (kind) -> str, set by the hub: the morning / evening rundown
         self._projects = None  # projects.Projects, made when first needed
         self.people_known = lambda: 2  # how many voices are saved (the hub sets this)
-        self._habits = None  # habits.Habits, made when first needed
         self._progress = None  # progress.ProgressBoard (the progress website), made when first needed
         self._skillbook = None  # skillbook.Skillbook, made when first needed
         self._board = None  # jobboard.JobBoard (jobs with a watcher), made when first needed
@@ -643,6 +650,8 @@ class Brain(Skills):
         if reply.text and not reply.keep:
             # "What can I do for you?" on the end: not said (the speech stream drops it too), and not a question.
             reply.text = closers.drop_narration(closers.drop_filler(reply.text))
+            if reply.intent in ("llm", "llm_deep") and not conv.pending:
+                reply.text = closers.drop_offers(reply.text)
         if reply.text:
             notes = [f'I searched the web for "{q}" and found: {r[:350]}' for q, r in ctx.get("searched", [])]
             if reply.intent == "timetable" or "timetable" in ctx.get("tools", []):
@@ -701,30 +710,8 @@ class Brain(Skills):
         selfknow.record_turn(conv, text, reply, ctx, max(0.0, spend.get(self.settings).today() - spent0))
         selfknow.chat_touch(conv)
         conv.last_intent = reply.intent
-        self._habit(text, conv, reply)
         conv.small_run = conv.small_run + 1 if reply.intent == "smalltalk" else 0
         return reply
-
-    @property
-    def habits(self):
-        if self._habits is None:
-            from .habits import Habits
-            self._habits = Habits(self.settings.data_dir)
-        return self._habits
-
-    def _habit(self, text: str, conv, reply) -> None:
-        """Said the same thing to Claude three times? Offer to save it as a skill (once, never over anything else)."""
-        if reply.intent not in ("llm", "llm_deep") or self.say_later is None or conv.pending:
-            return
-        try:
-            offer = self.habits.see(text)
-        except Exception:  # noqa: BLE001 - counting must never break an answer
-            return
-        if not offer:
-            return
-        conv.pending = {"intent": "habit_skill", "key": offer["key"], "example": offer["example"]}
-        asyncio.get_running_loop().create_task(self.say_later(
-            "That's the third time you've asked me that sort of thing. Want me to save it as a skill, so it's quicker?", True))
 
     def _homework_due(self) -> tuple[list[str], date]:
         """What's due on the next school day (tomorrow, or Monday at the weekend), and which day that is."""
@@ -850,8 +837,6 @@ class Brain(Skills):
             return await self.model_pending(text, conv, p)
         if p.get("intent") == "project_add":
             return await self.project_add_pending(text, conv, p)
-        if p.get("intent") == "habit_skill":
-            return await self.habit_pending(text, conv, p)
         if p.get("intent") == "teach_skill":
             return await self.teach_pending(text, conv, p)
         if p.get("intent") == "send":
@@ -1175,6 +1160,8 @@ class Brain(Skills):
         line = self.skillbook.catalog_line()
         if line:
             dynamic += "\n" + line
+        if getattr(self.online, "jobs", None):
+            dynamic += "\nYour online jobs, as they really stand (never guess about them): " + self.online.status()
         if self._board is not None:
             block = self._board.context_block()
             if block:
@@ -1231,6 +1218,8 @@ class Brain(Skills):
                        "or spelling, use web_search to pin down the right name if that would help, then use the tool "
                        "again. Never say the first try missed, what you tried or that you're searching: just give the result. If it "
                        "still doesn't work, say in a few words that you couldn't find it.")
+        if self._answers_with(text, conv) == self.settings["claude_smart_model"]:
+            system += "\nWork this one out properly, then say it in at most three short sentences, the answer first."
         if ctx.get("redo"):
             who = selfknow.spoken_name(ctx.get("model", ""))
             system += (f"\nThey asked for their last question to be answered again, this time by you ({who}). Give "
@@ -1320,11 +1309,23 @@ class Brain(Skills):
         if not self._for_claude(text, conv) or not getattr(self.llm, "ready", lambda: False)():
             return None
         messages = await self._messages(text, conv, dict(ctx))
-        tools, model = self._offered_tools(), selfknow.choice_for(conv, self.settings) or ""
+        tools, model = self._offered_tools(), self._answers_with(text, conv)
         return headstart.HeadStart(
             headstart.fingerprint(messages, tools, "fast", model),
             lambda on_text: self.llm.chat(messages, tier="fast", tools=tools, max_tokens=LONGEST_ANSWER, on_text=on_text,
                                           **({"model": model} if model else {})))
+
+    def _answers_with(self, text: str, conv: Conversation) -> str:
+        """The model for this line: the one they chose, Sonnet for something to work out (and for what follows on from
+        it), or "" for the everyday one."""
+        chosen = selfknow.choice_for(conv, self.settings)
+        if chosen or not self.settings["smart_questions"]:
+            return chosen or ""
+        smart = self.settings["claude_smart_model"]
+        turns = getattr(conv, "turns", None) or []
+        follows = (bool(turns) and turns[-1].get("model") == smart and time.time() - conv.last_active < 180
+                   and len(text.split()) >= 3 and intents.match(text, self.now(), {}) is None)
+        return smart if HARD.search(text) or follows else ""
 
     async def _mine(self, ctx: dict) -> bool:
         """Before anything really happens (an alarm, a text, the music): has the "was that said to me?" check, which runs
@@ -1371,8 +1372,9 @@ class Brain(Skills):
                 spoke.append(delta)
                 on_text(delta)
 
-            chosen = ctx.get("model") or selfknow.choice_for(conv, self.settings)
-            if chosen and not ctx.get("model"):
+            chosen = ctx.get("model") or (self._answers_with(request, conv) if tier == "fast" else
+                                          selfknow.choice_for(conv, self.settings))
+            if chosen and not ctx.get("model") and selfknow.choice_for(conv, self.settings):
                 ctx["model_chosen"] = True  # "use Sonnet for the rest of this chat"
             with timing.span("haiku"):
                 head, res = ctx.pop("head", None), None
@@ -1394,6 +1396,16 @@ class Brain(Skills):
                 speech.round_written()  # the round's last sentence goes past the gate now, not at the very end
             if not res.tool_calls:
                 text = res.content or _joined(confirmations)
+                if (honesty.promise(text, ctx.get("tool_log", [])) and not ctx.get("promise_asked")
+                        and not (self.online and self.online.busy)):
+                    # "I'm checking" with nothing running: send it back to do it, unsaid.
+                    ctx["promise_asked"] = True
+                    if gate is not None:
+                        gate.drop()
+                    log.info("reply promised to check but no tool ran; asking for it to be done: %r", text[:120])
+                    messages.append(res.assistant_message)
+                    messages.append({"role": "user", "content": honesty.NUDGE_PROMISE})
+                    continue
                 claim = honesty.unbacked_claim(text, ctx.get("tool_log", []), request)
                 if claim and not ctx.get("honesty_asked"):
                     # It says it did something, but no tool ran: ask once for it to be done properly (or admitted).

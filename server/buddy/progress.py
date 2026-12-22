@@ -45,7 +45,7 @@ CAN = [
     {"title": "Find and read your files", "text": "Documents, Desktop and Downloads, read-only. Never passwords, bank or other private things."},
     {"title": "Keep out of other people's chats", "text": "Stricter when people are talking or a video is on. \"Not you\" and quiet mode work, and /wakes shows why it woke."},
     {"title": "Review your code", "text": "Says how big it is first. Haiku for most, and asks if you want Sonnet 5.5 or the bigger Groq model for a big one."},
-    {"title": "Learn skills, and spot habits", "text": "Teach it by voice. Ask the same thing three times and it offers to save it."},
+    {"title": "Learn skills", "text": "Teach it by voice."},
     {"title": "Watch your inbox, read only", "text": "Tells you about Vinted, Claude and Matthew de Tere. Never opens, sends or deletes anything."},
     {"title": "Check itself", "text": "\"Check yourself\" gives one line on keys, voice credits, internet, disk and the desk unit."},
     {"title": "Morning and evening rundowns", "text": "Weather, alarms, homework, AI news and what changed, for no tokens."},

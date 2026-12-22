@@ -19,6 +19,8 @@ LOUD_DB = -38.0            # the music we send is at least this loud (RMS, dB fu
 LOW_CONF_REQUEST = 0.40    # the ears' average per-word confidence: under this even a request-shaped line is a guess
 LOW_CONF_OTHER = 0.60      # ... and under this a line that isn't plainly a request is a guess
 LOW_CONF_QUIET = 0.30      # without music: only a really shaky line (it's usually the mic's, not the room's, fault)
+WEAK_WAKE = 0.50           # under this, nearly every "hey buddy" is a noise: the words have to say so themselves
+FRAGMENT_WORDS = 7         # a few words that ask for nothing, in a voice Buddy doesn't know: the room
 MIN_LABELS = 25            # tuning needs this many labelled wakes, with at least MIN_EACH of both kinds
 MIN_EACH = 5
 MAX_SHIFT = 0.08           # and moves the threshold at most this far from what the settings say
@@ -91,6 +93,12 @@ def decide_words(kind: str, text: str, c: Clues, mood: wakeguard.Mood) -> Decisi
             verdict, reason = "answer", "your voice, and the words were a request"
         elif c.asked and c.buddy_spoke_s is not None and c.buddy_spoke_s < 20 and looks_like_answer(t):
             verdict, reason = "answer", "Buddy had just asked, and this was an answer"
+        elif c.score is not None and c.score < WEAK_WAKE:
+            # Dec 2026, five days of it: about 1,700 hits this faint, some 23 of them real, and every real one had
+            # "buddy" in the words. Claude was asked about the rest, and now and then said yes to the room.
+            verdict, reason = "ignore", f"only a faint maybe ({c.score:.2f}), and the words didn't have \"hey buddy\" in them"
+        elif c.voice is False and not c.is_request and len(t.split()) < FRAGMENT_WORDS:
+            verdict, reason = "ignore", "a few words that asked for nothing, in a voice I don't know"
     return Decision(verdict, reason, c.as_dict())
 
 

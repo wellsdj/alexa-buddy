@@ -67,6 +67,9 @@ class Floor:
             return "call"
         if getattr(s, "ringing", None):
             return "ringing"
+        ep = getattr(s, "endpointer", None)
+        if s.state == "listening" and getattr(s, "silent", None) == "soft" and ep is not None and not ep.started:
+            return "idle"  # only staying nearby in case they carry on (no light), and nobody has: news can be said
         if s.state in ("speaking", "listening"):
             return "talking" if s.state == "speaking" else "listening"
         return "thinking" if s.state == "thinking" or s.turn_running else "idle"

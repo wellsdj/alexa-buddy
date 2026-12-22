@@ -57,6 +57,7 @@ from .study import StudyStore, StudyWorker
 from . import homework
 from .loudness import clamp
 from .mouth import BYTES_PER_S, NOTHING_SOUND, SR, STARTUP_SOUND, WAKE_SOUND, Mouth, user_sound  # noqa: F401
+from .earshot import ASKS, Earshot
 from .floor import Floor
 from .checkup import Checkup
 from .music import WAKE_HOLD_S, MusicPlayer
@@ -237,6 +238,8 @@ class Session(Mouth):
         self.enroll_mode = ""  # "name": they're saying their own name over and over (name prints)
         self.speaker: dict = {}  # who said the sentence being answered
         self.early: dict | None = None  # words being written down at the first pause (before the end)
+        self.soft_from = 0.0  # when the quiet listen after an answer began (mouth.stay_nearby)
+        self.earshot = Earshot()  # the last five minutes, for "did you hear that?" (memory only)
         self.begun: asyncio.Task | None = None  # what was begun on the early words (Hub.begin_early)
         self.begun_n = 0  # ... how many times in this listen
         self.head = None  # Claude's head start on this turn, if the words didn't change (headstart.py)
@@ -477,7 +480,12 @@ class Session(Mouth):
             await self.hub.broadcast_ui({"type": "event", "kind": "level", "session": self.id,
                                          "db": round(self.level_db, 1), "wake": round(score, 3)})
 
-        if self.state == "idle" and self.call is None and self.hands_free and not self.hub.music.active:
+        if self.role == "device" and self.hands_free and self.state != "speaking" and self.call is None and not self.mic_test:
+            if self.hub.settings["earshot_on"] and not self.hub.music.active and self.hub.voiceid_knows_someone():
+                self.earshot.feed(pcm, bool(probs) and max(probs) > 0.5)
+            elif self.earshot.pieces:
+                self.earshot.clear()
+        if (self.state == "idle" or self.silent == "soft") and self.call is None and self.hands_free and not self.hub.music.active:
             self.hub.guard.feed(len(pcm) / SR, bool(probs) and max(probs) > 0.5)  # people chatting? a video?
         if self.call is not None:
             # On a phone call Buddy doesn't listen in. A clear "hey buddy" hangs up.
@@ -828,12 +836,12 @@ class Session(Mouth):
         # Dec 2026: a quiet "hey buddy" in a quiet room, then a pause for the noise, timed out as "nobody said anything"
         # (the stricter 0.5 never heard it start). A quiet room's check ("wake") listens as keenly as a real listen.
         keen = min(0.5, max(0.1, float(s["listen_sensitivity"])))
-        on = 0.5 if (silent and silent != "wake") else keen
+        on = 0.5 if (silent and silent not in ("wake", "soft")) else keen
         self.endpointer = Endpointer(silence_ms=int(s["end_of_speech_ms"]), no_speech_s=no_speech_s,
                                      max_s=float(s["max_listen_s"]) + preroll_s, on=on, off=0.35, keep=0.5,
                                      ignore_s=max(ignore_s, self.sound_until - time.monotonic()),
                                      # Real listening gives long sentences room; silent room checks stay strict.
-                                     patience_start_s=0.0 if silent else float(s["patience_start_s"]),
+                                     patience_start_s=0.0 if silent not in (None, "soft") else float(s["patience_start_s"]),
                                      patience_ramp_s=float(s["patience_ramp_s"]),
                                      patience_cap_ms=int(s["patience_cap_ms"]))
         if preroll_s:
@@ -888,6 +896,8 @@ class Session(Mouth):
                 self.hub.conv.interrupted = ""
                 await self.speak(rest)
                 return
+            if silent == "soft":
+                await self.stay_nearby()
             if not silent and self.woken:  # only after "hey buddy", not a follow-up listen
                 await self.earcon("nospeech")
             return
@@ -1681,6 +1691,24 @@ class Hub:
         """Voice ID is on and knows at least one voice (so "only your voice" can be checked)."""
         return bool(self.settings["voice_id_on"] and self.voiceid.people and self.voiceid.installed())
 
+    async def _heard_before(self, s: Session) -> str:
+        """"Did you hear that?": the newest thing HE said in the last five minutes, before he asked. Nobody else's words
+        are repeated, or even written down."""
+        pieces = [p for d in ([s] if s.earshot.pieces else self.devices()) for p in d.earshot.newest()]
+        for pcm in pieces:
+            who = await asyncio.to_thread(self.voiceid.identify, pcm, float(self.settings["voice_id_threshold"]),
+                                          float(self.settings["voice_trust_seconds"]))
+            if not (who or {}).get("name"):
+                continue
+            try:
+                text = str(await self.stt.transcribe(pcm, "", len(pcm) / SR)).strip()
+            except STTError:
+                return ""
+            said = intents.strip_wake(text).strip()
+            if len(said.split()) >= 2 and not ASKS.match(said):  # (the newest piece is him asking this)
+                return said
+        return ""
+
     MAYBE_BAND = 0.10  # this far under the threshold is "probably them", not a stranger
     STRANGER_MIN_S = 1.5  # less talking than this can't tell anyone apart, so nobody's called a stranger over it
 
@@ -1903,13 +1931,16 @@ class Hub:
             if not starts_buddy:
                 # Not clearly "hey buddy": stay quiet unless the words were plainly said to Buddy.
                 self.judge.hear(text)
-                for_buddy = bool(words) and await self.judge.is_for_buddy(
-                    text, True, self.conv.last_reply,
-                    time.time() - self.last_spoke_at if self.last_spoke_at else 1e9)
+                verdict, why = self._words_verdict("wake", text, known, mood, wid, conf)
+                for_buddy = verdict == "answer" or self._always_heard(text)
+                if verdict == "judge" and words:
+                    for_buddy = await self.judge.is_for_buddy(
+                        text, True, self.conv.last_reply,
+                        time.time() - self.last_spoke_at if self.last_spoke_at else 1e9)
+                    why = "the words didn't sound like they were for me"
                 if not for_buddy:
-                    self.wakes.update(wid, words=text, answered=False, known_voice=known,
-                                      why="the words didn't sound like they were for me")
-                    self.record("wake_rejected", session=s.id, heard=text, how=self.judge.last_how)
+                    self.wakes.update(wid, words=text, answered=False, known_voice=known, why=why)
+                    self.record("wake_rejected", session=s.id, heard=text, how=why)
                     await self.note(s, f'Heard "{text}", but it didn\'t sound like it was for me.')
                     await s.set_state("idle")
                     return
@@ -2032,7 +2063,8 @@ class Hub:
                                known_voice=known, strict=mood.strict, mood=mood.why)
         self.guard.answering("follow-up" if follow_up else "wake")
         early, s.early_judge = s.early_judge, None
-        await self.respond(s, text, stt_ms=stt_ms, judge=self._start_judge(text, follow_up, early))
+        await self.respond(s, text, stt_ms=stt_ms, judge=self._start_judge(
+            text, follow_up, early, stranger=bool(wid) and self.stranger(s.speaker)))
 
     REDO_WITHIN_S = 180  # "No, I said Epic": the line it corrects was this recent
 
@@ -2090,12 +2122,27 @@ class Hub:
         offered = closers.offers(self.conv.last_reply)
         short_yes = len(rest.split()) <= self.SOFT_SHORT and looks_like_answer(rest) and offered
 
+        if intents.has_wake(text) and known is not False:
+            # "Hey buddy" while it was only staying nearby: that's a call like any other, on its own too.
+            self.wakes.add(kind="soft", decision="soft", words=text, answered=True, known_voice=known,
+                           why="you said \"hey buddy\" while I was still nearby")
+            await s.wake_sound_once()
+            self.guard.answering("follow-up")
+            await self._accept(s, text, stt_ms)
+            return
+
         def skip(why: str) -> None:
             self.wakes.add(kind="soft", decision="soft", words=text, answered=False, why=why, known_voice=known)
             self.record("heard", session=s.id, heard=text, for_buddy=False, how=why, stt_ms=stt_ms)
 
         if not rest:
             await s.set_state("idle")
+            await s.stay_nearby()
+            return
+        if s.nearby and known is not True:
+            skip("I was only nearby, and it wasn't a voice I was sure of")
+            await s.set_state("idle")
+            await s.stay_nearby()  # (the TV, or someone else: still here for the one I was talking to)
             return
         if not short_yes and (known is False or (who and talking_to and who != talking_to)):
             skip("a different voice answered, not the person I was talking to")
@@ -2119,6 +2166,7 @@ class Hub:
         finally:
             lit.cancel()
         if said_no(judge):
+            s.soft_from = 0.0  # talking to someone else now: leave them to it
             self.wakes.add(kind="soft", decision="soft", words=text, answered=False, known_voice=known,
                            why="it didn't sound like it was for me")
             return
@@ -2277,7 +2325,8 @@ class Hub:
         return not (plainly_a_request(rest) or (rest.endswith("?") and len(rest.split()) <= 8)
                     or (_CORRECTING.match(rest) and len(rest.split()) >= 2))
 
-    def _start_judge(self, text: str, follow_up: bool, early: "asyncio.Task | None" = None) -> "asyncio.Task | None":
+    def _start_judge(self, text: str, follow_up: bool, early: "asyncio.Task | None" = None,
+                     stranger: bool = False) -> "asyncio.Task | None":
         """Was this said to Buddy, or to someone else? Checked (by Sonnet) at the same time as the answer is worked
         out, so it costs no extra wait; the answer is dropped if it wasn't. Dec 2026: "Hey buddy. Oh my god, you went
         to Barcelona?" (to a friend) got answered, and "maybe a bit less, like..." (to Buddy) got ignored."""
@@ -2294,13 +2343,15 @@ class Hub:
                 return None  # "turn it up", "what's the weather": something Buddy does, so don't wait
             # Anything else is checked too: Dec 2026, after "What time should I set it for?", "Okay. I know" and
             # "What's up?" (said to their mum) both got answered.
+        elif stranger and not intents.has_wake(text) and not plainly_a_request(rest):
+            pass  # a few words in a voice it doesn't know, with no "hey buddy" in them: checked, whatever the length
         elif not intents.about_buddy(text) and (len(rest.split()) < self.JUDGE_MIN_WORDS or plainly_a_request(rest)):
             return None  # "hey buddy" and then a question or an instruction: that's for Buddy
         if early is not None:
             return early  # already asked, on the same words
         self.judge.hear(text)
         since = 0 if follow_up else (time.time() - self.last_spoke_at if self.last_spoke_at else 1e9)
-        quiet_if_unsure = intents.about_buddy(text) or (
+        quiet_if_unsure = stranger or intents.about_buddy(text) or (
             follow_up and not intents.has_wake(text) and not self.conv.last_reply.rstrip().endswith("?"))
 
         async def check() -> "bool | None":
@@ -2780,6 +2831,13 @@ class Hub:
         if await self._voice_correction(s, text, audio):
             return
         text = await self._understood(s, text)
+        if ASKS.match(intents.strip_wake(text)):
+            heard = await self._heard_before(s)
+            if not heard:
+                await s.speak("I didn't catch it, sorry. Say it again?", then_listen=True)
+                return
+            await self.note(s, f'You asked if I heard that. I did: "{heard}"')
+            text = heard
         starting = not self.conv.history or time.time() - self.conv.last_active > CONVERSATION_IDLE_S
         hint_kind, _ = self._trouble_hint()
         ctx = {**self._turn_ctx(s, speaker), "say": s.interim}

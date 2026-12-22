@@ -8,6 +8,7 @@ its own even when the server is off; it never has to know about time zones.
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import threading
 import time as _time
@@ -26,6 +27,8 @@ REPEAT_PRESETS = {
     "once": [],
     "": [],
 }
+
+log = logging.getLogger("buddy.alarms")
 
 
 @dataclass
@@ -110,6 +113,7 @@ class AlarmStore:
         self.tz = ZoneInfo(tz_name)
         self._lock = threading.RLock()
         self._items: dict[str, Alarm] = {}
+        self.history_path = Path(path).with_name("alarm_history.jsonl")
         self._listeners: list = []
         self.recently_fired: list[tuple[float, Alarm]] = []
         self._load()
@@ -188,6 +192,7 @@ class AlarmStore:
             self._items[a.id] = a
             self._save()
         self._changed()
+        self._note("set", a, now)
         return a
 
     def add_check(self, hhmm: str, task: str, repeat: str | list | None = None, label: str = "",
@@ -210,6 +215,7 @@ class AlarmStore:
             self._items[a.id] = a
             self._save()
         self._changed()
+        self._note("set", a, now)
         return a
 
     def add_reminder_in(self, seconds: int, text: str, now: float | None = None) -> Alarm:
@@ -219,6 +225,7 @@ class AlarmStore:
             self._items[a.id] = a
             self._save()
         self._changed()
+        self._note("set", a, now)
         return a
 
     def snooze(self, alarm: Alarm | None, minutes: int, now: float | None = None) -> Alarm:
@@ -229,7 +236,46 @@ class AlarmStore:
             self._items[a.id] = a
             self._save()
         self._changed()
+        self._note("snoozed", a, now)
         return a
+
+    # ---------- what happened to them ----------
+    HISTORY_DAYS = 60
+
+    def _note(self, what: str, a: Alarm, now: float | None = None) -> None:
+        """One line in alarm_history.jsonl: set, changed, cancelled, rang or missed. Buddy reads it before saying what
+        became of an alarm (Dec 2026: it said one was missed, took it back, and couldn't explain another)."""
+        now = now if now is not None else _time.time()
+        try:
+            with self.history_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"t": round(now), "what": what, "id": a.id, "kind": a.kind,
+                                    "it": self.describe(a, now)}, ensure_ascii=False) + "\n")
+            if self.history_path.stat().st_size > 400_000:
+                keep = [x for x in self.history(self.HISTORY_DAYS, now)]
+                self.history_path.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in keep[-1500:]), encoding="utf-8")
+        except (OSError, ValueError) as e:  # a lost note must never stop an alarm
+            log.warning("couldn't write the alarm history: %s", e)
+
+    def history(self, days: float = 3, now: float | None = None) -> list[dict]:
+        now = now if now is not None else _time.time()
+        out = []
+        try:
+            for line in self.history_path.read_text(encoding="utf-8").splitlines():
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if now - row.get("t", 0) <= days * 86400:
+                    out.append(row)
+        except OSError:
+            pass
+        return out
+
+    def history_text(self, days: float = 3, now: float | None = None) -> str:
+        rows = self.history(days, now)[-30:]
+        if not rows:
+            return "Nothing in the history for that time (it began on 22 December 2026)."
+        return "; ".join(f"{self.now_local(r['t']).strftime('%a %d %b %H:%M')} {r['what']}: {r['it']}" for r in rows)
 
     # ---------- queries ----------
     def get(self, alarm_id: str) -> Alarm | None:
@@ -353,13 +399,14 @@ class AlarmStore:
                 self._save()
         if a:
             self._changed()
+            self._note("cancelled", a)
         return a
 
     def cancel_all(self, kind: str | None = None) -> int:
         with self._lock:
             ids = [i for i, a in self._items.items() if kind in (None, "all", a.kind)]
             for i in ids:
-                self._items.pop(i)
+                self._note("cancelled", self._items.pop(i))
             if ids:
                 self._save()
         if ids:
@@ -402,6 +449,7 @@ class AlarmStore:
                 a.rings = 0
             self._save()
         self._changed()
+        self._note("changed", a, now)
         return a
 
     def set_then(self, alarm_id: str, then: str) -> None:
@@ -418,7 +466,7 @@ class AlarmStore:
         with self._lock:
             gone = [a for a in self._items.values() if a.enabled and not a.repeating and a.at < now - late_s]
             for a in gone:
-                self._items.pop(a.id)
+                self._note("missed (Buddy or the desk unit was off)", self._items.pop(a.id), now)
             if gone:
                 self._save()
         if gone:
@@ -434,6 +482,7 @@ class AlarmStore:
                 return None
             self.recently_fired = [(t, x) for t, x in self.recently_fired if now - t < 3600]
             self.recently_fired.append((now, a))
+            self._note("went off", a, now)
             if not a.repeating:
                 self._items.pop(alarm_id, None)
                 self._save()
@@ -455,6 +504,7 @@ class AlarmStore:
             stale = [a for a in self._items.values() if not a.repeating and a.at < now - 600]
             for a in stale:
                 self._items.pop(a.id, None)
+                self._note("passed without a report that it rang", a, now)
             if stale:
                 self._save()
         if stale:

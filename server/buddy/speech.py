@@ -180,6 +180,7 @@ class SpeechStream:
         self._capping = True
         self.live_on = False
         self.audio = bytearray()  # the live voice's sound, kept so "say that again" is free
+        self.offer = ""  # an offer ("Want me to...?") waiting to see whether anything follows it
         self.claim_gate = None  # honesty.ClaimGate: "Added it" waits here until a tool really has
         self.dropped_filler = 0  # "What can I do for you?" lines left unsaid
 
@@ -263,6 +264,12 @@ class SpeechStream:
             if closers.is_filler(s) and self.n_sentences:
                 self.dropped_filler += 1
                 return
+            if self.offer:  # it wasn't the end after all: say it, in its place
+                offer, self.offer = self.offer, ""
+                self._say(offer)
+            if closers.is_offer(s) and self.n_sentences:
+                self.offer = s  # said only if something follows it; on the end it's dropped
+                return
             if closers.is_narration(s):  # "let me search deeper": not said, just get on with it
                 self.dropped_filler += 1
                 return
@@ -278,6 +285,9 @@ class SpeechStream:
         if capped and self._capping and self.cap and self.n_sentences >= self.cap:
             self.held.append(s)
             return
+        self._say(s)
+
+    def _say(self, s: str) -> None:
         self.n_sentences += 1
         if self.n_sentences == 1 and self.timer:
             self.timer.mark("first_sentence")

@@ -96,6 +96,9 @@ DEFAULTS: dict[str, Any] = {
         {"label": "Matthew de Tere", "pattern": "matt?hew.{0,4}de.?t[eè]rr?[eè]?"}],
     "groq_model": "openai/gpt-oss-120b",  # change in Settings if Groq retires it
     "groq_daily_calls": 300,  # stop leaning on Groq after this many calls a day (the free plan has limits)
+    "conversation_mode": True,  # after an answer, stay nearby for 3 minutes: his voice needs no "hey buddy"
+    "earshot_on": True,  # "did you hear that?": the last 5 minutes of speech, in memory only (earshot.py)
+    "smart_questions": True,  # "why", "how does", "plan this": Sonnet answers (about a second slower, and right more often)
     "head_start": True,  # begin on the answer during the end-of-speech wait; thrown away if they carry on talking
     # Stage 4: only short, plain commands are answered by rule; everything else is Claude's. Off: the old way.
     "one_brain": True,
