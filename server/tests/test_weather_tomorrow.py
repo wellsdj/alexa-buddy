@@ -4,7 +4,7 @@ import asyncio
 import time
 
 from buddy import intents
-from buddy.brain import MISMATCH, Brain, Conversation
+from buddy.brain import Brain, Conversation
 from tests.fakes import claude_message, claude_text
 from tests.test_llm_brain import make_brain
 
@@ -30,9 +30,9 @@ def test_reword_catches_an_answer_to_the_wrong_question(settings, apis, claude):
     settings.update({"reword_replies": True})
     brain = make_brain(settings, apis, claude)
     brain.weather_ready = (time.time(), "Right now it's 8 degrees and cloudy.")
-    claude.script = [claude_message(claude_text(MISMATCH)),  # the reword spots it doesn't fit
-                     claude_message(claude_text("Tomorrow looks dry, around 9 degrees."))]
-    # "this morrow" isn't a word Buddy can repair, so the quick path answers today: the check must catch it.
+    claude.script = [claude_message(claude_text("Tomorrow looks dry, around 9 degrees."))]
+    # "this morrow" isn't a word Buddy can repair. Only the plainest weather question gets the ready-made answer; this one
+    # goes to Claude, who has the week's forecast.
     r = asyncio.run(brain.handle("what's the weather like for this morrow then", Conversation()))
     assert r.text == "Tomorrow looks dry, around 9 degrees."
     assert "understand" not in r.text.lower() and "sorry" not in r.text.lower()

@@ -41,6 +41,7 @@ DEFAULTS: dict[str, Any] = {
     "music_folder": "",  # the tracks Buddy plays (music.py); empty = "Buddy Music" in your home folder
     "music_volume": 100,  # music on its own, 0-100, on top of Buddy's volume
     "alarm_sounds_folder": "",  # empty = look for a "sounds for buddy alarm" folder (Desktop, Documents...)
+    "alarm_sound_picked": False,  # they've chosen a sound once, so it isn't asked every time
     "default_alarm_sound": 1,  # used when you don't pick one (0 = the desk unit's beeps)
     "strip_leds": 15,  # LEDs on the strip behind the grille (count them after cutting)
     "strip_brightness": 70,  # 0-255

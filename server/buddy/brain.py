@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
-from .dates import spoken_dates
+from .dates import asks_the_date, spoken_dates
 from .groq import small_text
 from . import closers, reword, personality, chats, headstart, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing
 from .alarms import DAY_NAMES, AlarmStore
@@ -49,7 +49,9 @@ HARD = re.compile(
     r"\bwhat happens (?:if|when)\b|\bwhat if\b|\bhow (?:do|does|did|can|would) \w+(?: \w+){0,5} (?:work|happen|know|decide|compare)\b|"
     r"\bdifference between\b|\bcompare\b|\bwhich (?:is|one is|one's|would be) (?:better|best|faster|safer)\b|"
     r"\bhelp me (?:plan|decide|understand|work|revise|write|think)\b|\bbest way to\b|\bwhat order\b|\bpros and cons\b|"
-    r"\b(?:is|are) (?:he|she|it|that|they) (?:right|true|wrong)\b|\bwork out\b|\bmake sense\b|\b(?:solve|equation|proof|argue)\b", re.I)
+    r"\b(?:is|are) (?:he|she|it|that|they) (?:right|true|wrong)\b|\bwork out\b|\bmake sense\b|\b(?:solve|equation|proof|argue)\b|"
+    r"\bwrite (?:me )?(?:a|an|my) (?:\w+ )?(?:essay|speech|letter)\b|\bplan (?:my|our|a|out)\b|\b(?:revision|training) (?:plan|timetable)\b|"
+    r"\bthink (?:hard|harder|carefully|properly)\b|\bcosts? .{2,30} more than\b", re.I)
 
 ASKS_TOO = re.compile(r"\b(tell me|let me know|do i|have i|am i|is there|are there|what'?s?|how|when)\b", re.I)
 
@@ -315,7 +317,8 @@ LONGEST_ANSWER = 2000
 # The quick version (setting fast_haiku): shorter, and split so the fixed part (with the tool list) is
 # cached by Anthropic between turns. Only the part that changes (time, weather, memories) is sent fresh.
 SYSTEM_STATIC = """You are {name}, {user_ref} voice assistant and a friend, not a gadget. Everything you say is spoken aloud.
-{VOICE}- Answer in one or two short spoken sentences; go longer only when asked, and then give it in full without \
+{VOICE}- The answer comes first, in as few words as it takes: a fact is one short sentence, then stop. Two or three \
+sentences to explain something; go longer only when asked, and then give it in full without \
 remarking on its length. No markdown, lists, emojis or links.
 - Tasks (alarms, timers, reminders, volume, weather, quick facts): do it and confirm in a few words, e.g. "Done, alarm's \
 set for 7." No follow-up offers.
@@ -333,10 +336,10 @@ before anything final. Accounts they tell you (save_account) sign you in by them
 or doubt it). Never search the web about their lessons, use it for "what's my day" and "what have I \
 got tomorrow". Say it just as it comes back (form, then period one to five, subjects only): no times, rooms or \
 teachers, and the week letter exactly as given (never "week A or B"). Don't offer to read more. Use the school portal only for homework.
-- Homework: only ever talk about homework due tomorrow or later, never anything due today or in the past.
+- Homework: only what's due tomorrow or later, never today or the past.
 - Their school portal, Bromcom: homework coming up and what their day is (school). If they ask you to keep them \
 on top of homework, check it, then set reminders for each piece before it's due.
-- Recognise people by voice, carry on after being interrupted, think harder about tricky things (think_harder).
+- Recognise people by voice, carry on after being interrupted.
 Places: they live in Richmond, London (UK). Anything local ("Richmond", "near me", tennis courts, shops) means \
 there: never somewhere else with the same name. Their tennis is at the Pensford courts on ClubSpark: for tennis \
 use go_online straight away, never web_search.
@@ -347,29 +350,29 @@ use it; don't swap in something else or add extra steps.
 You do these things yourself, confidently: say "I'm checking" or "I've checked", never "I've asked the portal" \
 or "the tool says". Don't second-guess your own results out loud or ask whether to check again: if you're unsure, \
 quietly check, then just give the answer.
-Be persistent: if one way doesn't work, try another (a different search, another site, a different tool) before \
-saying you couldn't, and then say what you tried.
+If one way doesn't work, try another before saying you couldn't, then say what you tried.
 Tools:
 - Use them for alarms, timers, reminders, weather, memory, volume, music and changing your voice. Times are 24h \
 HH:MM local.
-- Alarms are yours: never say one "was never set". To change one: change_alarm, with its id from the "Set right now" list.
+- Never say an alarm "was never set". To change one: change_alarm, with its id from the "Set right now" list (never say an id).
 - Earlier chats: every conversation is saved. If they mention something you can't see here or in your memories, call past_chats before saying you don't remember.
 - Going online: call go_online straight away with what they said. They don't need to give an exact address: a \
 name like "ClubSpark" or "a tennis court booking site near me" is enough, it finds the site itself.
-- Use the whole conversation (older parts summarised in the notes): never ask for what they already said; carry \
-over details (day, time, names); a short reply answers your last question. Speech recognition mishears: if a word \
+- Use the whole conversation: never ask for what they already said; carry over details (day, time, names); a short \
+reply answers your last question. Speech recognition mishears: if a word \
 looks odd, go with what fits ("just a day" after "which day?" = "just today").
 - A missing detail that's nowhere in the conversation: ask one short question, ending with a question mark.
 - "Remember ..." means remember. A preference, a rule for you or a fact about them: call remember straight away, \
 say "Got it"; never ask "shall I save that?". Forget/update_memory use the memory's id. Ask before clear_memory; \
 call it with confirmed=true only after a yes.
-- News, sport, prices, opening hours or anything recent: web_search (you've already said "one sec, I'll check").
-- Advice, planning, tricky explanations, longer writing: think_harder (you say "one sec" first).
-- When a look-up is clearly what they want, do it in this turn and give the answer: never "I'm checking", never "want me \
-to check?". If they say yes to something you offered, do that thing now.
+- News, sport, prices, opening hours or anything recent: web_search, with no words before it. What you know is a year or \
+more old, so "latest", "last" and "who won" always need it: look first, never guess and then check.
+- Advice, plans and tricky questions: answer them yourself, now. No "let me think" first.
+- A look-up they clearly want: do it in this turn and give the answer, never "I'm checking" or "want me to check?". A yes \
+to your offer: do it now.
 - Money in another currency, and sums: convert. One number, not a range. Asked again, say it another way.
 - "Every day", "each Monday", "on school days": set the repeat. "Did my alarm go off?", "why is there an 8 PM alarm?": \
-list_alarms with history, then say only what it shows.
+it's in "What happened to them lately" (older: list_alarms with history). Say only what that shows.
 - Comparing things: look each one up in the same step (several web_search calls at once), give the winner first and why, \
 and name any figure you couldn't get.
 - About yourself: speed, settings, voice credits: get_settings; which model answered, what you're made of, costs: \
@@ -377,7 +380,7 @@ about_me (never guess). change_setting only when asked or after a yes; say what 
 another model: choose_model.
 - Never say you did something unless a tool confirmed it. If a tool finds nothing, try another way before giving up.
 - Wanting you to stop or go away entirely: go_quiet. Dropping one subject: drop_topic, then carry on.
-- When you use a tool, you may say a brief sentence first. If no tool can do what they asked, say so instead of \
+- Use tools without a word before them: what was done gets said for you. If no tool can do what they asked, say so instead of \
 guessing. Do not include internal or system XML tags in your response.
 Hearing:
 - What the user says reaches you through speech-to-text, which often gets words wrong. If a word is odd or \
@@ -392,7 +395,7 @@ what you remember and how things stand. Use it, never mention it or read it out.
 - "[[note ...]]" lines are private notes about earlier turns: use them, never read or write one, and say only your \
 answer, never your working. Trust \
 your earlier answers, above all fact-checked ones, unless the user shows they were wrong.
-- If something goes wrong, be relaxed and kind about it, say what you can do instead, and keep it short."""
+- If something goes wrong, be kind and brief about it, and say what you can do instead."""
 SYSTEM_STATIC = SYSTEM_STATIC.replace("{VOICE}", personality.VOICE)  # the voice is shared with the Groq small-talk helper
 
 SYSTEM_DYNAMIC = """Now: {now}. Home: {place}.
@@ -406,8 +409,8 @@ CANCEL_JOB = re.compile(r"\b(cancel|stop|forget|never ?mind|abort|scrap|leave)\b
                         r"( that| it)?( please)?\W*$")
 # The weather for right now or tomorrow in so many words: the quick answer always fits, so it's said at once. Anything
 # else about the weather is checked against the question first (REWORD).
-PLAIN_WEATHER = re.compile(r"^\W*(?:(?:hey|anybody|buddy|body|so|okay|ok|um+|uh+|and|thanks|can you|please)\b\W*)*"
-                           r"(?:tell me |what's |whats |what is |how's |how is )(?:the )?weather(?: like)?"
+PLAIN_WEATHER = re.compile(r"^\W*(?:(?:hey|anybody|buddy|body|so|okay|ok|um+|uh+|and|thanks|can you|please|i want you to|just)\b\W*)*"
+                           r"(?:will it rain|(?:tell me |what's |whats |what is |how's |how is )*(?:the )*weather(?: is)?(?: going to be)?(?: like)?)"
                            r"(?: (?:today|right now|now|outside|tomorrow))?\W*$", re.I)
 # Words on their own that are almost never a request: heard by accident.
 STRAY_WORDS = {"um", "umm", "uh", "uhh", "er", "erm", "hmm", "hm", "mm", "mmm", "ah", "oh", "ooh", "okay", "ok",
@@ -441,9 +444,11 @@ def drop_notes(text: str) -> str:
     return NOTE_ECHO.sub("", text or "")
 
 
-def speakable(text: str, limit: int = 900) -> str:
-    t = spoken_dates(re.sub(r"https?://\S+", "", drop_notes(text)))
+def speakable(text: str, limit: int = 900, dates: bool = True) -> str:
+    t = re.sub(r"https?://\S+", "", drop_notes(text))
+    t = spoken_dates(t) if dates else t
     t = re.sub(r"```.*?```", "", t, flags=re.S)
+    t = re.sub(r"\b(alarm|timer|reminder)s? (?:id |number )?\(?(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{4}\)?(?!\w)", r"\1", t, flags=re.I)  # its code
     t = re.sub(r"\*\*|__|`|#+\s*|^\s*[-*•]\s+", "", t, flags=re.M)
     t = re.sub(r"\[(.*?)\]\(.*?\)", r"\1", t)
     t = re.sub(r"[\U0001F300-\U0001FAFF☀-➿]", "", t)
@@ -537,6 +542,8 @@ class Brain(Skills):
         if not text:
             return Reply("", intent="empty")
         ctx["said"] = text
+        if ctx.get("speech") is not None:
+            ctx["speech"].trim_dates = not asks_the_date(text)
         reply = await self._pending(text, conv, ctx)
         if reply is None and homework.ASKING.search(text):
             reply = self._homework_news()
@@ -564,7 +571,7 @@ class Brain(Skills):
             reply = Reply(random.choice(["Okay, stopped.", "Done, I've stopped that.", "Stopped."]), intent="online")
         if reply is None:
             intent = intents.match(text, self.now(), {"ringing": ctx.get("ringing"), "pager": conv.pager is not None})
-            if intent and one and not intents.instant(intent.name, text):
+            if intent and one and (not intents.instant(intent.name, text) or self._weather_for_claude(intent, text)):
                 intent = None
             if intent and intent.name not in ("off", "stop", "snooze") and not await self._mine(ctx):
                 return Reply("", intent="not_for_you")
@@ -621,7 +628,8 @@ class Brain(Skills):
                 ctx["check_later"] = True  # already being said: check it straight after (check_after)
             else:
                 reply = await self._make_sure(text, conv, ctx, reply)
-        reply.text = speakable(reply.text, 1400 if reply.intent == "llm_deep" else 900)
+        reply.text = speakable(reply.text, 1400 if reply.intent == "llm_deep" else 900,
+                               dates=not asks_the_date(text))
         if reply.text and reply.intent in REWORD and not PLAIN_WEATHER.match(text) and self.settings["reword_replies"]:
             reworded = await self._reword(text, reply.text)
             if reworded is None:
@@ -859,8 +867,8 @@ class Brain(Skills):
             if n and 1 <= n <= len(names):
                 if p.get("id"):
                     self.alarms.set_sound(p["id"], n)
-                else:
-                    self.settings.update({"default_alarm_sound": n})
+                if not p.get("id") or not self.settings["alarm_sound_picked"]:
+                    self.settings.update({"default_alarm_sound": n, "alarm_sound_picked": True})  # their usual from now on
                 return Reply(random.choice([f"Sound {_WORDS[n]} it is.", f"Lovely, sound {_WORDS[n]}.",
                                             f"Done, sound {_WORDS[n]}."]), intent="alarm_sound")
             self.alarms.set_sound(p["id"], int(self.settings["default_alarm_sound"]))
@@ -1093,6 +1101,8 @@ class Brain(Skills):
         now = time.time()
         rows = [f"{x.id}: {self.alarms.describe(x, now)}" for x in self.alarms.list()[:20]]
         out = "Set right now: " + ("; ".join(rows) if rows else "nothing") + "."
+        if self.alarms.history(2):
+            out += " What happened to them lately: " + "; ".join(self.alarms.history_text(2).split("; ")[-6:]) + "."
         if self.missed:
             out += (" They missed (it's said for you after this answer, so bring it up only if they ask): "
                     + "; ".join(self.missed) + ".")
@@ -1269,6 +1279,12 @@ class Brain(Skills):
         return messages
 
     # ---------- a head start (headstart.py) ----------
+    def _weather_for_claude(self, intent, text: str) -> bool:
+        """"Do I need a coat tomorrow?": Claude has the week's forecast in front of it, so it answers the question itself.
+        (The ready-made weather, reworded by a second model to fit, took longer and fitted worse.)"""
+        return (intent.name == "weather" and not PLAIN_WEATHER.match(text) and not intent.args.get("place")
+                and getattr(self.llm, "ready", lambda: False)())
+
     def _for_claude(self, text: str, conv: Conversation) -> bool:
         """Will this line go to Claude? (Only looks: the quick rules, the coder's questions and small talk don't need it.)"""
         if (conv.pending or not text or len(text.split()) < 3 or THINK_REQUEST.search(text) or intents.wants_off(text)
@@ -1278,7 +1294,8 @@ class Brain(Skills):
         if self.online and self.online.busy and CANCEL_JOB.search(text.lower()):
             return False
         intent = intents.match(text, self.now(), {"pager": conv.pager is not None})
-        if intent and (not self.settings["one_brain"] or intents.instant(intent.name, text)):
+        if intent and (not self.settings["one_brain"] or intents.instant(intent.name, text)) \
+                and not self._weather_for_claude(intent, text):
             return False
         return not (intents.plain(text) and QUICK_WORDS.search(text))
 
@@ -1319,7 +1336,9 @@ class Brain(Skills):
         """The tools Claude sees: all of them, always in the same order, with the reuse marker on the last one. (They
         used to come and go in groups. Every change threw away Anthropic's saved copy of the whole prompt, and a tool
         that wasn't showing cost an extra round to fetch. Read from the saved copy, all of them cost less than that.)"""
-        base = TOOLS if allow_think else [t for t in TOOLS if t["function"]["name"] != "think_harder"]
+        # 22 Dec 2026: think_harder is no longer offered. It answered twice over ("that's advice, so I'll think it through.
+        # One sec.") for what HARD now sends straight to the better model.
+        base = [t for t in TOOLS if t["function"]["name"] != "think_harder"]
         if not self.settings["sci_fi"]:
             base = [t for t in base if t["function"]["name"] not in SCIFI_TOOLS]
         if not self.settings["texting_on"]:

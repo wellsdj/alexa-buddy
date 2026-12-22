@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
 import threading
 import time as _time
@@ -210,6 +211,9 @@ class AlarmStore:
     def add_timer(self, seconds: int, label: str = "", now: float | None = None, kind: str = "timer") -> Alarm:
         if seconds <= 0 or seconds > 24 * 3600:
             raise ValueError("timer must be between 1 second and 24 hours")
+        if re.fullmatch(r"(?:\W*(?:\d+|a|an|half|and|one|two|three|four|five|six|seven|eight|nine|ten|[a-z]+teen|[a-z]+ty|eleven|twelve|"
+                        r"hours?|minutes?|mins?|seconds?|secs?|timer))+\W*", label or "", re.I):
+            label = ""  # "five minutes": that's the length, not a name ("Five minutes timer set for 5 minutes")
         now = now if now is not None else _time.time()
         with self._lock:
             a = Alarm(id=self._new_id(), kind=kind, label=label.strip(), at=now + seconds, duration=seconds)
@@ -361,6 +365,12 @@ class AlarmStore:
         article = "an" if name[0].lower() in "aeiou" else "a"
         return f"{article} {name} for {spoken_time(when)} {day}"
 
+    @staticmethod
+    def _to_do(label: str) -> str:
+        """The label as it's said in "I'll remind you to ...": "Ring the dentist" -> "ring the dentist"."""
+        first = label.split(" ", 1)[0]
+        return label[:1].lower() + label[1:] if first[1:].islower() and "'" not in first else label
+
     def confirm_text(self, a: Alarm, now: float | None = None) -> str:
         now = now if now is not None else _time.time()
         if a.kind == "timer":
@@ -378,7 +388,7 @@ class AlarmStore:
                          " The first one is tomorrow." if d == today + timedelta(days=1) else
                          f" The first one is {DAY_NAMES[d.weekday()]}.")
             if a.kind == "reminder":
-                return f"Okay, I'll remind you to {a.label} at {t} {describe_days(a.days)}.{first}"
+                return f"Okay, I'll remind you to {self._to_do(a.label)} at {t} {describe_days(a.days)}.{first}"
             if a.kind == "check":
                 return f"Okay, I'll check that at {t} {describe_days(a.days)}, and only say something if there's something to tell you.{first}"
             return f"Alarm set for {t} {describe_days(a.days)}.{first}"
@@ -389,10 +399,10 @@ class AlarmStore:
             else f"{DAY_NAMES[when.weekday()]} the {ordinal(when.day)}")
         left = human_duration(a.at - now)
         if a.kind == "reminder":
-            return f"Okay, I'll remind you to {a.label} at {spoken_time(when)} {day}."
+            return f"Okay, I'll remind you to {self._to_do(a.label)} at {spoken_time(when)} {day}."
         if a.kind == "check":
             return f"Okay, I'll check that at {spoken_time(when)} {day}, and tell you if there's anything."
-        return f"Alarm set for {spoken_time(when)} {day}. That's {left} from now."
+        return f"Alarm set for {spoken_time(when)} {day}."
 
     # ---------- changes ----------
     def cancel(self, alarm_id: str) -> Alarm | None:

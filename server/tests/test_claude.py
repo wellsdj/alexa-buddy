@@ -97,7 +97,7 @@ def test_web_search_reports_failure_in_words(settings, claude):
     llm = ClaudeLLM(settings, claude.client())
     claude.script = [claude_message(claude_text("Arsenal won 2-1 "), claude_text("on Saturday."))]
     assert run(llm.web_search("arsenal score")) == "Arsenal won 2-1 on Saturday."
-    assert claude.requests[0]["tools"][0]["type"] == "web_search_20260209"  # (searches run on Sonnet now)
+    assert claude.requests[0]["tools"][0]["type"] == "web_search_20250305"  # (the newer one skims and missed the answer)
     claude.script = [claude_error(500, "api_error", "boom"), claude_error(500, "api_error", "boom")]
     assert run(llm.web_search("arsenal score")) == "Web search isn't available right now."
 

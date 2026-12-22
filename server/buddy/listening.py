@@ -89,7 +89,8 @@ class ContextJudge:
             return self._verdict(True, "a quick command right after Buddy spoke")
         return self._verdict(bool(DIRECT.search(t)), "phrase rules")
 
-    async def addressed(self, text: str, last_reply: str = "", since_reply_s: float = 1e9) -> bool | None:
+    async def addressed(self, text: str, last_reply: str = "", since_reply_s: float = 1e9,
+                        quick: bool = False) -> bool | None:
         """Ask Claude whether it was said to Buddy. None if it can't tell in time (no key, slow, error)."""
         if not self.llm or not getattr(self.llm, "ready", lambda: True)():
             return None
@@ -108,7 +109,8 @@ class ContextJudge:
         msgs = [{"role": "system", "content": ADDRESSED_PROMPT.format(name=name, user=user)},
                 {"role": "user", "content": "\n".join(lines)}]
         try:
-            res = await asyncio.wait_for(self.llm.chat(msgs, tier="judge", json_mode=True, max_tokens=30), timeout=3.5)
+            res = await asyncio.wait_for(self.llm.chat(msgs, tier="fast" if quick else "judge", json_mode=True, max_tokens=30,
+                                                      kind="check"), timeout=3.5)
             m = re.search(r"\{.*\}", res.content or "", re.S)
             value = json.loads(m.group(0)).get("for_buddy") if m else None
         except Exception as e:  # noqa: BLE001 - never lose a turn over this check
@@ -148,9 +150,19 @@ def trails_off(text: str) -> bool:
     return bool(_DANGLING.search(t))
 
 
+# "...so what's that each?", "My mate says X. Is he right?": the asking comes at the end.
+_ENDS_ASKING = re.compile(r"(?:^|[.,;!?]\s*|\b(?:so|and|but|pounds|pence|minutes|hours)\s+)(?:what|what's|whats|how|which|why|when|where|who|"
+                          r"is (?:he|she|it|that|this)|are (?:they|those)|should i|can you|could you)\b[^.?!]*\?$", re.I)
+
+
 def plainly_a_request(text: str) -> bool:
     """After "hey buddy": a question or an instruction. No need to ask Claude whether it was meant for Buddy."""
     return bool(_REQUEST.match(text.strip()))
+
+
+def ends_asking(text: str) -> bool:
+    """A story that ends in a question ("Four of us had a 54 pound bill, what's that each?")."""
+    return bool(_ENDS_ASKING.search(text.strip()))
 
 
 def finished(text: str, asked: bool = False) -> bool:

@@ -33,7 +33,8 @@ def repeat_of(a: dict, ctx: dict) -> str | None:
 class AlarmSkill:
     TOOLS = [
         {"type": "function", "function": {
-            "name": "set_alarm", "description": "Set an alarm (rings until stopped).",
+            "name": "set_alarm", "description": "Set an alarm (rings until stopped). Only when they say alarm or wake me: "
+            "\"remind me\" is set_reminder, whatever the time.",
             "parameters": {"type": "object", "properties": {
                 "time": {"type": "string", "description": "24h local time HH:MM"},
                 "repeat": {"type": "string", "description": "none, daily, weekdays, weekends, or days like 'mon,wed'"},
@@ -108,6 +109,8 @@ class AlarmSkill:
             self.alarms.set_sound(al.id, 1)
             return ""
         self.alarms.set_sound(al.id, int(self.settings["default_alarm_sound"]))  # until they answer
+        if self.settings["alarm_sound_picked"]:
+            return ""  # they've picked before: that's the one, without asking every time ("use sound two" still works)
         conv.pending = {"intent": "alarm_sound", "id": al.id}
         options = [_WORDS[i] for i in range(1, min(len(names), 9) + 1)]
         return f"Which alarm sound, {', '.join(options[:-1])} or {options[-1]}?"
@@ -133,6 +136,9 @@ class AlarmSkill:
         return head + body + "." + more
 
     async def tool_set_alarm(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
+        what = a.get("then") or a.get("label")
+        if what and self._meant_a_reminder(conv, ctx):
+            return await self.tool_set_reminder({**a, "text": what}, conv, ctx)
         al = self.alarms.add_alarm(a["time"], repeat_of(a, ctx), a.get("label", ""), a.get("date") or None)
         c = self.alarms.confirm_text(al)
         if a.get("then"):
@@ -148,10 +154,17 @@ class AlarmSkill:
         c = self.alarms.confirm_text(al)
         return f"ok id={al.id}", c, []
 
+    @staticmethod
+    def _meant_a_reminder(conv: Conversation, ctx: dict) -> bool:
+        """"Remind me about something." "When?" "Eight, ring the dentist.": that's a reminder, not an alarm to wake up to."""
+        said = [ctx.get("said") or ""] + [t.get("content", "") for t in conv.history[-3:] if t.get("role") == "user"]
+        said = " ".join(x for x in said if isinstance(x, str)).lower()
+        return "remind" in said and not re.search(r"\balarm|\bwake|\bget me up", said)
+
     async def tool_set_reminder(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
         if a.get("in_seconds"):
             al = self.alarms.add_reminder_in(int(a["in_seconds"]), a["text"])
-            c = f"Okay, I'll remind you to {a['text']} in {human_duration(int(a['in_seconds']))}."
+            c = f"Okay, I'll remind you to {self.alarms._to_do(a['text'])} in {human_duration(int(a['in_seconds']))}."
         elif a.get("time"):
             al = self.alarms.add_alarm(a["time"], repeat_of(a, ctx), a["text"], a.get("date") or None,
                                        kind="reminder")
@@ -188,7 +201,7 @@ class AlarmSkill:
             rows = "; ".join(f"{x.id}: {self.alarms.describe(x, now)}" for x in self.alarms.list()) or "nothing is set"
             return f"error: no alarm with that id. What is set: {rows}", "", []
         said = self.alarms.confirm_text(al)
-        c = f"Done, {said[:1].lower()}{said[1:]}"
+        c = said if al.kind == "reminder" else f"Done, {said[:1].lower()}{said[1:]}"
         return f"ok id={al.id}: {c}", c, []
 
     async def tool_cancel_alarm(self, a: dict, conv: Conversation, ctx: dict) -> tuple[str, str, list]:
@@ -227,6 +240,26 @@ class AlarmSkill:
         a = it.args
         n = it.name
         return Reply(self._list_alarms_spoken(a.get("kind")), intent=n)
+
+    async def intent_timer_left(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        now = time.time()
+        timers = [x for x in self.alarms.list() if x.kind == "timer" and x.at > now]
+        if len(timers) != 1:
+            return None
+        left = int(timers[0].at - now)
+        left = left if left < 90 else round(left / 60) * 60 if left % 60 in (*range(0, 6), *range(55, 60)) else left // 5 * 5
+        return Reply(f"{human_duration(left)[:1].upper()}{human_duration(left)[1:]}.", intent=it.name)
+
+    async def intent_cancel_that(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
+        """"Cancel that", just after setting something: that thing. Anything less clear is Claude's to work out."""
+        mine = [x for x in self.alarms.list() if it.args["what"] in ("that", "it", "one") or x.kind == it.args["what"]]
+        new = [x for x in mine if time.time() - (x.created or 0) < 180]
+        pick = new[-1:] if new else [x for x in mine if x.kind == "timer"] if it.args["what"] == "timer" else []
+        if len(pick) != 1 or (self.online and self.online.busy):
+            return None
+        self.alarms.cancel(pick[0].id)
+        return Reply(f"{pick[0].kind.capitalize() if pick[0].kind != 'check' else 'That'}{'' if pick[0].kind != 'check' else ' is'} "
+                     f"cancelled.", intent=it.name)
 
     async def intent_alarm_cancel_all(self, it: intents.Intent, conv: Conversation, ctx: dict) -> Reply | None:
         a = it.args
@@ -268,6 +301,6 @@ class AlarmSkill:
         n = it.name
         if "seconds" in a:
             al = self.alarms.add_reminder_in(a["seconds"], a["text"])
-            return Reply(f"Okay, I'll remind you to {a['text']} in {human_duration(a['seconds'])}.", intent=n)
+            return Reply(f"Okay, I'll remind you to {self.alarms._to_do(a['text'])} in {human_duration(a['seconds'])}.", intent=n)
         al = self.alarms.add_alarm(a["time"], a.get("repeat") or None, a["text"], a.get("date"), kind="reminder")
         return Reply(self.alarms.confirm_text(al), intent=n)

@@ -11,7 +11,7 @@ def test_the_prompt_says_alarms_are_buddys_own_and_gone_ones_are_gone(settings, 
     brain = make_brain(settings, apis, claude)
     static, dynamic = asyncio.run(brain.system_parts())
     text = static + dynamic
-    assert "never say one \"was never set\"" in text
+    assert "Never say an alarm \"was never set\"" in text
     assert "To change one: change_alarm" in text  # (it keeps the sound and the rest; "cancel, set anew" lost them)
 
 

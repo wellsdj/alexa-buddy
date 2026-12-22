@@ -67,6 +67,8 @@ class WebSkill:
         if home and re.search(r"\b(near|nearby|local|richmond|kew|twickenham|my area|round here)\b", q, re.I) \
                 and "london" not in q.lower() and "uk" not in q.lower():
             a["query"] = f"{q} ({home}, UK)"  # their Richmond, not the one in Virginia
+        if re.search(r"\b(?:last|latest|newest|most recent|current|currently|now|this year|won)\b", q, re.I) and not re.search(r"\b(?:1[89]|20)\d\d\b", q):
+            a["query"] += f" (the most recent as of {self.now():%B %Y})"  # (it answered with the World Cup before last)
         await say_while(ctx, "search")
         with timing.span("search"):
             found = await self.llm.web_search(a.get("query", ""))

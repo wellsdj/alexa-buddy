@@ -200,6 +200,7 @@ MISHEARD = [
     (re.compile(r"\b(?:to|2|tu)[ -]?mor+o[wh]?\b|\btomor+[ -]?r?ow\b|\btmrw\b|\btmr\b", re.I),
      "tomorrow"),
     (re.compile(r"\bto[ -]?nite\b", re.I), "tonight"),
+    (re.compile(r"\bhow wrong (is|'s|have)\b(?=.*\bleft\b)", re.I), r"how long \1"),
 ]
 
 
@@ -245,9 +246,12 @@ _NOT_PLAIN = re.compile(r"\b(not|don'?t|never|but|instead|actually|because|unles
 PLAIN_WORDS = 14
 
 
+_LEAD_IN = re.compile(r"^\W*(?:(?:and|also|so|okay|ok|right|um+|uh+|actually|now|then)\b\W*)+", re.I)
+
+
 def plain(text: str) -> bool:
     """One short, straightforward thing, with nothing in it that could change what it means."""
-    t = strip_wake(text.strip())
+    t = _LEAD_IN.sub("", strip_wake(text.strip()))
     return (len(t.split()) <= PLAIN_WORDS and not _NOT_PLAIN.search(t)
             and len([s for s in re.split(r"[.?!]+(?:\s|$)", t) if len(s.split()) > 1]) <= 1)
 
@@ -261,6 +265,8 @@ _ABOUT = r"^(?:did|does|do|who|whose|why|how|when|what|what's|which|is|isn't|was
          r"\b(?:says?|said|thinks?|reckons?|told|went|rang|recurring|invented|(?:is|are) (?:he|she|it|that|they) right)\b"
 _NOT_A_COMMAND = {
     "alarm": _ABOUT, "alarm_needs_time": _ABOUT, "alarm_in": _ABOUT, "timer": _ABOUT, "reminder": _ABOUT,
+    "alarm_list": r"\b(?:happened|happen|went|gone|go off|did|didn't|why|yesterday|last|earlier|loud|sound)\b",
+    "timer_left": r"\b(?:film|movie|match|game|lesson|battery|song|holidays?|school|term)\b",
     "time": r"\b(?:difference|zones?|of|machine|travel|signature|between)\b",
     "date": r"\b(?:of|for|between|night|idea)\b",
     "weather": r"\b(?:mars|moon|venus|jupiter|saturn|sun|space|planets?|films?|movies?|songs?|games?|fake|forecasters?|worst|"
@@ -670,6 +676,13 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
     vol = _volume(t)
     if vol:
         return vol
+    m = re.fullmatch(r"(?:what'?s|what is|how much is|convert) (?:£|\$|€)?(\d+(?:\.\d+)?) ?(\w+?)s? (?:in|to|into) (\w+?)s?(?: please)?",
+                     _digits(t).replace("us dollar", "dollar"))
+    if m and m.group(2) in _MONEY and m.group(3) in _MONEY:
+        return Intent("money", {"amount": float(m.group(1)), "from": _MONEY[m.group(2)], "to": _MONEY[m.group(3)]})
+    sum_ = _sum(t)
+    if sum_:
+        return Intent("sum", {"sum": sum_})
 
     if re.search(r"\bwhat('?s| is) the time\b|\bwhat time is it\b|\bwhat time('?s| is) it\b|^time$", t):
         return Intent("time")
@@ -691,6 +704,12 @@ def match(text: str, now: datetime, context: dict | None = None) -> Intent | Non
         return Intent("alarm_list", {"kind": kind})
     if re.search(r"\bhow (long|much time)\b.*\b(left|remaining)\b|\btime left\b", t) and "timer" in t:
         return Intent("alarm_list", {"kind": "timer"})
+    if re.fullmatch(r"how (?:long|much time|much)(?: is|'s| has| have)? ?(?:(?:it|i|we)(?:'ve| have)? ?)?(?:got )?(?:left|to go)"
+                    r"(?: on (?:it|that|the timer|my timer))?(?: now)?", t):
+        return Intent("timer_left")  # (only if one timer is running; otherwise it's a question for Claude)
+    if re.fullmatch(r"(?:no |oh )?(?:cancel|delete|scrap|stop|forget|undo) (?:that|it|the timer|that timer|my timer|"
+                    r"that alarm|that reminder|that one)", t):
+        return Intent("cancel_that", {"what": t.rsplit(" ", 1)[-1]})
     m = re.fullmatch(r"(cancel|delete|remove|clear|turn off) (all )?(of )?(my |the )?(alarms|timers|reminders)", t)
     if m:
         return Intent("alarm_cancel_all", {"kind": m.group(5)[:-1]})
@@ -891,6 +910,35 @@ def _voice(t: str) -> Intent | None:
     return None
 
 
+_MONEY = {"dollar": "USD", "pound": "GBP", "quid": "GBP", "sterling": "GBP", "euro": "EUR", "yen": "JPY", "buck": "USD"}
+_NUM = r"(\d+(?:\.\d+)?)"
+_SUMS = ((rf"{_NUM} ?(?:percent|per cent|%) of (?:£|\$)?{_NUM}", "{1} * {0} / 100"),
+         (rf"{_NUM} (?:times|x|multiplied by) {_NUM}", "{0} * {1}"), (rf"{_NUM} (?:plus|add) {_NUM}", "{0} + {1}"),
+         (rf"{_NUM} (?:minus|take away|subtract) {_NUM}", "{0} - {1}"), (rf"{_NUM} (?:divided by|over) {_NUM}", "{0} / {1}"),
+         (rf"half of {_NUM}", "{0} / 2"), (rf"double {_NUM}", "{0} * 2"), (rf"{_NUM} squared", "{0} * {0}"))
+
+
+def _digits(t: str) -> str:
+    """"two hundred and forty" -> "240", "nought point nine" -> "0.9"."""
+    d = re.sub(r"\b(?:nought|zero) point (\d)", r"0.\1", words_to_digits(t))
+    d = re.sub(r"(\d+) point (\d+)\b", r"\1.\2", d)
+    d = re.sub(r"\b(\d{1,2}|a) thousand(?:(?: and)? (?=\d))?", lambda m: ("1" if m[1] == "a" else m[1]) + " thousand ", d)
+    d = re.sub(r"\b(\d{1,2}|a) hundred(?: and)?(?: (\d{1,2})\b)?",
+               lambda m: str((1 if m[1] == "a" else int(m[1])) * 100 + int(m[2] or 0)), d)
+    d = re.sub(r"(\d+) thousand\s+(?:and )?(\d{1,3})\b", lambda m: str(int(m[1]) * 1000 + int(m[2])), d)
+    return re.sub(r"(\d+) thousand ?", lambda m: str(int(m[1]) * 1000) + " ", d).strip()
+
+
+def _sum(t: str) -> str | None:
+    """A sum said out loud and nothing else ("what's 15 percent of 240"): the sum to work out."""
+    d = re.sub(r"^(?:what'?s|what is|what are|how much is|work out|do) ", "", _digits(re.sub(r"(\d),(\d{3})", r"\1\2", t)))
+    for pattern, sum_ in _SUMS:
+        m = re.fullmatch(pattern, d)
+        if m:
+            return sum_.format(*m.groups())
+    return None
+
+
 def _volume(t: str) -> Intent | None:
     t = re.sub(r"^(buddy|ok|okay|hey)[ ,]+|[ ,]+please$", "", t)
     m = re.fullmatch(r"(?:(?:that|it)(?:'?s| is)|the (?:music|song|sound)(?:'?s| is)|you(?:'?re| are)) "
@@ -918,6 +966,11 @@ def _volume(t: str) -> Intent | None:
     if m:
         word = m.group(1) or m.group(2) or m.group(3)
         return Intent("volume", {"delta": 2 if word in ("louder", "up") else -2})
+    # "turn it up to eight", "put it down to 3", "make it a five" (only with up/down/volume: "make it five" is a timer)
+    m = re.fullmatch(r"(?:turn|put|set|bring|crank|take|move) (?:it|that|the (?:music|song|sound|volume)|this)"
+                     r"(?: back)? (?:up|down) (?:to |at )(\d{1,2})", words_to_digits(t))
+    if m and int(m.group(1)) <= 10:
+        return Intent("volume", {"level": int(m.group(1))})
     # "volume 9", "go back to volume five", "I'm back to volume ten", "put the volume on three", "volume of 4"
     toks = words_to_digits(t).split()
     if "volume" in toks:
@@ -1012,6 +1065,8 @@ def _alarm(t: str, now: datetime) -> Intent | None:
         return None
     if re.search(r"\b(cancel|delete|remove|turn off|stop|disable|change|move|what|which|list|any)\b", t):
         return None
+    if re.search(r"\b(?:make|push|put|bring|shift) (?:my|the|that|this)\b.*\b(?:later|earlier|back|forward)\b", t):
+        return None  # "make my alarm half an hour later" changes one that's there
     if re.search(r"\bno alarms?\b|\b(did you|have you|didn'?t|don'?t(?! forget)|do not(?! forget))\b.*\b(alarm|wake)\b", t):
         return None  # Dec 2026: "No alarm." and "Did you set the alarm properly?" got "What time should I set it for?"
     digits = words_to_digits(t)

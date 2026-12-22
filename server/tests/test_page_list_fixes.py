@@ -69,9 +69,9 @@ def test_an_unbacked_claim_is_held_back_then_dropped():
     s.round_written()
     assert said(s) == []          # nothing about "added" has gone to the voice
     s.claim_gate.drop()
-    s.feed("Okay, adding it now. ")
+    s.feed("Good choice. ")
     s.round_written()
-    assert said(s) == ["Okay, adding it now."]
+    assert said(s) == ["Good choice."]
 
 
 def test_a_held_claim_is_said_once_the_tool_has_really_run():

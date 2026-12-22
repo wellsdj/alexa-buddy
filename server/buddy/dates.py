@@ -34,6 +34,11 @@ def _soon(day: str, month: str, today: date) -> int | None:
     return None
 
 
+def asks_the_date(text: str) -> bool:
+    """"What's the date?", "what date is Friday?": then "Tuesday the 15th of December" is the answer, not clutter."""
+    return bool(re.search(r"\bdate\b|\bwhat day of the month\b|\bthe how many\w*\b", text or "", re.I))
+
+
 def spoken_dates(text: str, today: date | None = None) -> str:
     today = today or date.today()
     t = text or ""

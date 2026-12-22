@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import datetime
 from dataclasses import dataclass, field
 
 try:
@@ -299,14 +300,18 @@ class ClaudeLLM:
     async def web_search(self, query: str) -> str:
         """Claude's own web search, answered in a few spoken sentences."""
         model = self.model("smart")
-        # The dynamic-filtering version runs on Sonnet and Opus; the basic one runs everywhere.
-        kind = "web_search_20260209" if ("sonnet" in model or "opus" in model) else "web_search_20250305"
+        # The plain search. The newer one has Claude write code to skim the results first: slower, and on 22 Dec 2026 it
+        # printed the first 1,500 letters, missed "Spain is the 2026 champion" below them and answered with 2022.
+        kind = "web_search_20250305"
         msgs: list[dict] = [{"role": "user", "content": query}]
         try:
             api = self._api()
             for _ in range(3):
                 r = await api.messages.create(
-                    model=model, max_tokens=4096, system=SEARCH_SYSTEM, messages=msgs,
+                    model=model, max_tokens=4096, messages=msgs,
+                    system=f"{SEARCH_SYSTEM}\nToday is {datetime.now():%A %d %B %Y}. \"Last\" or \"latest\" means the most recent "
+                           "one before today: search for that, with the year in it, and "
+                           "don't trust what you remember. Give only the answer: never what you didn't search for.",
                     tools=[{"type": kind, "name": "web_search", "max_uses": 3}],
                     output_config={"effort": "low"})
                 spend.get(self.settings).record(model, r.usage.model_dump(exclude_none=True), "search")

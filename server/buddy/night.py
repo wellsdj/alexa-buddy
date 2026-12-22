@@ -24,7 +24,7 @@ def plan(hour: int, volume: int, saved: int, level: int, start: int, end: int, m
     if saved < 0:
         return volume, -1
     steps = ((hour - end) % 24 * 60 + minute) // STEP_MIN
-    now, before = min(saved, level + steps), min(saved, level + max(0, steps - 1))
-    if volume not in (now, before) and not (volume == level and steps):  # (level: Buddy was off for a while)
+    now = min(saved, level + steps)
+    if not level <= volume <= now:  # (anything in between is a step missed while the Mac slept: catch up)
         return volume, -1  # you've changed it since
     return (now, -1) if now >= saved else (now, saved)

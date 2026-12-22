@@ -287,6 +287,7 @@ class Mouth:
             # An answer is being spoken as it's written: the line joins that same run of speech, in order.
             # Dec 2026: played on its own it overlapped the answer, so Buddy cut itself off and jumped about.
             stream.add_text(text)
+            stream.second.set()  # "one sec" is said right away: nothing follows it for a while (it waited half a second)
             return
         self.interim_heard = False
         self.interim_task = asyncio.create_task(self._speak(text, False, after="thinking"))
@@ -445,7 +446,10 @@ class Mouth:
                 if hasattr(pcm_iter, "aclose"):
                     await pcm_iter.aclose()  # cut off: close the voice connection now, not later
             # A quarter second of silence at the end, so the last word isn't clipped by the speaker.
-            await send(leveller.flush() + b"\0" * int(BYTES_PER_S * 0.25), final=True)
+            # Not when it turned out to be for someone else: that silence lit the unit up for a moment.
+            last = leveller.flush()
+            if started_at is not None or not (getattr(gaps, "refused", False) or not text_of().strip()):
+                await send(last + b"\0" * int(BYTES_PER_S * 0.25), final=True)
             t0 = started_at or t0
             if started_at is not None:
                 self.hub.record("voice", engine=engine(), to=self.role,

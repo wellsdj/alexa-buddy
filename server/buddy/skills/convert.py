@@ -10,6 +10,7 @@ import time
 import httpx
 
 from .. import intents
+from .base import Reply
 
 log = logging.getLogger("buddy.convert")
 RATES = "https://api.frankfurter.dev/v1/latest"  # the European Central Bank's daily rates; free, no key
@@ -91,6 +92,16 @@ class ConvertSkill:
         rate, day = float(d["rates"][b]), str(d.get("date", ""))
         self._rates[(a, b)] = (time.time(), rate, day)
         return rate, day
+
+    async def intent_sum(self, it: intents.Intent, conv, ctx: dict) -> Reply | None:
+        try:
+            return Reply(f"{say_number(work_out(it.args['sum']))}.", intent=it.name)
+        except ValueError:
+            return None
+
+    async def intent_money(self, it: intents.Intent, conv, ctx: dict) -> Reply | None:
+        _, said, _ = await self.tool_convert(it.args, conv, ctx)
+        return Reply(said, intent=it.name) if said else None
 
     async def tool_convert(self, a: dict, conv, ctx: dict) -> tuple[str, str, list]:
         plain = intents.plain(str(ctx.get("said") or ""))  # nothing else was asked: the number is the whole answer

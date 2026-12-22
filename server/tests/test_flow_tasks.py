@@ -70,7 +70,7 @@ def test_dollars_to_pounds_is_one_number_in_one_go(settings, apis, claude):
     brain.rates_client = httpx.AsyncClient(transport=httpx.MockTransport(rates))
     claude.script = [claude_message(claude_tool("convert", {"amount": 50, "from": "USD", "to": "GBP"}))]
     r = run(brain.handle("what's 50 dollars in pounds", Conversation()))
-    assert r.text == "That's about £39." and len(claude.requests) == 1
+    assert r.text == "That's about £39." and len(claude.requests) == 0
     claude.script = [claude_message(claude_tool("convert", {"amount": 100, "from": "USD", "to": "GBP"}))]
     assert run(brain.handle("what's 100 dollars in pounds", Conversation())).text == "That's about £78."
     assert len(asked) == 1  # the rate is kept a few hours

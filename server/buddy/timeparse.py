@@ -160,7 +160,7 @@ def find_repeat(text: str) -> list[int] | None:
     t = text.lower()
     if re.search(r"\b(every ?day|daily|each day|every morning|every night|every evening)\b", t):
         return [0, 1, 2, 3, 4, 5, 6]
-    if re.search(r"\b(weekdays?|every weekday|monday to friday|work ?days)\b", t):
+    if re.search(r"\b(weekdays?|every weekday|monday to friday|(?:work|school) ?(?:days?|mornings?|nights?))\b", t):
         return [0, 1, 2, 3, 4]
     if re.search(r"\b(weekends?|every weekend|saturday and sunday)\b", t):
         return [5, 6]

@@ -43,7 +43,7 @@ CLAIMS: list[tuple[re.Pattern, set[str], str]] = [
 _PAST = re.compile(r"\b(earlier|before|already|yesterday|last (?:time|week|night)|ago)\b", re.I)
 # Only a question about what already happened ("did you save it?") is left alone: "can you add X to the list?" is a
 # request, and the answer to it is checked like any other (Dec 2026: every "can you add..." slipped through).
-_ASKS = re.compile(r"^\W*(?:um+|uh+|so|and|hey buddy,?|buddy,?)?\s*(did|have|has|were|was|what did|when did|why did)\b", re.I)
+_ASKS = re.compile(r"^\W*(?:um+|uh+|so|and|hey buddy,?|buddy,?)?\s*(did|have|has|were|was|what did|when did|why did|what happened|what about|why)\b", re.I)
 
 NUDGE = ("[System note, not from the user: you just said you did something, but no tool ran to do it this turn, so "
          "it has not happened. Start with \"Sorry, I hadn't actually done that.\" then call the right tool now. If "
@@ -83,6 +83,20 @@ def promise(text: str, tool_log: list[str]) -> bool:
     return bool(parts) and is_promise(parts[-1])
 
 
+# "I'll set that for 8 AM tomorrow." and then, from the alarm itself, "Alarm set for 8 AM tomorrow": said once is enough.
+_DOING = re.compile(r"^\W*(?:(?:right|ok(?:ay)?|sure|got it|no problem|alright|and|so)[,.!]?\s+)*(?:"
+                    r"(?:i'?ll|i will|let me|i'?m going to|now|and)\s+(?:just\s+|now\s+)?(?:set|change|convert|add|cancel|move|update|turn|put|"
+                    r"remind|start|make|get|work)\b|that'?s an? (?:alarm|timer|reminder)\b|(?:setting|changing|adding|moving|cancelling|"
+                    r"converting|updating|turning)\b)", re.I)
+
+
+def says_what_its_doing(sentence: str) -> bool:
+    s = (sentence or "").strip()
+    if re.search(r"\b(?:is that right|does that sound right|sound good|okay|yeah)\?$", s, re.I):
+        return len(s.split()) <= 12  # "Tomorrow at 8 AM, is that right?" and then sets it anyway
+    return len(s.split()) <= 16 and not s.endswith("?") and bool(_DOING.match(s))
+
+
 def is_promise(sentence: str) -> bool:
     s = (sentence or "").strip()
     return len(s.split()) <= 14 and not s.endswith("?") and bool(_PROMISE.search(s)) and not _LATER.search(s)
@@ -109,7 +123,7 @@ class ClaimGate:
         self.say = None             # set by the speech stream: how a released sentence is spoken
 
     def hold(self, sentence: str) -> bool:
-        if self.held or (is_promise(sentence) and not self.tool_log()) or (claims(sentence) and unbacked_claim(sentence, self.tool_log(), self.request)):
+        if self.held or ((is_promise(sentence) or says_what_its_doing(sentence)) and not self.tool_log()) or (claims(sentence) and unbacked_claim(sentence, self.tool_log(), self.request)):
             self.held.append(sentence)  # (everything after a held claim waits too, to keep the order)
             return True
         return False
@@ -121,6 +135,8 @@ class ClaimGate:
         for i, sentence in enumerate(held):
             if is_promise(sentence) and ran and not ran & BACKGROUND:
                 continue  # it has been checked by now: the answer is next, not "I'm checking"
+            if ran and says_what_its_doing(sentence):
+                continue  # it's done, and what was done is about to be said
             if claims(sentence) and unbacked_claim(sentence, self.tool_log(), self.request):
                 self.held = held[i:]
                 return

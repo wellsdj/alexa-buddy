@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -160,7 +161,7 @@ def test_the_check_and_the_answer_happen_together(settings):
     began = {}
 
     async def addressed(*a, **kw):
-        began["check"] = time.monotonic()
+        began.setdefault("check", time.monotonic())
         await asyncio.sleep(0.2)
         began["checked"] = time.monotonic()
         return True
@@ -239,8 +240,9 @@ def whole_way(settings, early_words, final_words, silent=None):
     async def go():
         done = asyncio.get_running_loop().create_future()
         done.set_result(early_words)
-        s.early = {"task": done, "speech_chunks": 1}
-        s._think_early(s.early, np.zeros(16000, np.int16))
+        s.early = {"task": done, "speech_chunks": 1, "audio": np.zeros(16000, np.int16), "thought": False}
+        s.endpointer = SimpleNamespace(speech_chunks=1, silent_run=4, chunk_s=0.032)  # an eighth of a second of quiet
+        s._think_early(s.early)
         for _ in range(100):  # until Claude has been asked, before the final words are in
             await asyncio.sleep(0.01)
             if c.requests:

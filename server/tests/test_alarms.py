@@ -15,7 +15,7 @@ def test_one_shot_rolls_to_tomorrow(tmp_path):
     now = ts(2026, 9, 30, 22, 15)
     a = store.add_alarm("07:00", now=now)
     assert a.at == ts(2026, 10, 1, 7, 0)
-    assert store.confirm_text(a, now) == "Alarm set for 7 AM tomorrow, Thursday. That's 8 hours and 45 minutes from now."
+    assert store.confirm_text(a, now) == "Alarm set for 7 AM tomorrow, Thursday."
 
 
 def test_weekday_alarm_skips_weekend(tmp_path):

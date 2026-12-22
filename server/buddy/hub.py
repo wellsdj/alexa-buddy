@@ -48,7 +48,7 @@ from .groq import GroqLLM
 from .launch import Launch
 from .mailwatch import Inbox, spoken_new
 from .contacts import ContactBook
-from .listening import ContextJudge, finished, looks_like_answer, plainly_a_request, trails_off
+from .listening import ContextJudge, ends_asking, finished, looks_like_answer, plainly_a_request, trails_off
 from .messaging import Messenger
 from .calls import Calls
 from .twilio_line import TwilioLine
@@ -95,6 +95,10 @@ KEPT_EVENTS = {"alarm_fired", "alarm_stopped", "alarm_missed", "alarm_again", "r
                "resumed_after_alarm", "error", "stuck", "check_ran", "interrupted",
                "false_cut_in"}
 INSTANT_AFTER_MS = 250  # a plain built-in command ("louder", "what time is it"), heard whole: answer after this much quiet (Plan S 7c)
+# On their own these are the start of something ("No, I said...", "Wait, make it nine"), not all of it.
+_OPENER = re.compile(r"^\W*(?:no|nah|wait|actually|well|okay|ok|right|so|um+|uh+|oh|and|but|yeah)\W*$", re.I)
+WORDS_AFTER_MS = 60  # the first hint of quiet: write the words down (on this Mac, free)
+EARLY_AFTER_MS = 125  # still quiet: start Claude on them (it's dropped if they carry on)
 FINISHED_AFTER_MS = 450  # a plainly finished question or command: answer after this much quiet, not the full pause
 A_DAY_S = 24 * 3600  # how long a job's question or result waits for a good moment
 ASK_IF_FOR_ME_WITHIN_S = 90  # two "not for me" lines this close together: ask rather than ignore again
@@ -601,28 +605,35 @@ class Session(Mouth):
         ep, s = self.endpointer, self.hub.settings
         if not (ep and ep.started and s["early_transcribe"]) or not self.capture:
             return
-        if ep.silent_run * ep.chunk_s * 1000 < 250:
+        quiet_ms = ep.silent_run * ep.chunk_s * 1000
+        if quiet_ms < WORDS_AFTER_MS:
             return
         if self.early and self.early["speech_chunks"] == ep.speech_chunks:
+            if quiet_ms >= EARLY_AFTER_MS and self.early["task"].done():
+                self._think_early(self.early)
             return  # already started on exactly this
+        if quiet_ms < EARLY_AFTER_MS and self.early and not self.early["task"].done():
+            return  # one at a time: the gaps between words come thick and fast
         if self.early:
             self.early["task"].cancel()  # an earlier pause: they carried on talking after it
         audio = np.concatenate(self.capture)
-        self.early = {"speech_chunks": ep.speech_chunks, "samples": len(audio),
+        self.early = {"speech_chunks": ep.speech_chunks, "samples": len(audio), "audio": audio, "thought": False,
                       "task": asyncio.create_task(self.hub.stt.transcribe(audio, "", ep.speech_seconds))}
         early = self.early
-        early["task"].add_done_callback(lambda t: self._think_early(early, audio))
+        early["task"].add_done_callback(lambda t: self._think_early(early))
 
-    HEAD_STARTS = 2  # per listen: someone who pauses a lot doesn't send Claude off again at every pause
+    HEAD_STARTS = 3  # per listen: someone who pauses a lot doesn't send Claude off again at every pause
 
-    def _think_early(self, early: dict, audio: np.ndarray) -> None:
+    def _think_early(self, early: dict) -> None:
         """The words so far are written down and they're still quiet: begin on the answer while making sure they've
         finished. It's only used if the final words are the same."""
-        t = early["task"]
-        if (early is not self.early or t.cancelled() or t.exception() or self.silent not in (None, "soft")
+        t, ep = early["task"], self.endpointer
+        if (early is not self.early or early["thought"] or ep is None or ep.speech_chunks != early["speech_chunks"]
+                or ep.silent_run * ep.chunk_s * 1000 < EARLY_AFTER_MS or t.cancelled() or t.exception() or self.silent not in (None, "soft")
                 or self.begun_n >= self.HEAD_STARTS or not self.hub.settings["head_start"]):
             return
-        text = str(t.result()).strip()
+        early["thought"] = True
+        text, audio = str(t.result()).strip(), early["audio"]
         if text[-1:] not in (".", "?", "!") or trails_off(text):
             return  # not a whole sentence yet
         self.begun_n += 1
@@ -641,6 +652,7 @@ class Session(Mouth):
         if judge is not None:
             judge.cancel()
 
+    OPENER_S = 0.4  # extra wait after "no", "wait", "actually" on their own: there's usually more
     HALF_SENTENCE_S = 1.2  # Plan S 2e: extra wait when the words so far stop on "my", "to", "the"...
 
     def _hold_for_more(self) -> bool:
@@ -649,10 +661,14 @@ class Session(Mouth):
         ep, early = self.endpointer, self.early
         if (self.silent not in (None, "soft") or not early or not early["task"].done() or early["task"].cancelled()
                 or early["task"].exception() or early["speech_chunks"] != ep.speech_chunks
-                or ep.speech_chunks == self.held_at or not trails_off(early["task"].result())):
+                or ep.speech_chunks == self.held_at):
+            return False
+        text = early["task"].result()
+        opener = bool(_OPENER.match(text)) and self.follow_up != "question"
+        if not opener and not trails_off(text):
             return False
         self.held_at = ep.speech_chunks
-        ep.hold(int(self.HALF_SENTENCE_S * 1000))
+        ep.hold(int((self.OPENER_S if opener else self.HALF_SENTENCE_S) * 1000))
         return True
 
     def _said_it_all(self) -> bool:
@@ -667,6 +683,8 @@ class Session(Mouth):
         quiet_ms = ep.silent_run * ep.chunk_s * 1000
         if quiet_ms < INSTANT_AFTER_MS:
             return False
+        if _OPENER.match(text) and self.follow_up != "question":
+            return False  # "No, I said Austria": the pause after "no" isn't the end
         plain = self._plain_command(text) and str(text).strip()[-1:] in (".", "?", "!")  # the ears heard it end
         if quiet_ms < FINISHED_AFTER_MS and not plain:
             return False
@@ -925,6 +943,8 @@ class Session(Mouth):
         if info.get("lag") is None:
             return audio, early
         self.echo_info = {"echo_db": info["erle_db"], "echo_lag_ms": int(info["lag"] * 1000 / SR)}
+        if float(info["erle_db"] or 0) < 1.0:
+            return audio, early  # nothing of Buddy's was in there: the words already written down stand
         if early is not None:
             early.cancel()
         return cleaned, None
@@ -1723,6 +1743,8 @@ class Hub:
             return None
         if who.get("name"):
             return True
+        if not who.get("best") and not who.get("score"):
+            return None  # (too short to compare: "bit quieter" from him used to count as a stranger)
         score = float(who.get("score") or 0)
         if who.get("best") and score >= float(self.settings["voice_id_threshold"]) - self.MAYBE_BAND:
             return None
@@ -1739,13 +1761,17 @@ class Hub:
         if s.ringing or self.music.active:
             return out
         if soft:
+            theirs = None
             if self.voiceid_knows_someone():
                 who = await asyncio.to_thread(self.voiceid.identify, audio, float(self.settings["voice_id_threshold"]),
                                               float(self.settings["voice_trust_seconds"]))
-                if self.known_voice(who) is False:
+                theirs = self.known_voice(who)
+                if theirs is False:
                     return out  # someone else talking: nothing is begun for them
+            if theirs and self._plain_command(text):
+                return out  # done in an instant, and there's nothing to ask
             out["judge"] = self._soft_judge(text)
-            if not plainly_a_request(text) and not looks_like_answer(text):
+            if not theirs and not plainly_a_request(text) and not looks_like_answer(text):
                 return out
         else:
             out["judge"] = self._start_judge(text, follow_up)
@@ -2151,6 +2177,7 @@ class Hub:
             skip("a different voice answered, not the person I was talking to")
             await self.note(s, f'Heard "{text}", but it was a different voice, so it was for someone else.')
             await s.set_state("idle")
+            await s.stay_nearby()  # one line from the TV doesn't end his conversation
             return
         if not short_yes and known is not True and self._chatter(text, "after"):
             skip("it sounded like talk in the room")
@@ -2159,7 +2186,7 @@ class Hub:
             await s.set_state("idle")
             return
         judge = None
-        if not (short_yes or intents.has_wake(text)):
+        if not (short_yes or intents.has_wake(text) or (known is True and self._plain_command(rest))):
             # Checked while the answer is being worked out, not before (22 Dec 2026: waiting for this first was 1 to 1.7 s
             # of nothing on every line of a conversation). Until it says yes: no light, no sound, and nothing is done.
             judge, s.early_judge = s.early_judge or self._soft_judge(text), None
@@ -2176,6 +2203,13 @@ class Hub:
         self.wakes.add(kind="soft", decision="soft", words=text, answered=True, known_voice=known,
                        why="you carried on talking to me just after my answer")
 
+    def _plain_command(self, text: str) -> bool:
+        """"Bit quieter", "how long is left?", "cancel that": word for word something Buddy does by itself. In the voice
+        it's talking to there's nobody else it could be for, so it isn't asked about first (that took 0.9 s)."""
+        text = intents.fix_heard(intents.strip_wake(text).strip())
+        found = intents.match(text, self.brain.now())
+        return bool(found) and intents.instant(found.name, text)
+
     def _soft_judge(self, text: str) -> asyncio.Task:
         """"Was that for me?", for words said just after an answer. Can't tell: yes to a plain request or to an answer
         to its offer, no to the rest."""
@@ -2184,7 +2218,17 @@ class Hub:
         offered = closers.offers(self.conv.last_reply)
 
         async def check() -> bool:
-            verdict = await self.judge.addressed(text, self.conv.last_reply, 0)
+            # Two asked at once (22 Dec 2026). Haiku's yes is quick and right, so it lets the answer out; its no is not
+            # (it turned away 5 of 32 real lines), so a no is only ever Sonnet's.
+            careful = asyncio.create_task(self.judge.addressed(text, self.conv.last_reply, 0))
+            try:
+                if await self.judge.addressed(text, self.conv.last_reply, 0, quick=True) is True:
+                    careful.cancel()
+                    return True
+                verdict = await careful
+            except asyncio.CancelledError:
+                careful.cancel()
+                raise
             return verdict is True or (verdict is None and (plainly_a_request(rest) or
                                                             (offered and looks_like_answer(rest))))
         return asyncio.create_task(check())
@@ -2348,7 +2392,8 @@ class Hub:
             # "What's up?" (said to their mum) both got answered.
         elif stranger and not intents.has_wake(text) and not plainly_a_request(rest):
             pass  # a few words in a voice it doesn't know, with no "hey buddy" in them: checked, whatever the length
-        elif not intents.about_buddy(text) and (len(rest.split()) < self.JUDGE_MIN_WORDS or plainly_a_request(rest)):
+        elif not intents.about_buddy(text) and (len(rest.split()) < self.JUDGE_MIN_WORDS or plainly_a_request(rest)
+                                                or (not follow_up and ends_asking(rest))):
             return None  # "hey buddy" and then a question or an instruction: that's for Buddy
         if early is not None:
             return early  # already asked, on the same words

@@ -174,10 +174,12 @@ class SpeechStream:
         self.engine = ""
         self.gaps = 0
         self.played = False  # some of it has gone to the speaker
+        self.refused = False  # it was said to someone else, so none of it will
         self.cap = MAX_SENTENCES  # 0 = no limit
         self.held: list[str] = []  # sentences past the cap, not spoken
         self.rest = ""  # what was left unsaid (for "carry on")
         self._capping = True
+        self.trim_dates = True  # "Friday the 18th" is said as "Friday", unless the date is what they asked for
         self.live_on = False
         self.audio = bytearray()  # the live voice's sound, kept so "say that again" is free
         self.offer = ""  # an offer ("Want me to...?") waiting to see whether anything follows it
@@ -255,7 +257,7 @@ class SpeechStream:
         self._sentence("Want me to carry on?", capped=False)
 
     def _sentence(self, s: str, capped: bool = True, gated: bool = True) -> None:
-        s = speakable(s)
+        s = speakable(s, dates=self.trim_dates)
         if not s:
             return
         if capped and self._capping:
@@ -313,6 +315,7 @@ class SpeechStream:
                     done, _ = await asyncio.wait({self.allowed}, timeout=4.0)
                     if done and not self.allowed.cancelled() and not self.allowed.exception() \
                             and self.allowed.result() is False:
+                        self.refused = True
                         return  # it was said to someone else: not a word
                 self.played = True
             if self.live_on and len(self.audio) < 4_000_000:

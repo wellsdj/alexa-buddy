@@ -28,6 +28,7 @@ def setup(settings, heard=""):
     apis.transcripts = [heard] if heard else []
     stt = FakeSTT(apis)
     hub = Hub(settings, stt=stt)
+    hub.ALARM_WAIT_S = 0.3  # (nothing really speaks here, so don't sit through the whole wait)
     ws = FakeWS()
     s = Session(hub, ws, "device", "esp32")
     hub.sessions = {s.id: s}

@@ -37,7 +37,7 @@ def test_model_action_tool_confirms_without_second_call(settings, apis, claude):
     assert r.text.startswith("Alarm set for 6:45 AM every weekday.")
     assert brain.alarms.list()[0].label == "gym"
     tools = {t["name"] for t in claude.requests[0]["tools"]}
-    assert {"set_alarm", "remember", "forget", "web_search", "think_harder"} <= tools
+    assert {"set_alarm", "remember", "forget", "web_search"} <= tools and "think_harder" not in tools
     assert claude.requests[0]["model"] == "claude-haiku-5-5" and claude.requests[0]["output_config"]["effort"] == "low"
 
 
@@ -57,19 +57,17 @@ def test_web_search_uses_claude_search(settings, apis, claude):
 
 
 def test_a_harder_question_gets_one_sec_and_sonnet(settings, apis, claude):
-    """Dec 2026: no more "want me to have a proper think?": Haiku hands it on, Buddy says "one sec", Sonnet answers."""
+    """22 Dec 2026: straight to Sonnet. (Haiku used to spend a whole turn deciding to hand it on, then say "one sec".)"""
     brain = make_brain(settings, apis, claude)
     said = []
 
     async def say(text):
         said.append(text)
-    claude.script = [claude_message(claude_tool("think_harder", {"reason": "planning"})),
-                     claude_message(claude_text("Here's a proper plan."))]
+    claude.script = [claude_message(claude_text("Here's a proper plan."))]
     r = run(brain.handle("plan my whole week of meals and workouts", Conversation(), {"say": say}))
-    assert r.text == "Here's a proper plan." and r.intent == "llm_deep"
-    assert said and "one sec" in said[0].lower()
-    deep = claude.requests[1]
-    assert deep["model"] == "claude-sonnet-5-5" and deep["output_config"]["effort"] == "medium"
+    assert r.text == "Here's a proper plan." and not said and len(claude.requests) == 1
+    deep = claude.requests[0]
+    assert deep["model"] == "claude-sonnet-5-5"
     assert "think_harder" not in {t["name"] for t in deep["tools"]}
     from tests.fakes import asked
     assert asked(deep) == "plan my whole week of meals and workouts"

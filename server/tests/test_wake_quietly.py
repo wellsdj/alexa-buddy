@@ -235,6 +235,7 @@ def test_one_sec_joins_the_answer_being_spoken_instead_of_talking_over_it(settin
 
     class Stream:
         ended = False
+        second = asyncio.Event()
 
         def add_text(self, text):
             added.append(text)

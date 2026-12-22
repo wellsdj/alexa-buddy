@@ -11,7 +11,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -470,4 +470,16 @@ class Weather:
         unit = "°F" if self.settings["temperature_unit"] == "fahrenheit" else "°C"
         return (f"Weather in {self.settings['location_name']}: now {round(cur.get('temperature_2m', 0))}{unit} "
                 f"{WMO.get(cur.get('weather_code'), '')}; today high {today['high']} low {today['low']}, {rain_today}; "
-                f"tomorrow {tom['condition']}, high {tom['high']} low {tom['low']}, {rain_tom}.")
+                f"tomorrow {tom['condition']}, high {tom['high']} low {tom['low']}, {rain_tom}.{self._week(data, now)}")
+
+    def _week(self, data: dict, now: datetime) -> str:
+        """The rest of the week in a few words, so "what about Saturday?" needs no look-up."""
+        out = []
+        for i in range(2, min(7, len((data.get("daily") or {}).get("time") or []))):
+            try:
+                d = self._day(data, i, now)
+                name = (now + timedelta(days=i)).strftime("%A")
+                out.append(f"{name} {d['condition']} {d['low']} to {d['high']}, {d['windows'][0].phrase() if d['windows'] else 'dry'}")
+            except (KeyError, IndexError, TypeError):
+                break
+        return " Later: " + "; ".join(out) + "." if out else ""
