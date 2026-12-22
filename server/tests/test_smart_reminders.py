@@ -95,23 +95,21 @@ def test_the_hub_says_a_check_only_when_there_is_something(settings):
     assert hub.brain.missed == []
 
 
-def test_a_reminder_nobody_heard_lights_up_and_is_mentioned_next_time(settings):
+def test_something_missed_lights_up_and_is_said_after_the_next_task(settings):
     hub, s, ws, spoken = setup(settings, "")
-    hub.HEARD_WITHIN_S = 0
 
     async def go():
-        await hub._watch_heard("a reminder to take the bins out")
+        hub.brain.add_missed("the 7 AM reminder that you set last night: bins")
         await asyncio.sleep(0.05)
+        assert {"type": "missed", "on": True} in ws.sent  # the slow green light on the desk unit
+        await hub.respond(s, "what's the time")
+        for _ in range(60):
+            await asyncio.sleep(0.05)
+            if len(spoken) > 1:
+                break
     asyncio.run(go())
-    assert hub.brain.missed == ["a reminder to take the bins out"]
-    assert {"type": "missed", "on": True} in ws.sent  # the slow green light on the desk unit
-
-    async def talk():
-        out = await hub.brain._mention_missed("what's the time", "It's 6 PM.")
-        await asyncio.sleep(0.05)
-        return out
-    said = asyncio.run(talk())
-    assert "bins" in said and "miss" in said
+    assert "miss" not in spoken[0]  # the answer first, as it is
+    assert spoken[1] == "Oh, and by the way, you missed the 7 AM reminder that you set last night: bins."
     assert ws.sent[-1] == {"type": "missed", "on": False} and hub.brain.missed == []
 
 

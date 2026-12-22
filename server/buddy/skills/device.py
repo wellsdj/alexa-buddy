@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from .. import intents, loudness
+from ..night import is_night
 from .base import Reply
 
 
@@ -45,7 +46,9 @@ class DeviceSkill:
         """(what to say, what to do)."""
         level = loudness.clamp(level)
         self.volume = level
-        self.settings.update({"volume": level})
+        s = self.settings
+        s.update({"volume": level} if is_night(self.now().hour, int(s["night_from"]), int(s["night_until"]))
+                 else {"volume": level, "night_saved_volume": -1})  # said by day: the morning's slow climb stops there
         return f"Volume {level}." if level else "", [{"type": "volume", "level": level}]
 
     def _switch_voice(self, a: dict) -> Reply:

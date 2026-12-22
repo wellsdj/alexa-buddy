@@ -634,8 +634,6 @@ class Brain(Skills):
                 reply.text = reworded
         elif reply.text and reply.intent in reword.LIGHT and not reply.keep:
             reply.text = await reword.light(self.groq, self.settings, text, reply.text)  # Plan S 4d (facts checked)
-        if self.missed and reply.text and not reply.keep and reply.intent not in ("off", "stop", "repeat", "think_offer", "wifi_pass"):
-            reply.text = await self._mention_missed(text, reply.text)
         if reply.intent == "wifi_pass" or (conv.pending or {}).get("intent") == "wifi_pass":
             # Spelling a password: kept out of the conversation history (which goes to Claude) and memory.
             conv.last_active = time.time()
@@ -893,29 +891,6 @@ class Brain(Skills):
             self.on_missed()
         return missed
 
-    async def _mention_missed(self, said_by_user: str, reply: str) -> str:
-        """Work "by the way, you missed your 7 AM alarm" into the reply wherever it fits best."""
-        missed = self.clear_missed()
-        what = "; and ".join(missed)
-        fallback = f"{reply} By the way, you missed {what}."
-        system = ("You are a friendly voice assistant. Work one short, natural mention into the reply below that "
-                  f"the user may have missed this, said while nobody seemed to be around: {what}. Say what it was "
-                  "about in full, so they don't have to ask, like \"in case you missed it earlier, ...\". Put it wherever it fits best: at the start if it matters most, in the "
-                  "middle if it flows, or at the end as a 'by the way'. Keep every other fact and number in the "
-                  "reply exactly. Reply with only the words to say.")
-        msgs = [{"role": "system", "content": system},
-                {"role": "user", "content": f'They said: "{said_by_user}"\nReply: "{reply}"'}]
-        try:
-            with timing.span("reword"):
-                res = await asyncio.wait_for(self.llm.chat(msgs, tier="fast", max_tokens=300), timeout=4.0)
-            out = (res.content or "").strip().strip('"').strip()
-        except Exception as e:  # noqa: BLE001
-            log.info("missed mention fell back: %s", e)
-            return fallback
-        digits_ok = all(n in out for n in re.findall(r"\d+", reply))
-        mentioned = "miss" in out.lower()
-        return out if out and digits_ok and mentioned else fallback
-
     async def run_check(self, task: str, label: str = "") -> str:
         """A smart reminder's moment: do the check with the tools, and give back what to say, or "" if nothing."""
         now = self.now()
@@ -1117,7 +1092,11 @@ class Brain(Skills):
         """What Buddy has set (alarms, timers, reminders, checks), so "move my alarm" is never "that was never set"."""
         now = time.time()
         rows = [f"{x.id}: {self.alarms.describe(x, now)}" for x in self.alarms.list()[:20]]
-        return "Set right now: " + ("; ".join(rows) if rows else "nothing") + "."
+        out = "Set right now: " + ("; ".join(rows) if rows else "nothing") + "."
+        if self.missed:
+            out += (" They missed (it's said for you after this answer, so bring it up only if they ask): "
+                    + "; ".join(self.missed) + ".")
+        return out
 
     async def system_parts(self) -> tuple[str, str]:
         """(the fixed part, cached; the part that changes every turn) of the quick system prompt."""

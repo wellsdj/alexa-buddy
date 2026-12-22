@@ -120,12 +120,21 @@ def test_a_line_that_is_no_longer_true_is_not_said(settings):
     assert not heard(board) and not hub.conv.history
 
 
+async def said(hub, n):
+    """Until this many reminders have been said once."""
+    for _ in range(200):
+        if sum(1 for o in hub.reminders.open.values() if o.times) >= n:
+            return
+        await asyncio.sleep(0.05)
+
+
 def test_two_reminders_due_together_are_both_said_whole(settings):
     hub, s, board = scene(settings, seconds=0.4)
     a, b = (hub.alarms.add_alarm("07:00", kind="reminder", label=x) for x in ("feed the cat", "pack PE kit"))
 
     async def go():
         await asyncio.gather(hub.alarm_fired(s, a.id, "reminder"), hub.alarm_fired(s, b.id, "reminder"))
+        await said(hub, 2)
     asyncio.run(go())
     assert heard(board) == [("Here's your reminder: feed the cat.", True), ("Here's your reminder: pack PE kit.", True)]
 
@@ -145,6 +154,7 @@ def test_a_reminder_goes_first_and_the_answer_follows(settings):
         await asyncio.sleep(0.05)
         await hub.alarm_fired(s, a.id, "reminder")
         await turn
+        await said(hub, 1)
     asyncio.run(go())
     (first, whole), (second, whole2) = heard(board)
     assert first == "Here's your reminder: feed the cat." and whole
@@ -164,6 +174,7 @@ def test_a_reminder_waits_for_a_phone_call_to_end(settings):
         s.call = None
         await s.call_audio_end()
         await due
+        await said(hub, 1)
     asyncio.run(go())
     assert heard(board) == [("Here's your reminder: feed the cat.", True)]
 

@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from buddy.main import create_app
-from tests.fakes import claude_message, claude_text
+from tests.fakes import claude_message, claude_text, tells_time
 from tests.test_server import recv_until
 
 CLIPS = Path(os.environ.get("BUDDY_TEST_CLIPS", "/nonexistent"))
@@ -88,7 +88,7 @@ def test_similar_phrase_does_not_wake(settings, apis):
         stream(ws, audio)
         ws.send_text(json.dumps({"type": "text", "text": "what time is it"}))  # a marker to stop reading at
         start, seen = recv_until(ws, lambda m: m.get("type") == "audio_start")
-        assert start["text"].startswith("It's ")
+        assert tells_time(start["text"])
         assert "wake" not in CUES
 
 
@@ -158,7 +158,7 @@ def test_people_talking_to_each_other_is_ignored(settings, apis, claude):
         assert heard["heard"].startswith("What do you fancy") and not heard["for_buddy"]
         ws.send_text(json.dumps({"type": "text", "text": "what time is it"}))  # a marker to stop reading at
         start, seen = recv_until(ws, lambda m: m.get("type") == "audio_start")
-        assert start["text"].startswith("It's ") and wake_earcons(seen) == 0
+        assert tells_time(start["text"]) and wake_earcons(seen) == 0
         assert not claude.requests
 
 
@@ -177,7 +177,7 @@ def test_buddy_mid_sentence_does_not_wake(settings, apis, claude, name):
         assert heard["heard"].startswith("So ") and not heard["for_buddy"]
         ws.send_text(json.dumps({"type": "text", "text": "what time is it"}))
         start, seen = recv_until(ws, lambda m: m.get("type") == "audio_start")
-        assert start["text"].startswith("It's ")
+        assert tells_time(start["text"])
         assert wake_earcons(seen) == 0 and not any(m.get("state") == "listening" for m in seen)
         assert not claude.requests
 
@@ -238,7 +238,7 @@ def test_hey_buddy_then_a_pause_waits_for_the_question(settings, apis, claude):
         recv_until(ws, lambda m: m.get("type") == "state" and m.get("state") == "listening")  # listening again
         stream(ws, said("room_dinner__en-us-lessac-medium__0.9.wav", rng, before=0.3))  # any speech will do
         start, _ = recv_until(ws, lambda m: m.get("type") == "audio_start")
-        assert start["text"].startswith("It's ")
+        assert tells_time(start["text"])
 
 
 def test_startup_sound_plays_once_when_switched_on_not_on_reconnects(settings, apis, monkeypatch):

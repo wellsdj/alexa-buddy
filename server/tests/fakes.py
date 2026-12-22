@@ -186,3 +186,11 @@ def asked(body: dict) -> str:
     """The newest thing they said, as Claude got it."""
     last = [m for m in body["messages"] if m["role"] == "user"][-1]["content"]
     return last if isinstance(last, str) else [b["text"] for b in last if b.get("type") == "text"][-1]
+
+
+def tells_time(said: str) -> bool:
+    """Is this the time, in any of the wordings Buddy picks from (templates.py)? Checking for "It's" failed one run in four."""
+    import re
+    from buddy.templates import VARIANTS
+    clock = r"\d{1,2}(?::\d\d)? ?(?:[AP]M)?"
+    return any(re.fullmatch(re.escape(w).replace(r"\{time\}", clock), said) for w in VARIANTS["time"])

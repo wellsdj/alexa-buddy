@@ -68,7 +68,15 @@ class AlarmSounds:
         files = self.files()
         if not 1 <= number <= len(files):
             return b""
-        src = files[number - 1]
+        return self._levelled(files[number - 1])
+
+    def own(self, name: str) -> bytes:
+        """data/sounds/<name>.mp3 (or .wav, .m4a...), the same way: whole and at full level. b"" if there isn't one."""
+        d = self.settings.data_dir / "sounds"
+        src = next((f for f in sorted(d.glob(f"{name}.*")) if f.suffix.lower() in AUDIO), None) if d.is_dir() else None
+        return self._levelled(src) if src else b""
+
+    def _levelled(self, src: Path) -> bytes:
         try:
             stamp = f"{src}|{src.stat().st_mtime}|{src.stat().st_size}"
         except OSError:

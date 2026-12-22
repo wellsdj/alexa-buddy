@@ -29,6 +29,7 @@ REPEAT_PRESETS = {
 }
 
 log = logging.getLogger("buddy.alarms")
+BOARD_LATE_S = 10  # how late the desk unit's own copy of a reminder is
 
 
 @dataclass
@@ -328,7 +329,9 @@ class AlarmStore:
 
     def device_schedule(self, now: float | None = None) -> list[dict]:
         # Checks run on the Mac and only speak up when there's something to say: the board never chimes for them.
-        return [{"id": a.id, "at": int(ts), "kind": a.kind} for ts, a in self.upcoming(now) if a.kind != "check"]
+        # Reminders go off on the Mac first (reminders.py); the board's copy is late, so its chime is only the backup.
+        return [{"id": a.id, "at": int(ts) + (BOARD_LATE_S if a.kind == "reminder" else 0), "kind": a.kind}
+                for ts, a in self.upcoming(now) if a.kind != "check"]
 
     def describe(self, a: Alarm, now: float | None = None) -> str:
         now = now if now is not None else _time.time()

@@ -5,6 +5,8 @@ import time
 from fastapi.testclient import TestClient
 
 from buddy.main import create_app
+from buddy.alarms import BOARD_LATE_S
+from tests.fakes import tells_time
 
 
 def recv_until(ws, predicate, limit=400):
@@ -46,7 +48,7 @@ def test_elevenlabs_out_of_credit_tells_browser_to_speak(settings, apis):
         recv_until(ws, lambda m: m.get("type") == "hello_ack")
         ws.send_text(json.dumps({"type": "text", "text": "what time is it"}))
         say, _ = recv_until(ws, lambda m: m.get("type") == "say")
-        assert say["text"].startswith("It's ")
+        assert tells_time(say["text"])
     assert app.state.hub.tts.eleven.blocked_until > time.time()  # won't hammer a dead key
 
 
@@ -62,7 +64,7 @@ def test_device_gets_schedule_and_reminder_is_spoken(settings, apis):
         assert r.status_code == 200
         pushed, _ = recv_until(ws, lambda m: m.get("type") == "alarms" and m["fires"])
         rid = pushed["fires"][0]["id"]
-        assert pushed["fires"][0]["kind"] == "reminder" and abs(pushed["fires"][0]["at"] - (time.time() + 60)) < 3
+        assert pushed["fires"][0]["kind"] == "reminder" and abs(pushed["fires"][0]["at"] - (time.time() + 60 + BOARD_LATE_S)) < 3  # (the Mac goes first)
         ws.send_text(json.dumps({"type": "alarm_fired", "id": rid, "kind": "reminder"}))
         start, _ = recv_until(ws, lambda m: m.get("type") == "audio_start")
         assert start["text"] == "Here's your reminder: check the oven."

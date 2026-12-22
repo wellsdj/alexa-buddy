@@ -28,7 +28,7 @@ import random
 import re
 import time
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -37,6 +37,7 @@ from fastapi import WebSocket
 
 from . import closers, board_limits, night, scorecard, forbuddy, health, intents, launch, misheard, moments, spend, timing, selfcheck, tts, turns, version, vocab, wakeguard
 from .alarms import Alarm, AlarmStore, DAY_NAMES, spoken_time
+from .reminders import ASKED, Reminders, missed_words
 from .audio import rms_dbfs
 from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
 from .claude import ClaudeLLM
@@ -88,7 +89,7 @@ _CORRECTING = re.compile(r"^\W*(no|nope|actually|i meant|that's (wrong|not)|not 
 CUT_IN_SCORE = 0.8
 STUCK_THINKING_S = 150  # "thinking" for this long means something has gone wrong: give up and say so
 # A morning alarm (or one with things to tell) that nobody answers rings again, this many times in all.
-ALARM_TRIES, ALARM_AGAIN_MIN = 3, 5
+ALARM_TRIES, ALARM_AGAIN_MIN = 7, 5  # every 5 minutes for half an hour, then it's told as missed
 # Kept on disk (data/events.jsonl), so "what happened at 8?" can be answered later. No conversation turns.
 KEPT_EVENTS = {"alarm_fired", "alarm_stopped", "alarm_missed", "alarm_again", "reminder_missed", "paused_for_alarm",
                "resumed_after_alarm", "error", "stuck", "check_ran", "interrupted",
@@ -1084,7 +1085,8 @@ class Hub:
         self.brain.nudge = self.nudge
         from .scifi import Lookout
         self.lookout = Lookout(self)
-        self.brain.on_missed = lambda: self._soon(self.broadcast({"type": "missed", "on": bool(self.brain.missed)},
+        self.reminders = Reminders(self)
+        self.brain.on_missed = lambda: self.reminders.save() or self._soon(self.broadcast({"type": "missed", "on": bool(self.brain.missed)},
                                                                  role="device"))
         self.brain.refresh_homework = self._refresh_homework
         self.last_scan: list[dict] = []
@@ -1138,6 +1140,7 @@ class Hub:
         asyncio.create_task(self.music.start())
         self.tasks.append(asyncio.create_task(self._morning_loop()))
         self._soon(self._offer_interrupted_jobs())
+        self.reminders.load()  # what was missed before a restart
         self.tasks.append(asyncio.create_task(self._scheduler()))
         self.tasks.append(asyncio.create_task(self._housekeeping()))
         self.tasks.append(asyncio.create_task(self._inbox_loop()))
@@ -1400,11 +1403,11 @@ class Hub:
         return on
 
     def night_check(self) -> None:
-        """Quieter at night (night.py): lowers the volume when night starts and puts it back in the morning."""
+        """Quieter at night (night.py): lowers the volume when night starts, and brings it back a step at a time."""
         s = self.settings
         hour = self.brain.now().hour
         volume, saved = night.plan(hour, int(s["volume"]), int(s["night_saved_volume"]), int(s["night_volume"]),
-                                   int(s["night_from"]), int(s["night_until"]))
+                                   int(s["night_from"]), int(s["night_until"]), self.brain.now().minute)
         if (volume, saved) != (int(s["volume"]), int(s["night_saved_volume"])):
             s.update({"volume": volume, "night_saved_volume": saved})  # (the board is told by the settings change)
             self.record("night_volume", volume=volume, kept=saved)
@@ -1733,7 +1736,7 @@ class Hub:
     async def begin_early(self, s: Session, text: str, audio: np.ndarray, soft: bool, follow_up: str) -> dict:
         """While Buddy waits to be sure they've finished: ask "was that for me?" and start Claude on the words so far."""
         out: dict = {"text": text, "judge": None, "head": None}
-        if self.brain.missed or s.ringing or self.music.active:
+        if s.ringing or self.music.active:
             return out
         if soft:
             if self.voiceid_knows_someone():
@@ -2693,10 +2696,30 @@ class Hub:
                 "pending": {"intent": "online_report", "text": job.result}}
 
     async def play_user_sound(self, s: Session, name: str) -> None:
+        if name == "reminder":
+            await self._play_reminder_sound(s, await asyncio.to_thread(self.sounds.own, name))
+            return
         pcm = user_sound(self.settings.data_dir, name)
         if pcm and self.settings["sound_effects"]:
             await s.play_sound(pcm)
             await asyncio.sleep(len(pcm) / BYTES_PER_S)  # let it finish before Buddy speaks
+
+    async def _play_reminder_sound(self, s: Session, pcm: bytes) -> None:
+        """Your reminder sound, twice, properly loud (reminder_volume) even if Buddy is turned down; then the volume goes
+        back, so the voice after it is as quiet as you left it. No sound of yours: the desk unit's own chime."""
+        if not pcm:
+            await s.earcon("chime")
+            await asyncio.sleep(1.6)
+            return
+        level, loud = self.brain.volume, max(self.brain.volume, clamp(self.settings["reminder_volume"]))
+        if loud != level:
+            await s.send_json({"type": "volume", "level": loud})
+        try:
+            await s.play_sound(pcm + b"\0" * (BYTES_PER_S // 4 * 2) + pcm)
+            await asyncio.sleep(2 * len(pcm) / BYTES_PER_S + 0.7)
+        finally:
+            if loud != level:
+                await s.send_json({"type": "volume", "level": self.brain.volume})
 
     SENT_CHECKS = (4, 6, 10, 20)  # seconds between looks at how a text got on
 
@@ -2788,6 +2811,9 @@ class Hub:
             if judge is not None and not judge.done():
                 judge.cancel()
             s.turn_running -= 1
+            if getattr(s, "tell_missed", False):  # their task is done: now what they missed
+                s.tell_missed = False
+                self._soon(self.reminders.tell(s))
             self.finish_timing(timer)  # if Buddy didn't speak (it's already done if it did)
 
     async def _waiting_cues(self, s: Session, work: "asyncio.Task", speech, ctx: dict,
@@ -2921,6 +2947,10 @@ class Hub:
                 await self.note(s, f'Heard "{text}" and decided it wasn\'t for me.')
                 await s.set_state("idle")
                 return
+        self.reminders.talked()
+        if ASKED.search(text) and reply.intent.startswith("llm"):
+            self.brain.clear_missed()  # they asked, and Claude had the list in front of it: don't say it twice
+        s.tell_missed = bool(self.brain.missed) and reply.intent not in QUIET_INTENTS and not reply.follow_up
         if ctx.get("hint_used"):
             self.offered[hint_kind] = time.time()
             self.record("offered_help", kind=hint_kind)
@@ -3116,10 +3146,10 @@ class Hub:
         return "\n".join(lines)
 
     def _can_stream(self, s: Session, starting: bool, speaker: dict) -> bool:
-        """Stream this answer? Not when it has to be held back: a new voice is asked "who's this?" first,
-        an alarm is going, or a missed alarm has to be worked into the answer."""
+        """Stream this answer? Not when it has to be held back: a new voice is asked "who's this?" first, or an alarm
+        is going."""
         if (not self.settings["stream_replies"] or self.settings.get("speak_mode", "whole") == "whole"
-                or s.ringing or s.paused is not None or self.brain.missed):
+                or s.ringing or s.paused is not None):
             return False
         unknown = self.stranger(speaker)
         return not (starting and unknown and self.settings["greet_by_voice"])
@@ -3369,16 +3399,8 @@ class Hub:
             self.alarms.fired(a.id)
         kind = (a.kind if a else kind) or "alarm"
         self.record("alarm_fired", session=s.id, id=alarm_id, kind=kind, label=a.label if a else "")
-        if kind == "reminder":
-            # Two due at once: the second waits for the first, rather than cutting it off.
-            busy = not s.floor.urgent_waiting() and await self.pause_for_alarm(s)
-            await asyncio.sleep(1.6)  # let the chime finish first
-            text = f"Here's your reminder: {a.label}." if a and a.label else "This is your reminder."
-            what = f"a reminder to {a.label}" if a and a.label else "a reminder"
-            if await self.announce(s, text, urgent=True, missed=what):
-                self._soon(self._watch_heard(what))
-            if busy:
-                self._soon(self._resume_after_alarm(s, s.turns))
+        if kind == "reminder":  # (the desk unit's late copy: the Mac was busy or has only just come back)
+            self.reminders.begin(s, a or Alarm(id=alarm_id or "?", kind="reminder"))
         else:
             await self._let_speech_finish(s)  # a timer or alarm never cuts Buddy off mid-sentence
             await self.pause_for_alarm(s)
@@ -3541,14 +3563,14 @@ class Hub:
         if a and a.kind == "alarm" and not answered:
             self.timed_out.discard(alarm_id)
             when = rang_at or now
-            if wake_up and a.rings + 1 < ALARM_TRIES:
+            if a.rings + 1 < ALARM_TRIES:
                 again = self.alarms.snooze(a, ALARM_AGAIN_MIN)
                 again.rings = a.rings + 1
                 self.record("alarm_again", session=s.id, id=again.id, tries=again.rings)
                 await self.broadcast_ui({"type": "event", "kind": "ringing", "session": s.id, "id": None})
                 return
-            self.brain.add_missed(f"your {spoken_time(when)} alarm" + (f" ({a.label})" if a.label else "")
-                                  + (f", and you wanted to be told: {a.then}" if a.then else ""))
+            first = when - timedelta(minutes=ALARM_AGAIN_MIN * a.rings)
+            self.brain.add_missed(missed_words(a, first, self.brain.now()))
             self.record("alarm_missed", session=s.id, id=alarm_id, at=spoken_time(when))
             await self.broadcast_ui({"type": "event", "kind": "ringing", "session": s.id, "id": None})
             return  # no briefing: nobody's there to hear it
@@ -3607,12 +3629,15 @@ class Hub:
                         self.alarms.fired(a.id, now)
                         self._soon(self.run_check(a))
                         continue
+                    if a.kind == "reminder":  # reminders.py: your sound, then what it is, every 5 minutes until you answer
+                        where = next(iter(self.devices()), None) or next((x for x in self.sessions.values() if x.role == "ui"), None)
+                        if where is not None and self.reminders.begin(where, a):
+                            self.record("alarm_fired", session=where.id, id=a.id, kind=a.kind, label=a.label)
+                            self.alarms.fired(a.id, now)
+                        continue
                     for ui in [x for x in self.sessions.values() if x.role == "ui"]:
                         await ui.send_json({"type": "alarm_fire", "id": a.id, "kind": a.kind, "label": a.label})
-                        if a.kind == "reminder":
-                            self._soon(self._ui_reminder(ui, a))
-                        else:
-                            ui.ringing = a.id
+                        ui.ringing = a.id
                     if not self.devices() and any(x.role == "ui" for x in self.sessions.values()):
                         self.alarms.fired(a.id, now)  # it rang on the page (nowhere at all: note_overdue says so)
                 if len(self.ui_fired) > 500:
@@ -3629,24 +3654,16 @@ class Hub:
             if a.kind == "timer":
                 continue
             at = spoken_time(self.alarms.now_local(a.at))
-            what = (f"a reminder at {at} to {a.label}" if a.kind == "reminder" else
-                    f"your {a.label or a.task[:60]} check at {at}" if a.kind == "check" else f"your {at} alarm")
-            self.brain.add_missed(what + (f" (and you wanted to be told: {a.then})" if a.then else ""))
+            what = (f"your {a.label or a.task[:60]} check at {at}" if a.kind == "check" else
+                    missed_words(a, self.alarms.now_local(a.at), self.brain.now()))
+            self.brain.add_missed(what)
             self.record("alarm_missed", id=a.id, at=at, why="Buddy or the desk unit was off")
 
-    async def _ui_reminder(self, ui: Session, a: Alarm) -> None:
-        await asyncio.sleep(1.6)
-        await self.announce(ui, f"Here's your reminder: {a.label}." if a.label else "This is your reminder.",
-                            urgent=True)
-        if not self.devices():  # (with a desk unit, alarm_fired watches for this one)
-            self._soon(self._watch_heard(f"a reminder to {a.label}" if a.label else "a reminder"))
+    HEARD_WITHIN_S = 180  # nobody talks to Buddy this long after a check is said: they probably weren't there
 
-    HEARD_WITHIN_S = 180  # nobody talks to Buddy this long after a reminder: they probably weren't there
-
-    async def _watch_heard(self, what: str, said_at: float | None = None) -> None:
-        """After a reminder is said: if nobody talks to Buddy for a few minutes, they probably weren't there.
-        Then the desk unit shows the missed light, and Buddy mentions it the next time they talk."""
-        said_at = said_at or time.time()
+    async def _watch_heard(self, what: str) -> None:
+        """After a check is said: if nobody talks to Buddy for a few minutes, it counts as missed (reminders repeat instead)."""
+        said_at = time.time()
         await asyncio.sleep(self.HEARD_WITHIN_S)
         if self.last_user_at < said_at:
             self.brain.add_missed(what)

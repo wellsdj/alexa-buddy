@@ -14,7 +14,13 @@ def test_a_day_and_a_night():
     v, kept = night.plan(22, 7, -1, 3, 22, 7)
     assert (v, kept) == (3, 7)  # night begins: quiet, day volume kept
     assert night.plan(23, 3, 7, 3, 22, 7) == (3, 7)  # nothing more to do
-    assert night.plan(7, 3, 7, 3, 22, 7) == (7, -1)  # morning: what you had comes back
+    # Morning: back up one step every half hour, not all at once (22 Dec 2026: the 7:01 reminder shouted).
+    v, kept, seen = 3, 7, []
+    for minute in range(0, 180):
+        v, kept = night.plan(7 + minute // 60, v, kept, 3, 22, 7, minute % 60)
+        seen.append(v)
+    assert seen[1] == 3 and seen[29] == 3 and seen[30] == 4 and seen[119] == 6 and seen[120] == 7 and kept == -1
+    assert night.plan(12, 3, 7, 3, 22, 7) == (7, -1)  # the Mac was off all morning
 
 
 def test_what_you_set_yourself_is_respected():
@@ -38,6 +44,9 @@ def test_through_the_hub(settings, monkeypatch):
     hub.night_check()
     assert settings["volume"] == 3 and settings["night_saved_volume"] == 8
     clock["h"] = 8
+    hub.night_check()
+    assert settings["volume"] == 5 and settings["night_saved_volume"] == 8  # an hour in: two steps up, not all at once
+    clock["h"] = 12
     hub.night_check()
     assert settings["volume"] == 8 and settings["night_saved_volume"] == -1
 

@@ -132,6 +132,7 @@ DEFAULTS: dict[str, Any] = {
     "patience_cap_ms": 2000,  # ...up to this, and stays there. patience_start_s 0 = off
     "snooze_minutes": 9,
     "morning_briefing": True,
+    "reminder_volume": 7,  # how loud the reminder sound is at least (0-10), however low Buddy's voice is turned
     "night_volume": 3,  # Plan S 7b: Buddy's own volume (0-10) from night_from until night_until; -1 = no night volume
     "night_from": 22,
     "night_until": 7,
