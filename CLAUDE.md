@@ -50,6 +50,14 @@ carry on with Buddy. Older plans are in `~/Buddy plans.md`.
   `earshot.py` ("did you hear that?", memory only), `intents.told_to` (a rule acts only on a real command),
   `brain.HARD` (what Sonnet answers), `honesty.promise` ("I'm checking" must be true), `skills/convert.py`. The tools and the
   fixed prompt never change between turns, and anything that does goes in `<context>`: that's what keeps answers fast.
+- Reminders and nights: `reminders.py` (his own sound, every 5 minutes for half an hour, then "you missed the one you set on ..." after
+  the next task), `night.py` (the volume climbs back one step every half hour in the morning).
+- "Was that for me?" for a follow-up: a plain command in his voice isn't asked about (`hub._plain_command`); otherwise Haiku and
+  Sonnet are asked together, Haiku's yes counts, a no is only ever Sonnet's (`hub._soft_judge`).
+- The benchmark (`server/bench/`): the real Buddy, made-up conversations, a score out of 100 (50 right, 30 speed, 20 manner). Run it
+  before and after changing how Buddy hears, answers or times things: `cd server && ~/Buddy/server/.venv/bin/python -m bench.run --show`.
+  It replays recorded Claude replies, so it's free; `--live 0.50` lets it spend up to 50 cents re-recording (any change to the prompt
+  or tools needs that: batch them). `--save "note"` keeps the score. Recordings live in `~/Buddy/server/data/bench/`, never in the repo.
 - Also: `echo.py` (takes Buddy's own sound out of the mic), `forbuddy.py` (is it for Buddy?), `vocab.py` / `misheard.py`
   (his own words and fixes), `soundset.py` (the cue sounds), `reword.py` (Groq varies simple replies, facts checked).
 
