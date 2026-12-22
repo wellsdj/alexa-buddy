@@ -44,6 +44,7 @@ from .brain import CONVERSATION_IDLE_S, Brain, Conversation, Reply
 from .claude import ClaudeLLM
 from .config import MAX_REQUEST_SECONDS, Settings
 from .echo import EchoReference
+from .echo_live import LiveCleaner
 from .ainews import AiNews
 from .groq import GroqLLM
 from .launch import Launch
@@ -435,28 +436,29 @@ class Session(Mouth):
             except Exception:  # noqa: BLE001
                 log.exception("audio processing failed")
 
-    MUSIC_WINDOW_S = 1.5  # how much of the mic is looked at to take the radio's sound out of the newest slice
-
     async def _without_music(self, piece: np.ndarray) -> np.ndarray:
         """While the radio is playing (music or Buddy's voice) the mic hears it too, and "hey buddy" gets lost under it.
-        Buddy knows exactly what it sent the radio (echo.py), so take that out of the newest slice before listening for
-        the wake word or for the end of a sentence. The recording itself stays as heard (it is cleaned once, at the end).
+        Buddy knows exactly what it sent the radio, so that is taken out before listening for the wake word or for the end of a
+        sentence (echo_live.py: it keeps learning the room for as long as the music lasts). The recording itself stays as heard.
         Any trouble, or no clear echo found: the slice is used as it came."""
-        keep = int(self.MUSIC_WINDOW_S * SR)
-        tail = getattr(self, "_mic_tail", None)
-        tail = piece if tail is None else np.concatenate([tail, piece])[-keep:]
-        self._mic_tail = tail
         ref = getattr(self, "echo", None)
-        if ref is None or not self.hub.settings.get("echo_removal", True) or len(tail) < SR or not ref.recent(within_s=2.0):
+        if ref is None or not self.hub.settings.get("echo_removal", True):
             return piece
+        live = getattr(self, "live_echo", None)
+        if live is None or live.ref is not ref:
+            live = self.live_echo = LiveCleaner(ref)
         try:
-            out, info = await asyncio.to_thread(ref.clean, np.asarray(tail, dtype=np.int16))
+            out = await asyncio.to_thread(live.feed, np.asarray(piece, dtype=np.int16))
         except Exception:  # noqa: BLE001 - the raw sound is always good enough to carry on with
-            log.debug("couldn't take the music out of the mic", exc_info=True)
+            log.warning("couldn't take the music out of the mic", exc_info=True)
+            self.live_echo = None
             return piece
-        if info.get("lag") is None or info.get("erle_db", 0.0) < 3.0:
-            return piece
-        return out[-len(piece):]
+        now = time.monotonic()
+        if self.hub.music.active and now - getattr(self, "_echo_said", 0.0) > 60:  # so it can be seen how well it's going
+            self._echo_said = now
+            log.info("hearing over the music: %s", f"{live.db:.0f} dB of it taken out, {live.lag * 1000 // SR} ms behind"
+                     if live.lag is not None else "can't find it in the mic")
+        return out
 
     def _analyze(self, pcm, run_wake: bool, thr: float, verify_thr: float):
         wake = self.detector.feed(pcm, thr, verify_thr) if run_wake else None
@@ -944,7 +946,14 @@ class Session(Mouth):
         if not self.hub.settings.get("echo_removal", True) or not self.echo.recent():
             return audio, early
         try:
-            cleaned, info = await asyncio.to_thread(self.echo.clean, audio)
+            live = getattr(self, "live_echo", None)
+            cleaned = live.matching(np.asarray(audio, dtype=np.int16)) if live is not None else None
+            if cleaned is not None:  # already done as it came in, by the filter that knows the room
+                db = 20 * np.log10((np.sqrt(np.mean(np.square(audio, dtype=np.float64))) + 1) /
+                                   (np.sqrt(np.mean(np.square(cleaned, dtype=np.float64))) + 1))
+                info = {"lag": live.lag, "erle_db": round(float(db), 1)}
+            else:
+                cleaned, info = await asyncio.to_thread(self.echo.clean, audio)
         except Exception:  # noqa: BLE001 - the raw sound is always good enough to carry on with
             log.warning("echo removal failed", exc_info=True)
             return audio, early

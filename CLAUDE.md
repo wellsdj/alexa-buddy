@@ -64,7 +64,7 @@ carry on with Buddy. Older plans are in `~/Buddy plans.md`.
   before and after changing how Buddy hears, answers or times things: `cd server && ~/Buddy/server/.venv/bin/python -m bench.run --show`.
   It replays recorded Claude replies, so it's free; `--live 0.50` lets it spend up to 50 cents re-recording (any change to the prompt
   or tools needs that: batch them). `--save "note"` keeps the score. Recordings live in `~/Buddy/server/data/bench/`, never in the repo.
-- Also: `echo.py` (takes Buddy's own sound out of the mic), `forbuddy.py` (is it for Buddy?), `vocab.py` / `misheard.py`
+- Also: `echo.py` (takes Buddy's own sound out of the mic), `echo_live.py` (the same as it comes in, always learning: "hey buddy" over music), `forbuddy.py` (is it for Buddy?), `vocab.py` / `misheard.py`
   (his own words and fixes), `soundset.py` (the cue sounds), `reword.py` (Groq varies simple replies, facts checked).
 
 ## House rules

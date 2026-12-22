@@ -161,7 +161,7 @@ class EchoReference:
                 x = x[: len(x) - len(x) % 2].reshape(-1, 2).mean(axis=1)
             else:
                 x = np.interp(np.arange(0, len(x), rate / SR), np.arange(len(x)), x).astype(np.float32)
-        start = max(now, self._end)
+        start = round(max(now, self._end) * SR) / SR  # on a whole sample, so two looks at it always line up
         self._chunks.append((start, x))
         self._end = start + len(x) / SR
         while self._chunks and self._chunks[0][0] + len(self._chunks[0][1]) / SR < self._end - self.keep_s:
@@ -180,7 +180,7 @@ class EchoReference:
         n = int(seconds * SR)
         out = np.zeros(n, np.float32)
         t0 = t_end - seconds
-        for start, x in self._chunks:
+        for start, x in list(self._chunks):  # (a copy: more may be sent while this looks)
             a = int(round((start - t0) * SR))
             lo, hi = max(0, a), min(n, a + len(x))
             if hi > lo:
