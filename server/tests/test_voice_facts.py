@@ -35,7 +35,7 @@ def test_default_voice_is_george(settings):
 
 def test_says_when_todays_share_has_run_out(settings, tmp_path):
     voices(settings, tmp_path)
-    credits.get(settings).add(3000)  # flash voice: half a credit a letter
+    credits.get(settings).add(7500)  # flash voice: half a credit a letter
     f = tts.voice_facts(settings)
     assert "used up" in f and "free voice (Alan)" in f and "until midnight" in f and "Rupert is back" in f
     assert "speaking as Rupert" not in f
@@ -43,7 +43,7 @@ def test_says_when_todays_share_has_run_out(settings, tmp_path):
 
 def test_says_when_running_low(settings, tmp_path):
     voices(settings, tmp_path)
-    credits.get(settings).add(1800)
+    credits.get(settings).add(4500)
     assert "nearly used" in tts.voice_facts(settings)
 
 

@@ -26,11 +26,11 @@ def said(router, text):
 
 
 # ---------- the daily budget ----------
-def test_credits_are_counted_at_half_a_credit_a_character_on_the_flash_voice(settings):
+def test_credits_are_counted_at_what_elevenlabs_really_charges(settings):
     meter = credits.get(settings)
     meter.add(100)
-    assert meter.today() == 50
-    assert credits.CreditMeter(settings).today() == 50  # still there after a restart
+    assert meter.today() == 20
+    assert credits.CreditMeter(settings).today() == 20  # still there after a restart
 
 
 def test_over_the_daily_budget_the_free_voice_takes_over(settings):
@@ -38,7 +38,7 @@ def test_over_the_daily_budget_the_free_voice_takes_over(settings):
     meter = credits.get(settings)
     eleven = ElevenLabsTTS(settings)
     assert eleven.available
-    meter.add(300)  # 150 credits
+    meter.add(750)  # 150 credits
     assert not eleven.available
     piper = Voice()
     router = TTSRouter(settings, eleven=eleven, piper=piper)
@@ -163,7 +163,7 @@ def test_todays_spending_doesnt_shrink_todays_share(settings):
     meter = credits.get(settings)
     meter.set_account(used=3463, limit=30008, resets=time.time() + 10 * DAY)
     share = meter.budget()
-    meter.add(1000)  # 500 credits said today
+    meter.add(2500)  # 500 credits said today
     meter.set_account(used=3963, limit=30008, resets=time.time() + 10 * DAY)  # the hourly check sees them
     assert meter.budget() == share
 
@@ -199,7 +199,7 @@ def test_running_low_sends_long_things_to_the_free_voice_but_keeps_the_chat(sett
     settings.update({"daily_credit_budget": 1000, "credit_spread": False})
     meter = credits.get(settings)
     assert meter.allows(LONG)
-    meter.add(1300)  # 650 of 1,000: past the saving point
+    meter.add(3250)  # 650 of 1,000: past the saving point
     assert meter.saving()
     assert not meter.allows(LONG) and meter.allows("Yeah, it's half three.")
     piper = Voice()
@@ -208,6 +208,45 @@ def test_running_low_sends_long_things_to_the_free_voice_but_keeps_the_chat(sett
     assert piper.calls == 1 and router.last_engine == "piper"
     said(router, "Sure, done.")
     assert piper.calls == 1  # the short one stayed in Buddy's own voice
+
+
+def test_the_price_is_learned_from_the_account(settings):
+    """23 Dec 2026: counted at 0.5 while ElevenLabs charged 0.2, so the share was gone by 8 in the morning."""
+    meter, resets = credits.get(settings), time.time() + 20 * DAY
+    meter.set_account(1000, 30000, resets)
+    used = 1000
+    for _ in range(6):  # ElevenLabs puts its price up to 0.3
+        meter.add(1000)
+        used += 300
+        meter.set_account(used, 30000, resets)
+    assert meter.per_char() == pytest.approx(0.3, abs=0.01) and meter.today() == pytest.approx(1800, abs=60)
+    assert credits.CreditMeter(settings).per_char() == meter.per_char()  # still known after a restart
+
+
+def test_other_things_on_the_account_never_push_it_past_the_list_price(settings):
+    meter, resets = credits.get(settings), time.time() + 20 * DAY
+    meter.set_account(0, 30000, resets)
+    meter.add(100)
+    meter.set_account(9000, 30000, resets)  # too little said to tell
+    assert meter.per_char() == credits.RATE
+    meter.add(600)
+    meter.set_account(18000, 30000, resets)
+    assert credits.RATE < meter.per_char() <= credits.LIST_RATE
+
+
+def test_a_new_month_doesnt_upset_the_price(settings):
+    meter = credits.get(settings)
+    meter.set_account(20000, 30000, time.time() + DAY)
+    meter.add(5000)
+    meter.set_account(10, 30000, time.time() + 30 * DAY)
+    assert meter.per_char() == credits.RATE and meter.rate["used"] == 10
+
+
+def test_todays_count_from_the_old_price_is_put_right(settings):
+    import json
+    meter = credits.get(settings)
+    meter.path.write_text(json.dumps({"day": meter._today(), "credits": 1200.0}))
+    assert credits.CreditMeter(settings).today() == 480  # 2,400 characters, at what they really cost
 
 
 def test_the_account_check_feeds_the_meter(settings, monkeypatch):

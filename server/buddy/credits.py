@@ -1,6 +1,6 @@
 """A running count of the ElevenLabs credits Buddy spends today, so one chatty day can't use up the month.
 
-Every character sent to ElevenLabs is counted (half a credit each on the Flash voice, one on the others).
+Every character sent to ElevenLabs is counted, at the price the account is really charged (learned from it: see RATE).
 Once today's total reaches the daily budget, ElevenLabs is treated as unavailable until midnight and the free
 offline voice (Piper) speaks instead. Recordings already saved still play, because they cost nothing.
 
@@ -27,13 +27,24 @@ MAX_DAY = 4000      # nor goes above this after a run of quiet days
 SAVE_FROM = 0.6     # past this much of today's share, long things go to the free voice
 LONG_CHARS = 220    # "long": a story, a rundown, an announcement
 
+# What a character costs. 23 Dec 2026: Buddy counted the list price (half a credit) while ElevenLabs charged a fifth, so the
+# day's share "ran out" at 8 in the morning with more than half of it unspent. It starts from what was measured, then learns
+# from the account: how far ElevenLabs' own total moved against the characters sent. Never above the list price, so something
+# else using the account can't make Buddy's own voice look dearer than it is.
+RATE = 0.2          # the Flash voice, measured
+LIST_RATE = 0.5     # the most it can be
+LEAST_RATE = 0.1
+LEARN_CHARS = 500   # fewer than this between two looks at the account says too little
+
 
 class CreditMeter:
     def __init__(self, settings):
         self.settings = settings
         self.path: Path = settings.data_dir / "credits.json"
         self.day = ""
-        self.credits = 0.0
+        self.chars = 0              # sent today
+        self.total = 0              # sent ever (for learning the price)
+        self.rate: dict = {}        # {"model", "per_char", "used", "total"}: the price learned, and where it was last looked at
         self.tripped_logged = False
         self.account: dict = {}  # {"used", "limit", "resets", "left_at_start", "day"} from ElevenLabs
         self._load()
@@ -44,15 +55,20 @@ class CreditMeter:
     def _load(self) -> None:
         try:
             d = json.loads(self.path.read_text())
-            self.day, self.credits = str(d.get("day", "")), float(d.get("credits", 0))
+            self.day = str(d.get("day", ""))
+            # (a file from before 23 Dec 2026 has no characters, only credits at the old price)
+            self.chars = int(d["chars"] if "chars" in d else float(d.get("credits", 0)) / LIST_RATE)
+            self.total = int(d.get("total", 0))
+            self.rate = d.get("rate") if isinstance(d.get("rate"), dict) else {}
             self.account = d.get("account") if isinstance(d.get("account"), dict) else {}
         except (OSError, ValueError, TypeError):
-            self.day, self.credits = "", 0.0
+            self.day, self.chars = "", 0
         self._roll()
 
     def _save(self) -> None:
         try:
             self.path.write_text(json.dumps({"day": self.day, "credits": round(self.credits, 1),
+                                             "chars": self.chars, "total": self.total, "rate": self.rate,
                                              **({"account": self.account} if self.account else {})}))
         except OSError:
             pass
@@ -67,6 +83,7 @@ class CreditMeter:
         if limit <= 0:
             return
         self._roll()
+        self._learn(used)
         acct = dict(self.account)
         if acct.get("day") != self.day or "left_at_start" not in acct or acct.get("limit") != limit:
             acct["left_at_start"] = max(0.0, limit - (used - self.credits))  # before today's spending
@@ -74,6 +91,34 @@ class CreditMeter:
         acct.update({"used": used, "limit": limit, "resets": resets})
         self.account = acct
         self._save()
+
+    @property
+    def credits(self) -> float:
+        """Spent today."""
+        return self.chars * self.per_char()
+
+    def _flash(self) -> bool:
+        model = str(self.settings["elevenlabs_model"]).lower()
+        return "flash" in model or "turbo" in model
+
+    def _learn(self, used: float) -> None:
+        """The real price, from how far the account's own total moved since the last look."""
+        model = str(self.settings["elevenlabs_model"])
+        if not self._flash():
+            return
+        r = self.rate
+        if r.get("model") != model or used < r.get("used", 0) or self.total < r.get("total", 0):  # new voice model, or a new month
+            keep = {"per_char": r["per_char"]} if r.get("model") == model and "per_char" in r else {}
+            self.rate = {"model": model, "used": used, "total": self.total, **keep}
+            return
+        sent = self.total - r["total"]
+        if sent < LEARN_CHARS:
+            return
+        seen = max(LEAST_RATE, min(LIST_RATE, (used - r["used"]) / sent))
+        price = round((r.get("per_char", RATE) + seen) / 2, 3)  # (halfway: one odd hour shouldn't swing it)
+        if abs(price - r.get("per_char", RATE)) >= 0.02:
+            log.info("the voice costs %.2f credits a character now (ElevenLabs' total against what was sent)", price)
+        self.rate = {"model": model, "used": used, "total": self.total, "per_char": price}
 
     def days_left(self, now: float | None = None) -> int:
         resets = float(self.account.get("resets") or 0)
@@ -94,16 +139,19 @@ class CreditMeter:
     def _roll(self) -> None:
         today = self._today()
         if self.day != today:
-            self.day, self.credits, self.tripped_logged = today, 0.0, False
+            self.day, self.chars, self.tripped_logged = today, 0, False
 
     def per_char(self) -> float:
-        model = str(self.settings["elevenlabs_model"]).lower()
-        return 0.5 if ("flash" in model or "turbo" in model) else 1.0
+        if not self._flash():
+            return 1.0
+        learned = self.rate.get("per_char") if self.rate.get("model") == str(self.settings["elevenlabs_model"]) else None
+        return float(learned or RATE)
 
     def add(self, chars: int) -> None:
         """Count text that has just been sent to ElevenLabs."""
         self._roll()
-        self.credits += max(0, int(chars)) * self.per_char()
+        self.chars += max(0, int(chars))
+        self.total += max(0, int(chars))
         self._save()
         if self.over() and not self.tripped_logged:
             self.tripped_logged = True
