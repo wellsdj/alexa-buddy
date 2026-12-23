@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from .dates import asks_the_date, spoken_dates
 from .groq import small_text
 from . import closers, reword, personality, chats, headstart, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing, wanted
-from . import places, research, unclear
+from . import goal, places, research, unclear
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -1268,6 +1268,7 @@ class Brain(Skills):
                        "you'll leave them to it.")
         system += self.wanted.context()
         system += self.research.context(text) + research.SHORT
+        system += goal.context(conv, text)
         system += unclear.note(text, ctx.get("unsure") or ())
         if conv.dropped:
             system += ("\nTopics the user asked you to drop (don't bring them up again unless they do): "
@@ -1351,7 +1352,7 @@ class Brain(Skills):
         turns = getattr(conv, "turns", None) or []
         follows = (bool(turns) and turns[-1].get("model") == smart and time.time() - conv.last_active < 180
                    and len(text.split()) >= 3 and intents.match(text, self.now(), {}) is None)
-        return smart if HARD.search(text) or follows else ""
+        return smart if HARD.search(text) or follows or goal.live(conv, text) else ""
 
     async def _mine(self, ctx: dict) -> bool:
         """Before anything really happens (an alarm, a text, the music): has the "was that said to me?" check, which runs

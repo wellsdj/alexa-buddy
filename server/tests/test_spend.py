@@ -15,12 +15,12 @@ def run(coro):
 
 
 def test_price_of_one_call():
-    # 1M fresh Haiku input tokens = $1; 1M output = $5; cached reads cost a tenth; cache writes a quarter more
+    # 1M fresh Haiku input tokens = 10 cents; 1M output = 50; cached reads cost a tenth; cache writes a quarter more
     u = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
-    assert spend.cost_usd("claude-haiku-5-5", u) == 6.0
-    assert spend.cost_usd("claude-sonnet-5-5", u) == 18.0
+    assert spend.cost_usd("claude-haiku-5-5", u) == 0.6
+    assert spend.cost_usd("claude-sonnet-5-5", u) == 12.0
     cached = {"cache_read_input_tokens": 1_000_000, "cache_creation_input_tokens": 1_000_000}
-    assert round(spend.cost_usd("claude-haiku-5-5", cached), 4) == round(0.1 + 1.25, 4)
+    assert round(spend.cost_usd("claude-haiku-5-5", cached), 4) == round(0.01 + 0.125, 4)
     assert spend.cost_usd("some-new-model", {"input_tokens": 1_000_000}) == 3.0  # unknown: not counted as free
 
 
@@ -28,7 +28,7 @@ def test_meter_adds_up_and_survives_a_restart(tmp_path):
     m = spend.SpendMeter(tmp_path)
     m.record("claude-haiku-5-5", {"input_tokens": 4000, "output_tokens": 20}, "talk")
     m.record("claude-sonnet-5-5", {"input_tokens": 1000, "output_tokens": 500}, "think")
-    expect = (4000 * 1 + 20 * 5) / 1e6 + (1000 * 3 + 500 * 15) / 1e6
+    expect = (4000 * 0.1 + 20 * 0.5) / 1e6 + (1000 * 2 + 500 * 10) / 1e6
     assert abs(m.today() - expect) < 1e-9 and abs(m.month() - expect) < 1e-9
     again = spend.SpendMeter(tmp_path)  # a new run of the server reads the file back
     assert abs(again.today() - expect) < 1e-9
@@ -42,6 +42,12 @@ def test_a_damaged_line_or_odd_usage_never_breaks_anything(tmp_path):
     assert m.today() == 0.5
     assert m.record("claude-haiku-5-5", None) == 0.0
     assert m.record("claude-haiku-5-5", {"input_tokens": None}) == 0.0
+
+
+def test_old_lines_are_counted_at_the_right_price(tmp_path):
+    (tmp_path / "spend.jsonl").write_text(json.dumps({"day": date.today().isoformat(), "model": "claude-haiku-5-5", "usd": 1.0,
+                                                      "usage": {"input_tokens": 1_000_000}}) + "\n")
+    assert abs(spend.SpendMeter(tmp_path).today() - 0.1) < 1e-9
 
 
 def test_cached_share(tmp_path):

@@ -537,6 +537,9 @@ class Session(Mouth):
             self._ring_listen(pcm, probs)
         if self.state == "speaking":
             self._barge_listen(pcm, probs)
+        if wake is not None and wake.confident and self.working_quietly():
+            await self.hang_on()  # it's coming: say so, and don't throw the answer away
+            return
         if wake is not None and self.state == "speaking" and (wake.score < CUT_IN_SCORE or self._saying_own_name()):
             wake = None  # its own voice, not a clear "hey buddy": don't cut itself off
         if wake is not None:

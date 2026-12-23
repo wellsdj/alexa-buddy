@@ -71,6 +71,8 @@ async def file_pcm(path: str):
         dec.close()
 
 
+# After "hey buddy" while it's working on something: these mean drop it. (Buddy's own "hang on, one sec" is in the mic too.)
+CALLED_OFF = re.compile(r"\b(?:stop|cancel|never ?mind|forget (?:it|that|about it)|shut up|be quiet|doesn'?t matter|don'?t (?:bother|worry))\b", re.I)
 WAKE_SOUND_GAP_S = 2.0  # the start sound never plays twice within this (Dec 2026: it did, very quickly)
 WAKE_EPISODE_S = 30.0  # nor twice for one "hey buddy": until Buddy has been idle again (or this long has passed)
 _own_wake = {"mtime": None, "pcm": b""}
@@ -165,6 +167,8 @@ class Mouth:
 
     @state.setter
     def state(self, value: str) -> None:
+        if value == "thinking" and self.__dict__.get("_state") != "thinking":
+            self.__dict__["thinking_at"] = time.monotonic()
         if value == "idle":
             self.__dict__["idle_at"] = time.time()  # a "hey buddy" after this is a new one (its own sound)
         self.__dict__["_state"] = value
@@ -291,6 +295,40 @@ class Mouth:
             return
         self.interim_heard = False
         self.interim_task = asyncio.create_task(self._speak(text, False, after="thinking"))
+
+    def working_quietly(self) -> bool:
+        """Still working on an answer, with nothing being said: thinking for over a second, or the gap after "one sec, I'll look that
+        up" (which counts as speaking: 23 Dec 2026, "hey buddy" there threw the search away)."""
+        task, now = self.reply_task, time.monotonic()
+        if not self.turn_running or task is None or task.done() or self.ringing:
+            return False
+        if self.state == "thinking":
+            return now - getattr(self, "thinking_at", now) > 1.0
+        return self.state == "speaking" and getattr(self, "live_stream", None) is not None and now - getattr(self, "sound_ends", now) > 0.3
+
+    async def hang_on(self) -> None:
+        """They said "hey buddy" again while it was working: it did hear them. Then listen to what came after the name, in case it was
+        "stop" or "never mind"."""
+        now = time.monotonic()
+        if now - getattr(self, "hung_on_at", -60.0) < 4.0:
+            return
+        again, self.hung_on_at = now - getattr(self, "hung_on_at", -60.0) < 30.0, now
+        self.hub.record("called_while_working", session=self.id)
+        work = self.reply_task
+        await self.interim("Still on it, one sec." if again else "Hang on, one sec.")
+        self.hub._soon(self._changed_their_mind(work))
+
+    async def _changed_their_mind(self, work) -> None:
+        await asyncio.sleep(1.6)
+        if work is None or work.done() or work is not self.reply_task:
+            return
+        try:
+            words = str(await self.hub.stt.transcribe(self._take_preroll(2.6), "", 1.5))
+        except Exception:  # noqa: BLE001 - couldn't tell: carry on with the answer
+            return
+        if CALLED_OFF.search(words) and not work.done() and work is self.reply_task:
+            self.hub.record("called_off", session=self.id, heard=words)
+            await self.stop_speaking()
 
     async def _after_interim(self) -> None:
         """The answer's ready. A "one sec" that's being said gets finished; one that hasn't made a sound yet is
@@ -429,6 +467,7 @@ class Mouth:
                     await asyncio.sleep(board_end[0] - now - lead)
                 await self.send_audio(seq, part)
                 board_end[0] += len(part) / BYTES_PER_S
+                self.sound_ends = board_end[0]
                 sent += len(part)
                 if answer:
                     self.speaking_text = text_of()

@@ -20,7 +20,9 @@ log = logging.getLogger("buddy.spend")
 # (input, output) dollars per million tokens, by the start of the model name. First match wins.
 PRICES: list[tuple[str, tuple[float, float]]] = [
     ("groq/", (0.0, 0.0)),  # Groq's free plan: counted as calls, not money
+    ("claude-haiku-5", (0.10, 0.50)),  # (23 Dec 2026, from their price list: it was counted at ten times this)
     ("claude-haiku", (1.0, 5.0)),
+    ("claude-sonnet-5", (2.0, 10.0)),
     ("claude-sonnet", (3.0, 15.0)),
     ("claude-opus", (5.0, 25.0)),
     ("claude-fable", (5.0, 25.0)),
@@ -95,7 +97,8 @@ class SpendMeter:
         for line in lines:
             try:
                 r = json.loads(line)
-                self._add(str(r["day"]), str(r.get("kind", "talk")), float(r["usd"]), r.get("usage") or {})
+                usage, model = r.get("usage") or {}, str(r.get("model", ""))  # counted again at today's prices, which were put right
+                self._add(str(r["day"]), str(r.get("kind", "talk")), cost_usd(model, usage) if model and usage else float(r["usd"]), usage)
             except (ValueError, KeyError, TypeError):
                 continue  # a damaged line is skipped, never fatal
 
