@@ -36,6 +36,7 @@ ELEVEN_WS = "wss://api.elevenlabs.io/v1/text-to-speech/{voice}/stream-input"
 SECOND_SENTENCE_S = 0.5  # how long a very short first sentence ("Yes.") waits for the second one to begin
 LONG_ENOUGH = 16  # letters: a first sentence this long takes over a second to say, and the next one is here by then
 MAX_SENTENCES = 4
+LOOKED_UP = 3  # sentences for something looked up on the web (asked for in two; the rest is kept, without offering it)
 SHORT_TAIL = 120  # one short last sentence past the limit is just said
 LONG_ASK = re.compile(r"\b(stor(y|ies)|poem|rhyme|song lyrics|lyrics|essay|in detail|detailed|in depth|explain|"
                       r"everything|walk me through|step by step|read (me|it|that|this|out)|go through|recipe|"
@@ -178,6 +179,7 @@ class SpeechStream:
         self.refused = False  # it was said to someone else, so none of it will
         self.cap = MAX_SENTENCES  # 0 = no limit
         self.held: list[str] = []  # sentences past the cap, not spoken
+        self.offer_rest = True  # "Want me to carry on?" when it was cut short
         self.rest = ""  # what was left unsaid (for "carry on")
         self._capping = True
         self.trim_dates = True  # "Friday the 18th" is said as "Friday", unless the date is what they asked for
@@ -188,6 +190,10 @@ class SpeechStream:
         self.offer = ""  # an offer ("Want me to...?") waiting to see whether anything follows it
         self.claim_gate = None  # honesty.ClaimGate: "Added it" waits here until a tool really has
         self.dropped_filler = 0  # "What can I do for you?" lines left unsaid
+
+    def short(self) -> None:
+        """This answer was looked up: keep it to the point, and don't ask whether to carry on."""
+        self.cap, self.offer_rest = self.n_sentences + LOOKED_UP, False  # ("one sec" was a sentence too)
 
     # ---------- text in ----------
     def feed(self, delta: str) -> None:
@@ -257,7 +263,8 @@ class SpeechStream:
             self._sentence(held[0], capped=False)
             return
         self.rest = " ".join(held)
-        self._sentence("Want me to carry on?", capped=False)
+        if self.offer_rest:
+            self._sentence("Want me to carry on?", capped=False)
 
     def _sentence(self, s: str, capped: bool = True, gated: bool = True) -> None:
         s = speakable(s, dates=self.trim_dates)

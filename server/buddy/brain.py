@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from .dates import asks_the_date, spoken_dates
 from .groq import small_text
 from . import closers, reword, personality, chats, headstart, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing, wanted
-from . import unclear
+from . import research, unclear
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -521,6 +521,7 @@ class Brain(Skills):
         self._board = None  # jobboard.JobBoard (jobs with a watcher), made when first needed
         self.mac_runner = None  # tests put a fake here
         self.wanted = wanted.Wanted()  # what he asked for and hasn't got yet (never lost to a distraction)
+        self.research = research.Research()  # what was just looked up, and all he wants of it (a change means a new search)
         self.missed: list[str] = []  # alarms and reminders nobody heard, to mention next time ("your 7 AM alarm")
         self.on_missed = None  # the hub: called when that list changes (the desk unit's missed light)
         self.refresh_homework = None  # the hub: read Bromcom's homework page now (for scheduled checks)
@@ -645,9 +646,9 @@ class Brain(Skills):
         # A follow-up to an answer from those records ("what's that in order?") is about them too.
         if (reply.intent in ("llm", "llm_deep") and reply.text and self.settings["fact_check"] and not own
                 and not personal and FACT_QUESTION.search(text.strip()) and not conv.leans_on_records(text)):
-            if reply.streamed:
-                ctx["check_later"] = True  # already being said: check it straight after (check_after)
-            else:
+            # Only an answer that hasn't been said yet. (Until 23 Dec 2026 one already being spoken was checked afterwards and
+            # said again: "Actually, I've double-checked that", nearly always followed by the same answer.)
+            if not reply.streamed:
                 reply = await self._make_sure(text, conv, ctx, reply)
         reply.text = speakable(reply.text, 1400 if reply.intent == "llm_deep" else 900,
                                dates=not asks_the_date(text))
@@ -736,6 +737,8 @@ class Brain(Skills):
             and not (done and done in MUSIC_DOES) and not LEAVING.search(reply.text) and not signs_off(reply.text))
         if ctx.get("speaker") != "unknown voice":  # (only what he wants himself)
             self.wanted.after(ctx.get("kept") or text, reply.text, reply.intent, set(ctx.get("tools", [])) | {reply.intent}, conv.pending)
+        if reply.intent in ("llm", "llm_deep", "llm_tools"):
+            self.research.after(text, reply.text, ctx.get("searched") or [], bool(set(ctx.get("tools", [])) - {"web_search"}))
         self._homework_nudge(text, conv, ctx, reply)
         reply.ms = int((time.monotonic() - t0) * 1000)
         selfknow.record_turn(conv, text, reply, ctx, max(0.0, spend.get(self.settings).today() - spent0))
@@ -959,7 +962,8 @@ class Brain(Skills):
 
     async def _check(self, question: str, answer: str, ctx: dict, conv: Conversation | None = None) -> dict:
         """A strict, separate fact-checker. Returns {"verdict": correct | not_factual | unsure | wrong, "why": ...}."""
-        evidence = "\n".join(f'- Web search for "{q}": {r[:1200]}' for q, r in ctx.get("searched", [])) or "(none)"
+        evidence = "\n".join(f'- Web search for "{q}": {r[:1200]}' for q, r in ctx.get("searched", [])) or (
+            f"- Looked up a moment ago: {self.research.found}" if self.research.live() else "(none)")
         now = self.now()
         system = ("You are a strict fact-checker for a voice assistant's spoken answers. Decide if the answer is "
                   "accurate. Reply with JSON only: {\"verdict\": \"correct\" | \"not_factual\" | \"unsure\" | "
@@ -1023,22 +1027,6 @@ class Brain(Skills):
                 return retry
         ctx["checked"] = "gave_up"
         return Reply("Sorry, I couldn't find anything solid on that, and I'd rather not guess.", reply.actions, model=reply.model, intent="llm")
-
-    async def check_after(self, text: str, conv: Conversation, ctx: dict, said: str) -> Reply | None:
-        """A streamed answer can't be fact-checked before it's said, so it's checked just after.
-        Returns a correction to say, or None if it held up."""
-        ctx.pop("on_text", None)  # anything from here is said separately, not streamed into the answer
-        ctx.pop("speech", None)
-        ctx["say"] = None  # no "let me double-check" while Buddy may still be talking
-        original = Reply(said, intent="llm")
-        checked = await self._make_sure(text, conv, ctx, original)
-        if checked is original:
-            return None
-        fixed = speakable(checked.text)
-        conv.add("assistant", fixed, "A correction: my first answer didn't pass my fact-checker.")
-        conv.last_reply = fixed
-        return Reply("Actually, I've double-checked that. " + fixed, checked.actions, model=checked.model,
-                     intent="correction")
 
     # ---------- the conversation: summaries so it never just forgets ----------
     async def summarize(self, lines: list[dict], before: str = "", words: int = 180) -> str:
@@ -1278,6 +1266,7 @@ class Brain(Skills):
                        "carry on with anything left open (a question you asked, something half set up). Don't say "
                        "you'll leave them to it.")
         system += self.wanted.context()
+        system += self.research.context(text) + research.SHORT
         system += unclear.note(text, ctx.get("unsure") or ())
         if conv.dropped:
             system += ("\nTopics the user asked you to drop (don't bring them up again unless they do): "
@@ -1397,9 +1386,12 @@ class Brain(Skills):
         # tool has really done it, so a false claim is never said out loud (Dec 2026: "Added..." then "Sorry, I
         # hadn't actually done that").
         speech = ctx.get("speech")
+        # They changed what they're looking for: nothing is said until a new search has run (research.py).
+        must_search = not ctx.get("scheduled") and self.research.changes(request)
         gate = honesty.ClaimGate(lambda: ctx.get("tool_log", []), request) if speech is not None else None
         if gate is not None:
             speech.claim_gate = gate
+            gate.wait_for_tool = must_search
         for _ in range(6):  # room to try again when a tool comes back empty
             heard: list[str] = []
 
@@ -1434,6 +1426,15 @@ class Brain(Skills):
                 speech.round_written()  # the round's last sentence goes past the gate now, not at the very end
             if not res.tool_calls:
                 text = res.content or _joined(confirmations)
+                if must_search and not ctx.get("tool_log"):
+                    must_search = False  # asked once; if it still doesn't, the line wasn't about that
+                    if gate is not None:
+                        gate.drop()
+                        gate.wait_for_tool = False
+                    log.info("they changed what they want but no new search ran: asking for one")
+                    messages.append(res.assistant_message)
+                    messages.append({"role": "user", "content": research.NUDGE})
+                    continue
                 if (honesty.promise(text, ctx.get("tool_log", [])) and not ctx.get("promise_asked")
                         and not (self.online and self.online.busy)):
                     # "I'm checking" with nothing running: send it back to do it, unsaid.

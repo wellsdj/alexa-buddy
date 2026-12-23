@@ -45,6 +45,7 @@ _NARRATION = re.compile(
     r"wider|another|second|bit of a|little)\s+)*(?:look|search|dig|check|hunt|try|go|rummage|scan)"
     r"(?:\s+(?:a bit|a little|a tad|some))?(?:\s+(?:deeper|further|harder|more|properly|again|around|online|the web|on the web|for (?:it|that|them|this)|"
     r"into (?:it|that|this)|it up|that up|up)){0,3}|"
+    r"(?:let me|i'?ll|i will|i'?m going to)\s+(?:just\s+|now\s+)?(?:have a look|look|search|find) (?:for|you) .+|"
     r".{0,60}\b(?:at first glance|straight off|straight away|first try|right away|on the first go)\b.{0,40}|"
     r".{0,40}\b(?:search|dig|look) (?:deeper|further|harder|more widely)\b.{0,40}|"
     r"(?:i'?m )?(?:not|still not) (?:finding|seeing) (?:it|that|anything) (?:yet|straight away)|"
@@ -55,7 +56,7 @@ _NARRATION = re.compile(
 def is_narration(sentence: str) -> bool:
     """A sentence that only says how Buddy is searching ("let me dig a bit deeper"), with no answer in it."""
     s = (sentence or "").strip()
-    return len(s.split()) <= 16 and bool(_NARRATION.match(s))
+    return len(s.split()) <= 30 and bool(_NARRATION.match(s))
 
 
 # Dec 2026: "That sounds like it was meant for someone else, so I'll stay out of it", out loud, to a room that wasn't talking

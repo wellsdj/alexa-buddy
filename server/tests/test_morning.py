@@ -1,5 +1,6 @@
 """Cancelling a job, homework ready from 5am, weather ready, and term dates."""
 import asyncio
+from datetime import timedelta
 import time
 from datetime import date
 
@@ -28,7 +29,8 @@ def test_cancel_a_job(settings, apis, claude):
 
 def test_the_plain_homework_question_costs_nothing(settings, apis, claude):
     brain = make_brain(settings, apis, claude)
-    brain.homework_ready = (time.time(), "Maths worksheet due Tuesday.")
+    # (a real day ahead: "due Tuesday" is already past from Wednesday to Friday, and this failed on those days)
+    brain.homework_ready = (time.time(), f"Maths worksheet due {brain.now() + timedelta(days=1):%A}.")
     r = asyncio.run(brain.handle("have I got any homework", Conversation()))
     assert "Maths worksheet" in r.text and r.keep and not claude.requests
 

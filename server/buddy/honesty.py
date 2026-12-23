@@ -120,10 +120,11 @@ class ClaimGate:
         self.tool_log = tool_log    # callable: the turn's tool log so far
         self.request = request
         self.held: list[str] = []
+        self.wait_for_tool = False  # nothing at all is said until a tool has run (research.py: a changed request)
         self.say = None             # set by the speech stream: how a released sentence is spoken
 
     def hold(self, sentence: str) -> bool:
-        if self.held or ((is_promise(sentence) or says_what_its_doing(sentence)) and not self.tool_log()) or (claims(sentence) and unbacked_claim(sentence, self.tool_log(), self.request)):
+        if self.held or (self.wait_for_tool and not self.tool_log()) or ((is_promise(sentence) or says_what_its_doing(sentence)) and not self.tool_log()) or (claims(sentence) and unbacked_claim(sentence, self.tool_log(), self.request)):
             self.held.append(sentence)  # (everything after a held claim waits too, to keep the order)
             return True
         return False

@@ -123,22 +123,17 @@ def test_a_streamed_answer_is_spoken_sentence_by_sentence(settings):
     assert board.audio > 0 and any(m.get("type") == "audio_end" for m in board.msgs)
     turn = next(e for e in hub.log if e["event"] == "turn")
     assert turn["streamed"] and turn["said"] == "The Eiffel Tower is 330 metres tall. It was built in 1889."
-    assert not any(e["event"] == "corrected" for e in hub.log)  # the check after speaking passed
-    assert len(claude.requests) == 2 and "stream" not in claude.requests[1]  # it did check
+    assert len(claude.requests) == 1  # said once, and that's that: no check afterwards (23 Dec 2026)
 
 
-def test_a_wrong_streamed_answer_is_corrected_straight_after(settings):
+def test_an_answer_already_said_is_never_checked_and_said_again(settings):
+    """23 Dec 2026: "Actually, I've double-checked that", and then the same answer. Right the first time, or not at all."""
     claude = StreamingClaude()
-    claude.script = [sse(["The Eiffel Tower is 900 metres tall."]),
-                     claude_message(claude_text('{"verdict": "wrong", "why": "it is 330 m"}')),
-                     claude_message(claude_text("It's about 330 metres tall.")),  # second go (searched)
-                     claude_message(claude_text('{"verdict": "correct", "why": "right"}'))]
+    claude.script = [sse(["The Eiffel Tower is 330 metres tall."])]
     hub, s, board, apis = streamed_hub(settings, claude)
     apis.transcripts = ["how tall is the eiffel tower"]
     asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5))
-    fix = next(e for e in hub.log if e["event"] == "corrected")
-    assert fix["said"].startswith("Actually, I've double-checked that.") and "330" in fix["said"]
-    assert hub.tts.said[-1].startswith("Actually")
+    assert hub.tts.said == ["The Eiffel Tower is 330 metres tall."] and len(claude.requests) == 1
 
 
 def test_quick_commands_still_work_when_streaming_is_on(settings):

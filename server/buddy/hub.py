@@ -3089,9 +3089,6 @@ class Hub:
                     await speaking
                 except asyncio.CancelledError:
                     pass
-                ctx.pop("check_later", None)
-                if reply.streamed and self.settings["fact_check"] and reply.intent in ("llm", "llm_deep"):
-                    reply = await self.brain.check_after(text, self.conv, ctx, reply.text) or reply
             else:
                 await self._finish_streamed(s, text, reply, speech, speaking, ctx, stt_ms)
                 return
@@ -3269,19 +3266,14 @@ class Hub:
     async def _finish_streamed(self, s: Session, text: str, reply: Reply, speech, speaking, ctx: dict,
                                stt_ms: int) -> None:
         """The brain is done and the answer may already be half spoken: add anything that wasn't
-        streamed, let the speaking finish, then check facts (and correct, if needed)."""
+        streamed, and let the speaking finish."""
         s.turns += 1
         s.last_intent = reply.intent or ""
         for act in reply.actions:
             await self.apply_action(s, act)
         if reply.text and not reply.streamed:
             speech.add_text(reply.text)  # a quick command, or a confirmation: said in one go
-        check = None
-        if ctx.get("check_later") and reply.text:
-            check = asyncio.create_task(self.brain.check_after(text, self.conv, ctx, reply.text))
-        # Keep listening afterwards only if it asked something and nothing needs correcting.
-        follow = self._listen_after(reply)
-        speech.then_listen = follow if check is None else False
+        speech.then_listen = self._listen_after(reply)
         speech.end()
         said = speech.text or reply.text
         secret = reply.intent == "wifi_pass"  # Wi-Fi password spelling: not shown or logged
@@ -3310,26 +3302,6 @@ class Hub:
             await s.set_state("idle")
         if reply.intent == "introduce_v2":
             await self.play_launch(s)  # (the streamed path used to skip this: the opening never played, 21 Dec 2026)
-        if check is not None:
-            try:
-                fix = await check
-            except Exception:  # noqa: BLE001 - a failed check mustn't break anything
-                log.exception("fact-check after speaking failed")
-                fix = None
-            if fix:
-                self.record("corrected", heard=text, said=fix.text)
-                if s.state != "idle":  # they've started saying something else: it can wait
-                    self._soon(self.announce(s, fix.text, "(putting right my last answer)", give_up_s=60))
-                    return
-                await self.broadcast_ui({"type": "event", "kind": "transcript", "session": s.id,
-                                         "role": "assistant", "text": fix.text, "intent": "correction"})
-                await s.speak(fix.text, then_listen=False)
-            elif follow == "soft" and s.hands_free and s.state == "idle":
-                await s.listen_softly()
-            elif follow and s.hands_free and s.state == "idle":
-                await s.start_listening(earcon=False, no_speech_s=5.0)
-                # (22 Dec 2026: always "after", so "Quarter past seven" to "What time?" was dropped as the room talking)
-                s.follow_up = "question" if (speech.text or reply.text or "").rstrip().endswith("?") else "after"
 
     def _after_streamed(self, speech, reply: Reply) -> None:
         """What was actually said: "say that again" replays the same sound for free, and an answer that was cut

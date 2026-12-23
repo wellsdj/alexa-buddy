@@ -5,6 +5,7 @@ import random
 import re
 
 from .. import timing
+from .. import research
 from .base import say_while
 
 
@@ -71,7 +72,11 @@ class WebSkill:
             a["query"] += f" (the most recent as of {self.now():%B %Y})"  # (it answered with the World Cup before last)
         await say_while(ctx, "search")
         with timing.span("search"):
-            found = await self.llm.web_search(a.get("query", ""))
+            said = ctx.get("said", "")
+            query = self.research.full_query(a.get("query", ""), said)
+            found = await self.llm.web_search(query, **({"deeper": True} if research.deeper(said) and self.research.live() else {}))
+        if ctx.get("speech") is not None and ctx["speech"].cap:
+            ctx["speech"].short()  # a look-up is said in a sentence or two (23 Dec 2026: "its answers are too long")
         ctx.setdefault("searched", []).append((a.get("query", ""), found))
         return found, "", []
 

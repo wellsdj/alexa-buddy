@@ -58,6 +58,10 @@ carry on with Buddy. Older plans are in `~/Buddy plans.md`.
   told to Claude in `<context>` only while open, and `joined()` puts his two halves together so a built-in rule does it at once.
   `intents.other_song`: "no wait, make it Blur". The hard test: `-m bench.run --hard` (`bench/hard.py`). Sonnet for everything was
   tried on it: no smarter overall (71 v 69) and 0.4 s slower, so Haiku stays the usual one.
+- Looking things up (23 Dec 2026): `research.py` remembers what was looked up and everything he asked of it. A line that changes it ("one in
+  central London", "look deeper") must search again before a word is said (`brain._tool_loop`, `honesty.ClaimGate.wait_for_tool`); a question about
+  what was found is answered from it. Answers are two short sentences (`research.SHORT`, cut at three). A streamed answer is never fact-checked
+  after it's said: "Actually, I've double-checked that" is gone for good.
 - "Was that for me?" for a follow-up: a plain command in his voice isn't asked about (`hub._plain_command`); otherwise Haiku and
   Sonnet are asked together, Haiku's yes counts, a no is only ever Sonnet's (`hub._soft_judge`).
 - The benchmark (`server/bench/`): the real Buddy, made-up conversations, a score out of 100 (50 right, 30 speed, 20 manner). Run it
