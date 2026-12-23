@@ -110,3 +110,20 @@ def no_internet(monkeypatch):
                     return _real(self, request)
                 raise _lib.ConnectError(f"tests don't go online: {request.url.host}", request=request)
             monkeypatch.setattr(cls, method, offline)
+
+
+_status = {"code": None}
+
+
+def pytest_sessionfinish(session, exitstatus):
+    _status["code"] = int(exitstatus)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_unconfigure(config):
+    """Every test is over and reported: leave at once. The voice library's own threads sometimes crash Python while it closes
+    ("recursive_mutex lock failed"), which put a "Python quit unexpectedly" box on his Mac and failed a good run."""
+    if _status["code"] is not None and "onnxruntime" in sys.modules:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(_status["code"])

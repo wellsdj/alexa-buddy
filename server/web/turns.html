@@ -48,6 +48,7 @@ function card(r){
     <div class="when">${t} · ${esc(r.session)} · ${esc(r.id)}</div>
     <div class="heard">“${esc(r.heard)}”${r.speaker?` <span class="chip">${esc(r.speaker)}</span>`:""}</div>
     <div class="said">→ ${esc(r.said)||"(said nothing)"}</div>
+    ${(r.sources||[]).length?`<div class="why"><span translate="no">Google Maps</span>: ${r.sources.filter(x=>/^https:\/\//.test(x.url)).map(x=>`<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>`).join(" · ")}</div>`:""}
     <div class="why">${esc(r.why)}</div>
     <div class="row"><span class="chip">${esc(r.route)}</span>${r.model?`<span class="chip">${esc(r.model)}</span>`:""}${conf}${chips}</div>
     ${(r.notes||[]).map(n=>`<div class="note">${esc(n)}</div>`).join("")}

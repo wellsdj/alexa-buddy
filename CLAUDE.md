@@ -62,6 +62,9 @@ carry on with Buddy. Older plans are in `~/Buddy plans.md`.
   central London", "look deeper") must search again before a word is said (`brain._tool_loop`, `honesty.ClaimGate.wait_for_tool`); a question about
   what was found is answered from it. Answers are two short sentences (`research.SHORT`, cut at three). A streamed answer is never fact-checked
   after it's said: "Actually, I've double-checked that" is gone for good.
+- Somewhere to go (23 Dec 2026): `places.py`. A look-up about places asks Google Maps first (their service for AI assistants, key `GOOGLE_MAPS_KEY`,
+  a free Maps Demo Key: 100 a day), then Claude compares at least five on the web and picks. Slow on purpose. Google gets only the search words,
+  never what he said or where he is; it must say now and then that answers can include Google Maps, and `/turns` lists the sources. No key: web only.
 - "Was that for me?" for a follow-up: a plain command in his voice isn't asked about (`hub._plain_command`); otherwise Haiku and
   Sonnet are asked together, Haiku's yes counts, a no is only ever Sonnet's (`hub._soft_judge`).
 - The benchmark (`server/bench/`): the real Buddy, made-up conversations, a score out of 100 (50 right, 30 speed, 20 manner). Run it

@@ -3119,7 +3119,7 @@ class Hub:
         if reply.intent != "empty":
             row = self.turns.add(session=s.id, heard=text, said=reply.text, intent=reply.intent, model=reply.model,
                                  conf=getattr(s, "heard_conf", None), speaker=(speaker or {}).get("name", ""),
-                                 tools=list(ctx.get("tools", [])), searched=list(ctx.get("searched", [])),
+                                 tools=list(ctx.get("tools", [])), searched=list(ctx.get("searched", [])), sources=list(ctx.get("sources", [])),
                                  notes=list(getattr(s, "turn_notes", []) or []), hidden=secret, stt_ms=stt_ms,
                                  brain_ms=reply.ms, echo_db=getattr(s, "echo_info", {}).get("echo_db"))
             timer = timing.current.get()
@@ -3285,7 +3285,7 @@ class Hub:
         if reply.intent != "empty":  # the black box (/turns): streamed answers are most of what Buddy says
             row = self.turns.add(session=s.id, heard=text, said=said, intent=reply.intent, model=reply.model,
                                  conf=getattr(s, "heard_conf", None), tools=list(ctx.get("tools", [])),
-                                 searched=list(ctx.get("searched", [])), notes=list(getattr(s, "turn_notes", []) or []),
+                                 searched=list(ctx.get("searched", [])), sources=list(ctx.get("sources", [])), notes=list(getattr(s, "turn_notes", []) or []),
                                  hidden=secret, stt_ms=stt_ms, brain_ms=reply.ms,
                                  echo_db=getattr(s, "echo_info", {}).get("echo_db"))
             timer = timing.current.get()

@@ -145,7 +145,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 SECRET_KEYS = ("ELEVENLABS_API_KEY", "ANTHROPIC_API_KEY", "GROQ_API_KEY", "STUDY_SYNC_KEY", "GMAIL_APP_PASSWORD",
-               "TWILIO_AUTH_TOKEN")
+               "TWILIO_AUTH_TOKEN", "GOOGLE_MAPS_KEY")
 
 # No request runs longer than this: after an hour it's cancelled and cleaned up, whatever it was doing.
 MAX_REQUEST_SECONDS = 60 * 60

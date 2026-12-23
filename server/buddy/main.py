@@ -872,6 +872,9 @@ def create_app(settings: Settings | None = None, http=None, claude_http=None, st
         settings.set_secret(name, value)
         if name in ("STUDY_SYNC_KEY", "GMAIL_APP_PASSWORD", "TWILIO_AUTH_TOKEN"):
             code, message = (200 if value else None), ("Saved." if value else "Removed.")
+        elif name == "GOOGLE_MAPS_KEY":
+            ok, message = (await hub.brain.places.check()) if value else (False, "Google Maps key removed. Places come from a web search.")
+            code = 200 if ok else None
         elif name == "GROQ_API_KEY":
             code, message = (await hub.groq.check()) if value else (None, "Groq key removed. Small jobs go to Claude.")
         elif name == "ANTHROPIC_API_KEY":

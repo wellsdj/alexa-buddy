@@ -452,6 +452,7 @@ function showKeys(keys) {
   k("ELEVENLABS_API_KEY", "key-eleven");
   k("ANTHROPIC_API_KEY", "key-claude");
   k("GROQ_API_KEY", "key-groq");
+  k("GOOGLE_MAPS_KEY", "key-maps");
   let skipEleven = false;
   try {
     skipEleven = localStorage.getItem("buddy-skip-eleven") === "1";

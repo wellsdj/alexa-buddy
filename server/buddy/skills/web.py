@@ -5,7 +5,7 @@ import random
 import re
 
 from .. import timing
-from .. import research
+from .. import places, research
 from .base import say_while
 
 
@@ -74,7 +74,14 @@ class WebSkill:
         with timing.span("search"):
             said = ctx.get("said", "")
             query = self.research.full_query(a.get("query", ""), said)
-            found = await self.llm.web_search(query, **({"deeper": True} if research.deeper(said) and self.research.live() else {}))
+            if places.is_place(a.get("query", "")):
+                tell = self.places.disclosure() if ctx.get("say") else ""
+                if tell:
+                    await ctx["say"](tell)
+                found, sources = await self.places.find(q, query, self.llm.web_search, ctx.get("say"))
+                ctx.setdefault("sources", []).extend(sources)
+            else:
+                found = await self.llm.web_search(query, **({"deeper": True} if research.deeper(said) and self.research.live() else {}))
         if ctx.get("speech") is not None and ctx["speech"].cap:
             ctx["speech"].short()  # a look-up is said in a sentence or two (23 Dec 2026: "its answers are too long")
         ctx.setdefault("searched", []).append((a.get("query", ""), found))

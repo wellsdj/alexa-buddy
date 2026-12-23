@@ -75,13 +75,14 @@ class TurnBook:
     def add(self, *, session: str, heard: str, said: str, intent: str, model: str = "", conf: float | None = None,
             speaker: str = "", level_db: float | None = None, tools: list[str] | None = None, searched: list | None = None,
             notes: list[str] | None = None, hidden: bool = False, stt_ms: int | None = None, brain_ms: int | None = None,
-            echo_db: float | None = None, now: float | None = None) -> dict:
+            echo_db: float | None = None, sources: list[dict] | None = None, now: float | None = None) -> dict:
         now = time.time() if now is None else now
         row = {"id": f"{int(now * 1000):x}{len(self._rows) % 256:02x}", "t": now, "session": session,
                "heard": SECRET if hidden else heard, "conf": None if conf is None else round(float(conf), 2),
                "speaker": speaker, "level_db": level_db, "echo_db": echo_db,
                "route": intent, "why": explain(intent, model, tools, searched), "model": model, "tools": tools or [],
                "searched": [q for q, _ in (searched or [])][:5] if searched and isinstance(searched[0], (list, tuple)) else [],
+               "sources": sources or [],  # Google Maps pages the answer drew on
                "said": SECRET if hidden else said, "notes": notes or [],
                "steps": {"stt": stt_ms, "brain": brain_ms}, "thumbs": None}
         with self._lock:

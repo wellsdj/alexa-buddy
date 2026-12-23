@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from .dates import asks_the_date, spoken_dates
 from .groq import small_text
 from . import closers, reword, personality, chats, headstart, homework, honesty, intents, loudness, selfknow, smalltalk, spend, timing, wanted
-from . import research, unclear
+from . import places, research, unclear
 from .alarms import DAY_NAMES, AlarmStore
 from .config import Settings
 from .llm import LLMError, parse_json_loose
@@ -521,6 +521,7 @@ class Brain(Skills):
         self._board = None  # jobboard.JobBoard (jobs with a watcher), made when first needed
         self.mac_runner = None  # tests put a fake here
         self.wanted = wanted.Wanted()  # what he asked for and hasn't got yet (never lost to a distraction)
+        self.places = places.Places(settings)  # somewhere to go: Google Maps, then compared
         self.research = research.Research()  # what was just looked up, and all he wants of it (a change means a new search)
         self.missed: list[str] = []  # alarms and reminders nobody heard, to mention next time ("your 7 AM alarm")
         self.on_missed = None  # the hub: called when that list changes (the desk unit's missed light)
