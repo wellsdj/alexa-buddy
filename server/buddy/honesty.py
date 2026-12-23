@@ -121,10 +121,12 @@ class ClaimGate:
         self.request = request
         self.held: list[str] = []
         self.wait_for_tool = False  # nothing at all is said until a tool has run (research.py: a changed request)
+        self.whole = False          # a whole round is written before any of it is said (goal.py), so notes to itself can be left out
+        self.is_note = lambda s: False
         self.say = None             # set by the speech stream: how a released sentence is spoken
 
     def hold(self, sentence: str) -> bool:
-        if self.held or (self.wait_for_tool and not self.tool_log()) or ((is_promise(sentence) or says_what_its_doing(sentence)) and not self.tool_log()) or (claims(sentence) and unbacked_claim(sentence, self.tool_log(), self.request)):
+        if self.whole or self.held or (self.wait_for_tool and not self.tool_log()) or ((is_promise(sentence) or says_what_its_doing(sentence)) and not self.tool_log()) or (claims(sentence) and unbacked_claim(sentence, self.tool_log(), self.request)):
             self.held.append(sentence)  # (everything after a held claim waits too, to keep the order)
             return True
         return False
@@ -134,6 +136,8 @@ class ClaimGate:
         held, self.held = self.held, []
         ran = backed_tools(self.tool_log())
         for i, sentence in enumerate(held):
+            if self.whole and self.is_note(sentence):
+                continue
             if is_promise(sentence) and ran and not ran & BACKGROUND:
                 continue  # it has been checked by now: the answer is next, not "I'm checking"
             if ran and says_what_its_doing(sentence):

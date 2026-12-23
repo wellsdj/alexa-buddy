@@ -300,7 +300,7 @@ class ClaudeLLM:
         except Exception as e:  # noqa: BLE001 - only a head start; the real request still works without it
             log.debug("warming the Claude connection failed: %s", e)
 
-    async def web_search(self, query: str, deeper: bool = False) -> str:
+    async def web_search(self, query: str, deeper: bool = False, uses: int = 0) -> str:
         """Claude's own web search, answered in a few spoken sentences. deeper: "look again, look deeper"."""
         model = self.model("smart")
         # The plain search. The newer one has Claude write code to skim the results first: slower, and on 22 Dec 2026 it
@@ -315,7 +315,7 @@ class ClaudeLLM:
                     system=f"{SEARCH_SYSTEM}\nToday is {datetime.now():%A %d %B %Y}. \"Last\" or \"latest\" means the most recent "
                            "one before today: search for that, with the year in it, and "
                            "don't trust what you remember. Give only the answer: never what you didn't search for.",
-                    tools=[{"type": kind, "name": "web_search", "max_uses": 6 if deeper else 3}],
+                    tools=[{"type": kind, "name": "web_search", "max_uses": uses or (6 if deeper else 3)}],
                     output_config={"effort": "medium" if deeper else "low"})
                 spend.get(self.settings).record(model, r.usage.model_dump(exclude_none=True), "search")
                 if r.stop_reason != "pause_turn":

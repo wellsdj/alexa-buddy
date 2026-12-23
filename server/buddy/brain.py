@@ -1394,6 +1394,7 @@ class Brain(Skills):
         if gate is not None:
             speech.claim_gate = gate
             gate.wait_for_tool = must_search
+            gate.whole, gate.is_note = goal.live(conv, request), goal.is_note
         for _ in range(6):  # room to try again when a tool comes back empty
             heard: list[str] = []
 
@@ -1468,6 +1469,8 @@ class Brain(Skills):
                     gate.release()
                 return Reply(text, actions, model=model, intent=intent, streamed=bool(heard) and bool(res.content))
             names = [c["function"]["name"] for c in res.tool_calls]
+            if gate is not None and (gate.whole or must_search) and READ_ONLY.issuperset(names):
+                gate.drop()  # written before it looked: notes to itself, or the old answer (23 Dec 2026: "They want new places. A fresh search is needed.")
             if "think_harder" in names and tier != "smart":
                 # A harder one: "one sec", then the smarter model answers it (no asking first, since Dec 2026).
                 return await self._llm(request, conv, ctx, tier="smart", allow_think=False)

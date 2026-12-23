@@ -63,10 +63,11 @@ carry on with Buddy. Older plans are in `~/Buddy plans.md`.
   what was found is answered from it. Answers are two short sentences (`research.SHORT`, cut at three). A streamed answer is never fact-checked
   after it's said: "Actually, I've double-checked that" is gone for good.
 - Somewhere to go (23 Dec 2026): `places.py`. A look-up about places asks Google Maps first (their service for AI assistants, key `GOOGLE_MAPS_KEY`,
-  a free Maps Demo Key: 100 a day), then Claude compares at least five on the web and picks. Slow on purpose. Google gets only the search words,
+  a free Maps Demo Key: 100 a day), then Claude compares at least five on the web and picks. Slow on purpose. Three searches at most (`SEARCHES`: six cost 22 cents). Google gets only the search words,
   never what he said or where he is; it must say now and then that answers can include Google Maps, and `/turns` lists the sources. No key: web only.
 - Holding on to the goal (23 Dec 2026): `goal.py`. Once he pushes back ("you said that already", "no, I want..."), Sonnet answers and `<context>`
   lists everything he has asked for in this chat, all of it still standing, for his next 6 lines. No extra call, nothing stored.
+  The whole answer is written before any is said then (`ClaimGate.whole`), so its notes to itself stay unsaid. `--hard --only day-out` replays it.
 - "Hey buddy" while it's working (`mouth.working_quietly`, `hang_on`): "Hang on, one sec.", and the answer carries on. "Never mind" or "stop" after it drops it.
 - "Was that for me?" for a follow-up: a plain command in his voice isn't asked about (`hub._plain_command`); otherwise Haiku and
   Sonnet are asked together, Haiku's yes counts, a no is only ever Sonnet's (`hub._soft_judge`).

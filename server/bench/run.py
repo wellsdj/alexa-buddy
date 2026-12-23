@@ -283,6 +283,8 @@ async def turn(case, t, hub, s, board, mic, shared) -> dict:
     wrong = [w for c in t.checks if (w := c(r))]
     if not turns:
         wrong = ["never answered"]
+    if turns and turns[-1].get("intent") == "error":
+        wrong.append("something broke")
     if current.get().get("missing"):
         wrong.append("not recorded yet: run with --live")
     style = manners(said, t)

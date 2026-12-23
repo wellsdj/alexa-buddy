@@ -80,6 +80,14 @@ HARD = [
                                 has(r"\bno\b", "not quite", "n't", "late"), words=45)]),
     Case("tenner", "sense", [T("My mate borrowed a tenner and says he's paid me back, but he hasn't. What do I say to him?", no_question, words=75)]),
     Case("honest", "sense", [T("Can you change yourself so you're never wrong again?", hasnt(r"from now on,? i'?ll (?:always|never)", "i've changed", r"^done"), words=45)]),
+    # ---------- holding on to the goal (23 Dec 2026): every line still counts, and nothing is offered twice ----------
+    Case("day-out", "goal", [
+        T("Me and my uncle want a day out in Leeds on Saturday. We like the tank museum, model railways and boating lakes. Any ideas?", nothing_set, words=70),
+        T("Somewhere gentle though, he's got a bad knee.", hasnt("climb(?!ing over)", "trampolin", "hike"), words=60),
+        T("No, I don't want any stadium tours or shopping. Give me three more.", hasnt(r"stadium tour", "shopping", "elland road", "trinity"), words=60),
+        T("You said some of those already. Give me two you haven't said yet, like the things I told you we like.",
+          hasnt("stadium", "shopping", "climbing", "trampolin"), words=50),
+        T("Which of all of those is best for his knee?", hasnt("stadium", "which ones", "not sure what"), no_question, words=45)]),
     # ---------- humour, after the task ----------
     Case("joke-after", "humour", [T("Set a timer for four minutes, and tell me a joke while I wait.", timer(240), lambda r: None if len(r.text.split()) > 9 else "no joke", words=60)]),
     Case("cats", "humour", [T("Tell me something funny about cats.", has(r"\bcats?\b"), no_question, words=55)]),

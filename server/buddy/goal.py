@@ -36,6 +36,16 @@ def pushes_back(text: str, plainly: bool = False) -> bool:
     return bool(_PUSH.search(t) or (not plainly and _NO_BUT.match(t)))
 
 
+_NOTE = re.compile(r"^\W*(?:already (?:named|suggested|said|offered|mentioned|used)\b.*:|(?:used up|ruled out|turned down|not allowed)\b.*:|"
+                   r"(?:they|the user|he|she) (?:wants?|likes?|asked|said|told|needs?|(?:has|have|'ve) (?:asked|said))\b|"
+                   r"(?:so )?(?:a |i )?(?:fresh|new|need a|need to|should) (?:\w+ )?search\b)", re.I)
+
+
+def is_note(sentence: str) -> bool:
+    """A note to itself, not something to say to him."""
+    return bool(_NOTE.match(sentence or ""))
+
+
 def _his_lines(conv, text: str) -> list[str]:
     """What he has said in this chat, oldest first, ending with the new line."""
     lines, later = [], time.time()
@@ -69,5 +79,5 @@ def context(conv, text: str) -> str:
             + "\nWork out the one thing they're really after. Every line about it still counts, unless a later one changes it. What they said they like "
             "is the pattern to match: give more of that kind, not the same places again, and not something merely nearby. Anything you've already "
             "named, or they've turned down, is used up: never offer it or a close copy again. Check each thing you're about to say against every "
-            "line and drop any that fails. If two lines really clash, ask one short question instead of guessing. Don't apologise, don't repeat "
-            "their rules back, don't describe what you're doing: just give the better answer. If the new line is about something else, just answer it.")
+            "line and drop any that fails. If two lines really clash, ask one short question instead of guessing. Do all of that "
+            "silently: every word you write is said out loud, so no lists of what's been named, no plan, no repeating their rules, no apology, just the better answer. If the new line is about something else, just answer it.")

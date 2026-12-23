@@ -49,6 +49,46 @@ def test_one_small_correction_stays_quick(settings, apis, claude):
     assert [r["model"] for r in sent] == ["claude-haiku-5-5"] * 2
 
 
+NOTES = ["Already named: ", "Royal Armouries, Middleton Railway. They want new places by a lake. ", "A fresh search is needed."]
+
+
+@pytest.mark.parametrize("looks", [True, False])
+def test_its_notes_to_itself_are_never_said(settings, looks):
+    """From the first real run, 23 Dec 2026: it read out its working before it searched."""
+    from tests.test_research import tool_sse
+    from tests.test_streaming import sse
+    claude = StreamingClaude()
+    hub, s, board, apis = streamed_hub(settings, claude)
+    hub.conv.add("user", "ideas for a day out in Leeds")
+    hub.conv.add("assistant", "Royal Armouries.")
+
+    async def search(q, **how):
+        return "Abbey House Museum, gentle."
+    hub.brain.llm.web_search = search
+    first = [lambda body: tool_sse("web_search", {"query": "museum Leeds"})] if looks else []
+    claude.script = first + [sse([*NOTES, " Abbey House ", "Museum is the one."])]
+    apis.transcripts = ["you said that already, give me another"]
+    asyncio.run(hub.process_audio(s, np.zeros(32000, np.int16), 1.5))
+    said = " ".join(hub.tts.said)
+    assert "Abbey House Museum is the one." in said and "named" not in said and "They want" not in said and "fresh" not in said
+
+
+def test_the_benchmark_never_plays_a_check_as_an_answer():
+    from bench.cassette import nearest
+    check = {"model": "m", "said": "which is best for his knee", "type": "application/json"}
+    answer = {**check, "type": "text/event-stream; charset=utf-8"}
+    assert nearest([answer, check], "m", check["said"], True) is answer and nearest([check], "m", check["said"], True) is None
+
+
+def test_what_it_writes_before_it_looks_isnt_said():
+    from buddy.honesty import ClaimGate
+    said, gate = [], ClaimGate(lambda: [])
+    gate.whole, gate.is_note, gate.say = True, goal.is_note, said.append
+    assert gate.hold("Try the park.") and gate.hold("They want a lake.") and said == []
+    gate.release()
+    assert said == ["Try the park."]
+
+
 def test_it_ends_with_the_chat(settings):
     conv = Conversation()
     conv.add("user", "find me a cafe in Leeds")

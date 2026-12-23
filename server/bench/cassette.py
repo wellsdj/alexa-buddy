@@ -54,13 +54,15 @@ def _plain(said: str) -> str:
     return re.sub(r"[^a-z0-9|]+", " ", words_to_digits(said.replace("per cent", "percent"))).strip()
 
 
-def nearest(tapes, model: str, said: str) -> "dict | None":
+def nearest(tapes, model: str, said: str, stream: "bool | None" = None) -> "dict | None":
     """New ears (22 Dec 2026) write a few words differently, and the recording made for the old spelling wasn't found. The same line
     but for a word or so, to the same model. The numbers must be the same: "15 minutes" is never answered with "50"."""
     want, best, score = _plain(said), None, NEAR
     for t in tapes:
         if t.get("model") != model or not t.get("said"):
             continue
+        if stream is not None and stream != ("event-stream" in t.get("type", "")):
+            continue  # the "was that for me?" check heard the same words: its yes is no answer (23 Dec 2026)
         have = _plain(t["said"])
         n = min(len(want), len(have))
         a, b = want[-n:], have[-n:]
@@ -102,7 +104,7 @@ class Cassette(httpx.AsyncBaseTransport):
         if tape is None:
             tape = next((t for t in reversed(list(self.tapes.values())) if t["loose"] == loose), None)
             if tape is None:
-                tape = nearest(self.tapes.values(), body.get("model"), _last_words(body)[-90:])
+                tape = nearest(self.tapes.values(), body.get("model"), _last_words(body)[-90:], bool(body.get("stream")))
                 self.near += tape is not None
             self.stale += tape is not None
         if tape is None:

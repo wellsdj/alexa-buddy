@@ -54,7 +54,7 @@ def test_maps_first_then_compared(settings, apis, claude):
     assert len(seen) == 2 and str(seen[0][0].url) == places.URL and seen[0][0].headers["x-goog-api-key"] == "test-key"
     search = claude.requests[1]
     assert "Fun Golf has 18 holes" in str(search["messages"]) and "at least five places" in str(search["messages"])
-    assert search["tools"][0]["max_uses"] == 6  # it takes its time
+    assert search["tools"][0]["max_uses"] == 3  # (six cost 22 cents and took 21 s)
     assert reply.text == "Fun Golf in Holborn." and ctx["sources"] == [{"title": "Fun Golf", "url": "https://maps.google.com/?cid=1"}]
 
 
@@ -101,7 +101,7 @@ def test_a_long_one_says_its_still_going(settings, monkeypatch):
     async def say(x):
         said.append(x)
 
-    async def search(q, deeper=False):
+    async def search(q, **how):
         await asyncio.sleep(0.05)
         return "ok"
     assert asyncio.run(places.Places(settings).find("cafe", "cafe", search, say)) == ("ok", [])
